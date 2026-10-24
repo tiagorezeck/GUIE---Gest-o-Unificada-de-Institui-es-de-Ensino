@@ -1,0 +1,257 @@
+import React, { useState } from 'react';
+import {
+  Menu,
+  Bell,
+  User,
+  Shield,
+  GraduationCap,
+  Briefcase,
+  ChevronDown,
+  RefreshCw,
+  ExternalLink,
+  Check,
+  Trash2,
+  School,
+} from 'lucide-react';
+import { UserProfile, NotificationItem } from '../../types';
+import { INITIAL_PROFILES } from '../../services/mockData';
+
+interface Props {
+  currentUser: UserProfile;
+  notifications: NotificationItem[];
+  onOpenDrawer: () => void;
+  onSwitchUser: (user: UserProfile) => void;
+  onResetData: () => void;
+  onMarkNotificationRead: (id: string) => void;
+  onClearNotifications: () => void;
+  onNavigate: (route: string) => void;
+}
+
+export const Navbar: React.FC<Props> = ({
+  currentUser,
+  notifications,
+  onOpenDrawer,
+  onSwitchUser,
+  onResetData,
+  onMarkNotificationRead,
+  onClearNotifications,
+  onNavigate,
+}) => {
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [showUserMenu, setShowUserMenu] = useState(false);
+
+  const unreadCount = notifications.filter((n) => !n.read).length;
+
+  const roleLabelMap: Record<UserProfile['role'], string> = {
+    master: 'Administrador Geral',
+    secretaria: 'Secretaria Escolar',
+    professor: 'Corpo Docente',
+    aluno: 'Área do Aluno',
+  };
+
+  const roleBadgeColor: Record<UserProfile['role'], string> = {
+    master: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+    secretaria: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+    professor: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+    aluno: 'bg-blue-500/20 text-blue-300 border-blue-500/40',
+  };
+
+  return (
+    <header className="sticky top-0 z-40 bg-slate-900 border-b border-slate-800 text-white shadow-md">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="flex items-center justify-between h-16">
+          {/* Left: Hamburger & Brand */}
+          <div className="flex items-center space-x-3">
+            <button
+              onClick={onOpenDrawer}
+              className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 focus:outline-none transition"
+              title="Abrir Menu de Navegação"
+            >
+              <Menu className="w-6 h-6" />
+            </button>
+
+            <div
+              onClick={() => onNavigate('/')}
+              className="flex items-center space-x-2.5 cursor-pointer group"
+            >
+              <div className="w-9 h-9 rounded-lg bg-gradient-to-tr from-indigo-600 to-indigo-500 flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+                <School className="w-5 h-5 text-white" />
+              </div>
+              <div>
+                <span className="font-bold text-lg tracking-tight text-white block leading-tight">
+                  Sistema Escolar
+                </span>
+                <span className="text-[11px] text-indigo-400 font-medium block">
+                  LearnUp Idiomas & Cursos
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Right: Quick Links, Notifications, Profile */}
+          <div className="flex items-center space-x-2 sm:space-x-4">
+            {/* Direct Link to External Enrollment */}
+            <button
+              onClick={() => onNavigate('/estudante/matricula')}
+              className="hidden md:flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium text-indigo-300 hover:text-white bg-indigo-950/60 hover:bg-indigo-900/60 border border-indigo-700/40 rounded-lg transition"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Matrícula Externa</span>
+            </button>
+
+            {/* Notifications Popover */}
+            <div className="relative">
+              <button
+                onClick={() => setShowNotifications(!showNotifications)}
+                className="relative p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition"
+                title="Notificações"
+              >
+                <Bell className="w-5 h-5" />
+                {unreadCount > 0 && (
+                  <span className="absolute top-1.5 right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-[10px] font-bold text-white shadow animate-pulse">
+                    {unreadCount}
+                  </span>
+                )}
+              </button>
+
+              {showNotifications && (
+                <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white text-slate-800 rounded-xl shadow-2xl border border-slate-200 overflow-hidden z-50 animate-in fade-in slide-in-from-top-2">
+                  <div className="p-3 bg-slate-900 text-white flex items-center justify-between text-xs">
+                    <span className="font-semibold flex items-center gap-1.5">
+                      <Bell className="w-3.5 h-3.5 text-indigo-400" />
+                      Notificações ({unreadCount} novas)
+                    </span>
+                    {notifications.length > 0 && (
+                      <button
+                        onClick={onClearNotifications}
+                        className="text-slate-400 hover:text-rose-400 flex items-center gap-1 text-[11px]"
+                      >
+                        <Trash2 className="w-3 h-3" /> Limpar
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 text-xs">
+                    {notifications.length === 0 ? (
+                      <div className="p-6 text-center text-slate-400">
+                        Nenhuma notificação no momento.
+                      </div>
+                    ) : (
+                      notifications.map((n) => (
+                        <div
+                          key={n.id}
+                          onClick={() => {
+                            onMarkNotificationRead(n.id);
+                            if (n.link) onNavigate(n.link);
+                            setShowNotifications(false);
+                          }}
+                          className={`p-3.5 hover:bg-slate-50 cursor-pointer transition ${
+                            !n.read ? 'bg-indigo-50/50' : ''
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <h4 className="font-semibold text-slate-900 leading-tight">
+                              {n.title}
+                            </h4>
+                            <span className="text-[10px] text-slate-400 whitespace-nowrap">
+                              {n.timestamp}
+                            </span>
+                          </div>
+                          <p className="text-slate-600 mt-1 text-[11px] leading-relaxed">
+                            {n.message}
+                          </p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Profile Dropdown */}
+            <div className="relative">
+              <button
+                onClick={() => setShowUserMenu(!showUserMenu)}
+                className="flex items-center space-x-2.5 p-1.5 rounded-lg hover:bg-slate-800 transition"
+              >
+                <img
+                  src={currentUser.avatar}
+                  alt={currentUser.name}
+                  className="w-8 h-8 rounded-full object-cover border border-indigo-400"
+                />
+                <div className="hidden lg:block text-left">
+                  <span className="block text-xs font-semibold text-white leading-tight">
+                    {currentUser.name}
+                  </span>
+                  <span
+                    className={`inline-block text-[10px] px-1.5 py-0.2 rounded border ${
+                      roleBadgeColor[currentUser.role]
+                    }`}
+                  >
+                    {roleLabelMap[currentUser.role]}
+                  </span>
+                </div>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+              </button>
+
+              {showUserMenu && (
+                <div className="absolute right-0 mt-2 w-72 bg-white text-slate-800 rounded-xl shadow-2xl border border-slate-200 overflow-hidden z-50 animate-in fade-in slide-in-from-top-2">
+                  <div className="p-4 bg-slate-900 text-white">
+                    <p className="font-semibold text-sm">{currentUser.name}</p>
+                    <p className="text-xs text-slate-400">{currentUser.email}</p>
+                    <span
+                      className={`inline-block text-[10px] px-2 py-0.5 rounded mt-2 border ${
+                        roleBadgeColor[currentUser.role]
+                      }`}
+                    >
+                      {roleLabelMap[currentUser.role]}
+                    </span>
+                  </div>
+
+                  {/* Switch Profile Quick Selector */}
+                  <div className="p-3 bg-slate-50 border-b border-slate-200">
+                    <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-2">
+                      Trocar Perfil / Cargo (Demo)
+                    </span>
+                    <div className="space-y-1">
+                      {INITIAL_PROFILES.map((profile) => (
+                        <button
+                          key={profile.id}
+                          onClick={() => {
+                            onSwitchUser(profile);
+                            setShowUserMenu(false);
+                          }}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition ${
+                            currentUser.id === profile.id
+                              ? 'bg-indigo-600 text-white font-medium'
+                              : 'text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          <span className="truncate">{profile.name}</span>
+                          {currentUser.id === profile.id && <Check className="w-3.5 h-3.5" />}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="p-2 space-y-1 text-xs">
+                    <button
+                      onClick={() => {
+                        onResetData();
+                        setShowUserMenu(false);
+                      }}
+                      className="w-full text-left px-3 py-2 text-rose-600 hover:bg-rose-50 rounded-lg flex items-center space-x-2 transition"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Restaurar Dados de Exemplo</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </header>
+  );
+};
