@@ -16,8 +16,10 @@ import {
   ChevronRight,
   School,
   FileText,
+  Megaphone,
 } from 'lucide-react';
 import { Student, ClassItem, PreEnrollment, Billet, UserProfile, SchoolInfo } from '../../types';
+import { HorariosCalendarioView } from '../calendar/HorariosCalendarioView';
 
 interface Props {
   students: Student[];
@@ -70,29 +72,45 @@ export const Home: React.FC<Props> = ({
             Bem-vindo ao painel integrado do Sistema Escolar. Gerencie matrículas, turmas, diário docente e fluxo financeiro em uma plataforma unificada.
           </p>
 
-          <div className="pt-2 flex flex-wrap gap-3">
+          <div className="pt-2 flex flex-wrap gap-2.5">
             <button
               onClick={() => onNavigate('/secretaria')}
-              className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-lg hover:shadow-indigo-500/25 transition flex items-center space-x-2"
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold shadow hover:shadow-emerald-500/25 transition flex items-center space-x-1.5"
             >
               <Users className="w-4 h-4" />
-              <span>Acessar Secretaria</span>
+              <span>Secretaria Escolar</span>
+            </button>
+
+            <button
+              onClick={() => onNavigate('/comercial')}
+              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold shadow hover:shadow-indigo-500/25 transition flex items-center space-x-1.5"
+            >
+              <TrendingUp className="w-4 h-4" />
+              <span>Comercial & Funil</span>
+            </button>
+
+            <button
+              onClick={() => onNavigate('/marketing')}
+              className="px-3.5 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-semibold shadow hover:shadow-purple-500/25 transition flex items-center space-x-1.5"
+            >
+              <Megaphone className="w-4 h-4" />
+              <span>Marketing & CAC</span>
             </button>
 
             <button
               onClick={() => onNavigate('/professores')}
-              className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center space-x-2"
+              className="px-3.5 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-semibold shadow hover:shadow-amber-500/25 transition flex items-center space-x-1.5"
             >
               <GraduationCap className="w-4 h-4" />
-              <span>Portal dos Professores</span>
+              <span>Pedagógico (Docente)</span>
             </button>
 
             <button
               onClick={() => onNavigate('/adm')}
-              className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center space-x-2"
+              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 rounded-xl text-xs font-semibold transition flex items-center space-x-1.5"
             >
               <Building className="w-4 h-4" />
-              <span>Administração & Finanças</span>
+              <span>Financeiro & ADM</span>
             </button>
           </div>
         </div>
@@ -192,6 +210,23 @@ export const Home: React.FC<Props> = ({
             Prontos para baixa na administração
           </p>
         </div>
+      </div>
+
+      {/* SEÇÃO PRINCIPAL: CALENDÁRIO DE HORÁRIOS COM DIAS, TURMAS E EVENTOS AGENDADOS (OUTLOOK STYLE) */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
+              <Calendar className="w-5 h-5 text-indigo-600" />
+              <span>Calendário de Horários, Turmas & Eventos</span>
+            </h2>
+            <p className="text-xs text-slate-500">
+              Grade horária com as turmas fixadas e eventos escolares agendados (visualização em tabela quadrada ou lista)
+            </p>
+          </div>
+        </div>
+
+        <HorariosCalendarioView onNavigateToClass={() => onNavigate('/secretaria')} />
       </div>
 
       {/* Main Grid: Modules & Schedule */}

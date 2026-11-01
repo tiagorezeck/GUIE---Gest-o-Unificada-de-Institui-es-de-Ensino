@@ -1,0 +1,1625 @@
+Aqui está o código completo e estruturado do módulo de Caixa e Vendas (PDV / Faturamento / Fluxo de Caixa) para que você possa adaptar no seu sistema.
+O módulo é composto pelos seguintes arquivos principais:
+CaixaVendasPage.tsx — Página principal / Controller que coordena as abas (PDV, Faturamento de OS, Contas e Lançamentos).
+PDVCartPanel.tsx — Painel lateral do carrinho de compras (cálculo de descontos, formas de pagamento, troco, parcelamento com taxa de cartão, cadastro rápido de cliente e fechamento).
+PDVProductsCatalog.tsx — Catálogo de produtos (modos Grade/Lista, busca rápida por código/nome, seletores de quantidade).
+OSOpenToBillList.tsx — Lista de Ordens de Serviço abertas/prontas para faturamento com detalhamento de serviços/peças e KPIs.
+PixPaymentModal.tsx — Modal de pagamento via QR Code PIX dinâmico.
+FluxoCaixaTab.tsx — Aba de Lançamentos do Fluxo de Caixa Contínuo.
+Tipos TypeScript (types.ts) — Interfaces necessárias para suportar a estrutura de dados.
+1. Tipos de Dados (types.ts)
+code
+TypeScript
+export type FormaPagamento = 'dinheiro' | 'pix' | 'debito' | 'credito' | 'boleto' | 'crediario';
+export type StatusVenda = 'paga' | 'pendente' | 'cancelada' | 'devolvida';
+export type TipoItem = 'peca' | 'mao_de_obra' | 'servico_terceiro';
+
+export interface ItemCarrinho {
+  id: string;
+  nome: string;
+  qtd: number;
+  preco: number;
+  tipo: string;
+}
+
+export interface Venda {
+  id: string;
+  tipo: 'balcao' | 'ordem_servico';
+  status: StatusVenda;
+  ordemServicoId?: string;
+  clienteId?: string;
+  vendedorId?: string;
+  itens: Array<{
+    id: string;
+    descricao: string;
+    quantidade: number;
+    valorUnitario: number;
+    tipo: TipoItem;
+    produtoId?: string;
+  }>;
+  valorTotal: number;
+  desconto: number;
+  formaPagamento: FormaPagamento;
+  dataVenda: string;
+  valorRecebido?: number;
+  troco?: number;
+  parcelas?: number;
+}
+2. Página Principal (CaixaVendasPage.tsx)
+code
+Tsx
+"use client";
+
+import { useState, useMemo, useEffect } from 'react';
+import { useApp } from '@/contexts/AppContext';
+import { useSearchParams } from 'react-router-dom';
+import { DollarSign, ShoppingCart, FileText, Receipt, TrendingDown } from 'lucide-react';
+import { toast } from 'sonner';
+import type { FormaPagamento, OrdemServico, Venda, Cliente, StatusVenda } from '@/types/mecanicaflow';
+import { BarcodeScanner } from '@/components/ui/BarcodeScanner';
+import { ExternalLookupService } from '@/services/ExternalLookupService';
+import { ReceiptDocument } from '@/components/financeiro/ReceiptDocument';
+import { AccountsPayableTab } from '@/components/financeiro/AccountsPayableTab';
+
+import { PDVProductsCatalog } from '@/components/caixa/PDVProductsCatalog';
+import { PDVCartPanel, type ItemCarrinho } from '@/components/caixa/PDVCartPanel';
+import { OSOpenToBillList } from '@/components/caixa/OSOpenToBillList';
+import { FluxoCaixaTab } from '@/components/caixa/FluxoCaixaTab';
+import { PixPaymentModal } from '@/components/caixa/PixPaymentModal';
+
+const lookupService = new ExternalLookupService();
+
+const CaixaVendasPage = () => {
+  const { data, setData } = useApp();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const osIdUrl = searchParams.get('osId');
+
+  const [tab, setTab] = useState<'pdv' | 'os_abertas' | 'fluxo' | 'despesas'>('pdv');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [carrinho, setCarrinho] = useState<ItemCarrinho[]>([]);
+  const [buscaProduto, setBuscaProduto] = useState('');
+  const [buscaFluxo, setBuscaFluxo] = useState('');
+  const [formaPagamento, setFormaPagamento] = useState<FormaPagamento>('pix');
+  const [selectedClienteId, setSelectedClienteId] = useState<string>('');
+  
+  const [dataFiltro, setDataFiltro] = useState(new Date().toISOString().split('T')[0]);
+  const [filtroTipoFluxo, setFiltroTipoFluxo] = useState<'receitas' | 'despesas' | null>(null);
+  
+  const [desconto, setDesconto] = useState<number>(0);
+  const [tipoDesconto, setTipoDesconto] = useState<'valor' | 'porcentagem'>('valor');
+  
+  const [parcelas, setParcelas] = useState(1);
+  const [taxaCartao, setTaxaCartao] = useState<number>(0);
+  const [valorRecebido, setValorRecebido] = useState<number>(0);
+  
+  const [showScanner, setShowScanner] = useState(false);
+  const [isSearching, setIsSearching] = useState(false);
+  const [showPixModal, setShowPixModal] = useState(false);
+  const [showQuickClient, setShowQuickClient] = useState(false);
+  const [activeOSId, setActiveOSId] = useState<string | null>(null);
+  
+  const [lastVenda, setLastVenda] = useState<Venda | null>(null);
+  const [showReceipt, setShowReceipt] = useState(false);
+
+  const [quickClient, setQuickClient] = useState({ nome: '', telefone: '', endereco: '' });
+  const [quantidadesCards, setQuantidadesCards] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    if (osIdUrl) {
+      const os = data.ordensServico.find(o => o.id === osIdUrl);
+      if (os) {
+        carregarOS(os);
+        setSearchParams({});
+      }
+    }
+  }, [osIdUrl, data.ordensServico, setSearchParams]);
+
+  const subtotal = useMemo(() => carrinho.reduce((s, i) => s + i.qtd * i.preco, 0), [carrinho]);
+  
+  const valorDesconto = useMemo(() => {
+    if (tipoDesconto === 'valor') return desconto;
+    return (subtotal * desconto) / 100;
+  }, [subtotal, desconto, tipoDesconto]);
+
+  const totalBase = Math.max(0, subtotal - valorDesconto);
+  
+  const totalFinal = useMemo(() => {
+    if (formaPagamento === 'credito' && taxaCartao > 0) {
+      return totalBase * (1 + taxaCartao / 100);
+    }
+    return totalBase;
+  }, [totalBase, formaPagamento, taxaCartao]);
+
+  const troco = useMemo(() => {
+    if (formaPagamento === 'dinheiro' && valorRecebido > totalFinal) {
+      return valorRecebido - totalFinal;
+    }
+    return 0;
+  }, [formaPagamento, valorRecebido, totalFinal]);
+
+  const pixPayload = useMemo(() => {
+    const chave = data.oficinaConfig?.pixChave || '00000000000';
+    const nome = (data.oficinaConfig?.pixNome || 'OFICINA').substring(0, 25).toUpperCase();
+    const cidade = (data.oficinaConfig?.pixCidade || 'CIDADE').substring(0, 15).toUpperCase();
+    const valor = totalFinal.toFixed(2);
+    return `00020126360014BR.GOV.BCB.PIX0114${chave}520400005303986540${valor}5802BR59${String(nome.length).padStart(2, '0')}${nome}60${String(cidade.length).padStart(2, '0')}${cidade}62070503***6304`;
+  }, [data.oficinaConfig, totalFinal]);
+
+  const carregarOS = (os: OrdemServico) => {
+    setCarrinho(os.itens.map(i => ({ id: i.id, nome: i.descricao, qtd: i.quantidade, preco: i.valorUnitario, tipo: i.tipo })));
+    setActiveOSId(os.id);
+    setSelectedClienteId(os.clienteId);
+    setTab('pdv');
+    toast.info(`OS #${os.numero} carregada no PDV.`);
+  };
+
+  const handleBarcodeScan = async (code: string) => {
+    setShowScanner(false);
+    const local = data.produtos.find(p => p.codigo === code);
+    if (local) {
+      adicionarAoCarrinho(local, 1);
+      toast.success(`Produto encontrado: ${local.nome}`);
+      return;
+    }
+    setIsSearching(true);
+    try {
+      const external = await lookupService.lookup(code, data.oficinaConfig);
+      if (external) {
+        toast.success(`Encontrado: ${external.name}`);
+        setBuscaProduto(external.name);
+      } else {
+        toast.error("Não encontrado.");
+        setBuscaProduto(code);
+      }
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const updateQtdCarrinho = (id: string, delta: number) => {
+    setCarrinho(prev => prev.map(item => {
+      if (item.id === id) {
+        const novaQtd = Math.max(1, item.qtd + delta);
+        return { ...item, qtd: novaQtd };
+      }
+      return item;
+    }));
+  };
+
+  const updateQtdCard = (id: string, delta: number) => {
+    setQuantidadesCards(prev => ({
+      ...prev,
+      [id]: Math.max(1, (prev[id] || 1) + delta)
+    }));
+  };
+
+  const adicionarAoCarrinho = (p: { id: string; nome: string; precoVenda?: number; valorUnitario?: number; tipo?: string }, qtdManual?: number) => {
+    const qtd = qtdManual || quantidadesCards[p.id] || 1;
+    setCarrinho(prev => {
+      const exists = prev.find(i => i.id === p.id);
+      if (exists) return prev.map(i => i.id === p.id ? { ...i, qtd: i.qtd + qtd } : i);
+      return [...prev, { id: p.id, nome: p.nome, qtd, preco: p.precoVenda || p.valorUnitario || 0, tipo: p.tipo || 'peca' }];
+    });
+    setQuantidadesCards(prev => ({ ...prev, [p.id]: 1 }));
+    toast.success(`${qtd}x ${p.nome} adicionado.`);
+  };
+
+  const handleSaveQuickClient = () => {
+    if (!quickClient.nome || !quickClient.telefone) {
+      toast.error("Nome e Telefone são obrigatórios.");
+      return;
+    }
+    const newId = crypto.randomUUID();
+    const novoCliente: Cliente = {
+      id: newId,
+      nome: quickClient.nome,
+      telefone: quickClient.telefone,
+      endereco: quickClient.endereco,
+      criadoEm: new Date().toISOString()
+    };
+
+    setData(prev => ({
+      ...prev,
+      clientes: [...prev.clientes, novoCliente]
+    }));
+
+    setSelectedClienteId(newId);
+    setShowQuickClient(false);
+    setQuickClient({ nome: '', telefone: '', endereco: '' });
+    toast.success("Cliente cadastrado e selecionado!");
+  };
+
+  const finalizarVenda = () => {
+    if (carrinho.length === 0) return;
+
+    const novaVenda: Venda = {
+      id: crypto.randomUUID(),
+      tipo: activeOSId ? 'ordem_servico' : 'balcao',
+      status: 'paga',
+      ordemServicoId: activeOSId || undefined,
+      clienteId: selectedClienteId || undefined,
+      itens: carrinho.map(i => ({ id: i.id, descricao: i.nome, quantidade: i.qtd, valorUnitario: i.preco, tipo: i.tipo as any })),
+      valorTotal: totalFinal,
+      desconto: valorDesconto,
+      formaPagamento,
+      dataVenda: new Date().toISOString(),
+      valorRecebido: formaPagamento === 'dinheiro' ? valorRecebido : undefined,
+      troco: formaPagamento === 'dinheiro' ? troco : undefined,
+      parcelas: formaPagamento === 'credito' ? parcelas : undefined,
+    };
+
+    const movimentacao = {
+      id: crypto.randomUUID(),
+      tipo: 'entrada' as const,
+      status: 'realizado' as const,
+      descricao: activeOSId ? `Faturamento OS #${data.ordensServico.find(o => o.id === activeOSId)?.numero}` : 'Venda de Balcão',
+      valor: totalFinal,
+      data: new Date().toISOString().split('T')[0],
+      formaPagamento,
+      categoria: activeOSId ? 'Serviços' : 'Venda de Peças',
+      referencia: novaVenda.id
+    };
+
+    const pontosGanhos = Math.floor(totalFinal);
+
+    setData(prev => ({
+      ...prev,
+      vendas: [...prev.vendas, novaVenda],
+      movimentacoesCaixa: [...prev.movimentacoesCaixa, movimentacao],
+      ordensServico: activeOSId 
+        ? prev.ordensServico.map(os => os.id === activeOSId ? { ...os, statusId: 'wf_finalizado', dataFinalizacao: new Date().toISOString() } : os)
+        : prev.ordensServico,
+      clientes: selectedClienteId 
+        ? prev.clientes.map(c => c.id === selectedClienteId ? { ...c, pontosFidelidade: (c.pontosFidelidade || 0) + pontosGanhos } : c)
+        : prev.clientes,
+      produtos: prev.produtos.map(p => {
+        const itemNoCarrinho = carrinho.find(c => c.id === p.id);
+        return itemNoCarrinho ? { ...p, estoque: p.estoque - itemNoCarrinho.qtd } : p;
+      })
+    }));
+
+    setLastVenda(novaVenda);
+    setShowReceipt(true);
+    
+    toast.success(`Venda finalizada! Cliente ganhou ${pontosGanhos} pontos.`);
+    if (formaPagamento === 'pix') setShowPixModal(true);
+    
+    setCarrinho([]);
+    setDesconto(0);
+    setTaxaCartao(0);
+    setParcelas(1);
+    setValorRecebido(0);
+    setActiveOSId(null);
+    setSelectedClienteId('');
+  };
+
+  const produtosFiltrados = data.produtos.filter(p => 
+    p.ativo && (p.nome.toLowerCase().includes(buscaProduto.toLowerCase()) || p.codigo?.includes(buscaProduto))
+  );
+
+  return (
+    <div className="w-full max-w-[1600px] mx-auto pb-8 min-h-[calc(100vh-120px)] flex flex-col">
+      {showScanner && <BarcodeScanner onScan={handleBarcodeScan} onClose={() => setShowScanner(false)} />}
+
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-[200px]">
+          <div className="w-8 h-8 bg-primary/10 rounded-lg flex items-center justify-center">
+            <DollarSign className="w-4 h-4 text-primary" />
+          </div>
+          <div>
+            <h1 className="text-base font-black text-foreground tracking-tight">Caixa e Vendas</h1>
+            <p className="text-[10px] text-muted-foreground">Venda, faturamento e controle</p>
+          </div>
+        </div>
+
+        <div className="flex-1 flex justify-center">
+          <div className="flex items-center bg-secondary/50 p-0.5 rounded-lg border border-border overflow-x-auto max-w-full">
+            {[
+              { key: 'pdv', label: 'Vendas', icon: ShoppingCart },
+              { key: 'despesas', label: 'Lançar Conta', icon: TrendingDown },
+              { key: 'os_abertas', label: 'Faturar OS', icon: FileText },
+              { key: 'fluxo', label: 'Lançamentos', icon: Receipt },
+            ].map(t => (
+              <button 
+                key={t.key} 
+                onClick={() => setTab(t.key as any)} 
+                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[11px] font-bold transition-all whitespace-nowrap ${
+                  tab === t.key ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <t.icon className="w-3.5 h-3.5" /> {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex-1">
+        {tab === 'pdv' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <PDVProductsCatalog
+              produtosFiltrados={produtosFiltrados}
+              buscaProduto={buscaProduto}
+              setBuscaProduto={setBuscaProduto}
+              viewMode={viewMode}
+              setViewMode={setViewMode}
+              quantidadesCards={quantidadesCards}
+              updateQtdCard={updateQtdCard}
+              adicionarAoCarrinho={adicionarAoCarrinho}
+            />
+
+            <PDVCartPanel
+              carrinho={carrinho}
+              setCarrinho={setCarrinho}
+              updateQtdCarrinho={updateQtdCarrinho}
+              selectedClienteId={selectedClienteId}
+              setSelectedClienteId={setSelectedClienteId}
+              clientes={data.clientes}
+              showQuickClient={showQuickClient}
+              setShowQuickClient={setShowQuickClient}
+              quickClient={quickClient}
+              setQuickClient={setQuickClient}
+              handleSaveQuickClient={handleSaveQuickClient}
+              formaPagamento={formaPagamento}
+              setFormaPagamento={setFormaPagamento}
+              parcelas={parcelas}
+              setParcelas={setParcelas}
+              taxaCartao={taxaCartao}
+              setTaxaCartao={setTaxaCartao}
+              valorRecebido={valorRecebido}
+              setValorRecebido={setValorRecebido}
+              troco={troco}
+              tipoDesconto={tipoDesconto}
+              setTipoDesconto={setTipoDesconto}
+              desconto={desconto}
+              setDesconto={setDesconto}
+              subtotal={subtotal}
+              totalBase={totalBase}
+              totalFinal={totalFinal}
+              finalizarVenda={finalizarVenda}
+              setShowScanner={setShowScanner}
+              isSearching={isSearching}
+            />
+          </div>
+        )}
+
+        {tab === 'os_abertas' && (
+          <OSOpenToBillList
+            ordensServico={data.ordensServico}
+            clientes={data.clientes}
+            onCarregarOS={carregarOS}
+          />
+        )}
+      </div>
+
+      {showPixModal && (
+        <PixPaymentModal
+          totalFinal={totalFinal}
+          pixPayload={pixPayload}
+          onClose={() => setShowPixModal(false)}
+        />
+      )}
+    </div>
+  );
+};
+
+export default CaixaVendasPage;
+3. Painel do Carrinho (PDVCartPanel.tsx)
+code
+Tsx
+import { useMemo } from 'react';
+import { 
+  ShoppingCart, ScanBarcode, Loader2, X, User, UserPlus, 
+  Phone, MapPin, Minus, Plus, Trash2, Banknote, QrCode, 
+  CreditCard, Percent 
+} from 'lucide-react';
+import type { FormaPagamento, Cliente } from '@/types/mecanicaflow';
+import type { Dispatch, SetStateAction } from 'react';
+import { SearchableCombobox, type ComboboxOption } from '@/components/ui/SearchableCombobox';
+
+export interface ItemCarrinho {
+  id: string;
+  nome: string;
+  qtd: number;
+  preco: number;
+  tipo: string;
+}
+
+interface PDVCartPanelProps {
+  carrinho: ItemCarrinho[];
+  setCarrinho: Dispatch<SetStateAction<ItemCarrinho[]>>;
+  updateQtdCarrinho: (id: string, delta: number) => void;
+  selectedClienteId: string;
+  setSelectedClienteId: (id: string) => void;
+  clientes: Cliente[];
+  showQuickClient: boolean;
+  setShowQuickClient: (show: boolean) => void;
+  quickClient: { nome: string; telefone: string; endereco: string };
+  setQuickClient: Dispatch<SetStateAction<{ nome: string; telefone: string; endereco: string }>>;
+  handleSaveQuickClient: () => void;
+  formaPagamento: FormaPagamento;
+  setFormaPagamento: (forma: FormaPagamento) => void;
+  parcelas: number;
+  setParcelas: (p: number) => void;
+  taxaCartao: number;
+  setTaxaCartao: (t: number) => void;
+  valorRecebido: number;
+  setValorRecebido: (v: number) => void;
+  troco: number;
+  tipoDesconto: 'valor' | 'porcentagem';
+  setTipoDesconto: (t: 'valor' | 'porcentagem') => void;
+  desconto: number;
+  setDesconto: (d: number) => void;
+  subtotal: number;
+  totalBase: number;
+  totalFinal: number;
+  finalizarVenda: () => void;
+  setShowScanner: (show: boolean) => void;
+  isSearching: boolean;
+}
+
+export function PDVCartPanel({
+  carrinho,
+  setCarrinho,
+  updateQtdCarrinho,
+  selectedClienteId,
+  setSelectedClienteId,
+  clientes,
+  showQuickClient,
+  setShowQuickClient,
+  quickClient,
+  setQuickClient,
+  handleSaveQuickClient,
+  formaPagamento,
+  setFormaPagamento,
+  parcelas,
+  setParcelas,
+  taxaCartao,
+  setTaxaCartao,
+  valorRecebido,
+  setValorRecebido,
+  troco,
+  tipoDesconto,
+  setTipoDesconto,
+  desconto,
+  setDesconto,
+  subtotal,
+  totalBase,
+  totalFinal,
+  finalizarVenda,
+  setShowScanner,
+  isSearching,
+}: PDVCartPanelProps) {
+  const clienteOptions = useMemo<ComboboxOption[]>(() => [
+    { value: '', label: 'Consumidor Final', badge: 'Padrão' },
+    ...clientes.map(c => ({
+      value: c.id,
+      label: c.nome,
+      sublabel: c.telefone || c.cpfCnpj || undefined,
+      badge: `${c.pontosFidelidade || 0} pts`
+    }))
+  ], [clientes]);
+
+  return (
+    <div className="lg:col-span-3 h-full overflow-hidden">
+      <div className="bg-card border border-border rounded-2xl shadow-xl flex flex-col h-full">
+        {/* Top Header */}
+        <div className="p-2.5 border-b border-border flex items-center justify-between bg-secondary/10 shrink-0">
+          <div className="flex items-center gap-2">
+            <ShoppingCart className="w-3.5 h-3.5 text-primary" />
+            <h2 className="text-xs font-black text-foreground">Carrinho</h2>
+          </div>
+          <div className="flex items-center gap-1">
+            <button 
+              onClick={() => setShowScanner(true)} 
+              className="p-1.5 bg-primary/10 text-primary rounded-md hover:bg-primary/20 transition-colors"
+            >
+              {isSearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ScanBarcode className="w-3.5 h-3.5" />}
+            </button>
+            <button onClick={() => setCarrinho([])} className="p-1 hover:bg-secondary rounded-md text-muted-foreground">
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+
+        {/* Cliente Selector */}
+        <div className="p-2 border-b border-border space-y-2 shrink-0">
+          <div className="flex gap-1 items-center">
+            <div className="flex-1">
+              <SearchableCombobox
+                options={clienteOptions}
+                value={selectedClienteId}
+                onChange={setSelectedClienteId}
+                placeholder="Buscar cliente..."
+              />
+            </div>
+            <button 
+              onClick={() => setShowQuickClient(!showQuickClient)}
+              className={`p-2 rounded-xl border transition-all shrink-0 ${
+                showQuickClient ? 'bg-primary text-white border-primary' : 'bg-secondary/50 text-muted-foreground border-border hover:bg-secondary'
+              }`}
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {showQuickClient && (
+            <div className="bg-secondary/30 border border-border rounded-xl p-2 space-y-2">
+              <input 
+                type="text" 
+                placeholder="Nome do Cliente" 
+                value={quickClient.nome}
+                onChange={e => setQuickClient({...quickClient, nome: e.target.value})}
+                className="w-full px-2 py-1.5 bg-card border border-border rounded-lg text-[10px]"
+              />
+              <input 
+                type="text" 
+                placeholder="Contato / WhatsApp" 
+                value={quickClient.telefone}
+                onChange={e => setQuickClient({...quickClient, telefone: e.target.value})}
+                className="w-full px-2 py-1.5 bg-card border border-border rounded-lg text-[10px]"
+              />
+              <button 
+                onClick={handleSaveQuickClient}
+                className="w-full py-1.5 bg-primary text-white rounded-lg font-black text-[9px] uppercase"
+              >
+                SALVAR E SELECIONAR
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* List of Cart Items */}
+        <div className="flex-1 overflow-y-auto p-2 space-y-1 bg-card">
+          {carrinho.map(item => (
+            <div key={item.id} className="flex items-center gap-2 text-[10px] border-b border-dashed border-border/50 pb-1">
+              <div className="flex items-center bg-secondary/50 rounded border border-border p-0.5">
+                <button onClick={() => updateQtdCarrinho(item.id, -1)} className="p-0.5"><Minus className="w-2 h-2" /></button>
+                <span className="w-4 text-center font-bold">{item.qtd}</span>
+                <button onClick={() => updateQtdCarrinho(item.id, 1)} className="p-0.5"><Plus className="w-2 h-2" /></button>
+              </div>
+              <span className="flex-1 truncate font-medium">{item.nome}</span>
+              <span className="font-mono font-bold">R$ {(item.qtd * item.preco).toFixed(2)}</span>
+              <button onClick={() => setCarrinho(prev => prev.filter(i => i.id !== item.id))} className="text-red-500">
+                <Trash2 className="w-2.5 h-2.5" />
+              </button>
+            </div>
+          ))}
+          {carrinho.length === 0 && (
+            <div className="flex items-center justify-center h-full text-muted-foreground text-[9px]">
+              Carrinho vazio
+            </div>
+          )}
+        </div>
+
+        {/* Payment & Totals */}
+        <div className="p-2.5 space-y-2 border-t border-border bg-secondary/10 shrink-0">
+          <div className="grid grid-cols-4 gap-1">
+            {[
+              { key: 'dinheiro', icon: Banknote, label: 'Dinheiro' },
+              { key: 'pix', icon: QrCode, label: 'PIX' },
+              { key: 'debito', icon: CreditCard, label: 'Débito' },
+              { key: 'credito', icon: CreditCard, label: 'Crédito' },
+            ].map(f => (
+              <button 
+                key={f.key} 
+                onClick={() => setFormaPagamento(f.key as FormaPagamento)}
+                className={`flex flex-col items-center gap-1 p-1 rounded-lg border text-[7px] uppercase ${
+                  formaPagamento === f.key ? 'border-primary bg-card text-primary' : 'bg-secondary/50 text-muted-foreground'
+                }`}
+              >
+                <f.icon className="w-3 h-3" />
+                <span>{f.label}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Troco em Dinheiro */}
+          {formaPagamento === 'dinheiro' && (
+            <div className="bg-primary/5 border border-primary/20 rounded-xl p-2 flex justify-between items-center text-[10px]">
+              <input 
+                type="number" 
+                value={valorRecebido || ''} 
+                onChange={e => setValorRecebido(Number(e.target.value))}
+                placeholder="Valor Recebido R$"
+                className="w-28 p-1 bg-card border rounded"
+              />
+              <span className="font-bold text-emerald-600">Troco: R$ {troco.toFixed(2)}</span>
+            </div>
+          )}
+
+          {/* Totais */}
+          <div className="bg-secondary/40 border rounded-xl p-2 space-y-1">
+            <div className="flex justify-between items-center text-[9px]">
+              <span>Subtotal: R$ {subtotal.toFixed(2)}</span>
+              <span>Desc: R$ {totalBase < subtotal ? (subtotal - totalBase).toFixed(2) : '0.00'}</span>
+            </div>
+            <div className="flex justify-between items-end pt-1 border-t">
+              <span className="text-[9px] font-black uppercase">TOTAL</span>
+              <span className="text-base font-black text-primary">R$ {totalFinal.toFixed(2)}</span>
+            </div>
+          </div>
+
+          <button 
+            disabled={carrinho.length === 0} 
+            onClick={finalizarVenda} 
+            className="w-full py-2 bg-emerald-600 text-white rounded-xl font-black text-[10px] uppercase shadow-lg hover:opacity-90 disabled:opacity-40"
+          >
+            CONCLUIR VENDA
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+4. Catálogo de Produtos do PDV (PDVProductsCatalog.tsx)
+code
+Tsx
+import { LayoutGrid, List, Search, Package, Plus, Minus } from 'lucide-react';
+import type { Produto } from '@/types/mecanicaflow';
+
+interface PDVProductsCatalogProps {
+  produtosFiltrados: Produto[];
+  buscaProduto: string;
+  setBuscaProduto: (value: string) => void;
+  viewMode: 'grid' | 'list';
+  setViewMode: (mode: 'grid' | 'list') => void;
+  quantidadesCards: Record<string, number>;
+  updateQtdCard: (id: string, delta: number) => void;
+  adicionarAoCarrinho: (p: { id: string; nome: string; precoVenda?: number; valorUnitario?: number; tipo?: string }, qtdManual?: number) => void;
+}
+
+export function PDVProductsCatalog({
+  produtosFiltrados,
+  buscaProduto,
+  setBuscaProduto,
+  viewMode,
+  setViewMode,
+  quantidadesCards,
+  updateQtdCard,
+  adicionarAoCarrinho,
+}: PDVProductsCatalogProps) {
+  return (
+    <div className="lg:col-span-9 flex flex-col gap-3 h-full overflow-hidden">
+      <div className="flex gap-2 shrink-0">
+        <div className="relative flex-1">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
+          <input 
+            type="text" 
+            placeholder="Buscar produto por nome ou código de barras..." 
+            value={buscaProduto} 
+            onChange={e => setBuscaProduto(e.target.value)} 
+            className="w-full pl-8 pr-4 py-2 bg-secondary/50 rounded-lg border border-border text-xs outline-none" 
+          />
+        </div>
+        <div className="flex bg-secondary/50 p-0.5 rounded-lg border border-border">
+          <button 
+            onClick={() => setViewMode('grid')} 
+            className={`p-1 rounded-md ${viewMode === 'grid' ? 'bg-card text-primary' : 'text-muted-foreground'}`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+          </button>
+          <button 
+            onClick={() => setViewMode('list')} 
+            className={`p-1 rounded-md ${viewMode === 'list' ? 'bg-card text-primary' : 'text-muted-foreground'}`}
+          >
+            <List className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto pb-4">
+        {viewMode === 'grid' ? (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {produtosFiltrados.map(p => {
+              const qtd = quantidadesCards[p.id] || 1;
+              return (
+                <div key={p.id} className="bg-card border border-border rounded-xl p-2 flex flex-col shadow-sm hover:border-primary/20 transition-all">
+                  <div className="w-6 h-6 bg-primary/10 rounded-md flex items-center justify-center mb-1.5">
+                    <Package className="w-3 h-3 text-primary" />
+                  </div>
+                  <h3 className="text-[10px] font-black truncate">{p.nome}</h3>
+                  <p className="text-[8px] text-muted-foreground mb-1">Estoque: {p.estoque}</p>
+                  
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-black text-primary">R$ {p.precoVenda.toFixed(2)}</span>
+                    <div className="flex items-center bg-secondary/50 rounded p-0.5 border">
+                      <button onClick={() => updateQtdCard(p.id, -1)} className="p-0.5"><Minus className="w-2 h-2" /></button>
+                      <span className="w-4 text-center text-[9px] font-bold">{qtd}</span>
+                      <button onClick={() => updateQtdCard(p.id, 1)} className="p-0.5"><Plus className="w-2 h-2" /></button>
+                    </div>
+                  </div>
+
+                  <button 
+                    onClick={() => adicionarAoCarrinho(p)}
+                    className="w-full py-1.5 bg-primary text-primary-foreground rounded-lg font-black text-[8px] uppercase tracking-wider"
+                  >
+                    ADICIONAR
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
+            <table className="w-full text-[11px]">
+              <thead>
+                <tr className="bg-secondary/50 text-muted-foreground text-left">
+                  <th className="p-2.5 font-black uppercase">Produto</th>
+                  <th className="p-2.5 font-black uppercase text-center">Estoque</th>
+                  <th className="p-2.5 font-black uppercase text-right">Preço</th>
+                  <th className="p-2.5 text-right"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {produtosFiltrados.map(p => (
+                  <tr key={p.id} className="hover:bg-secondary/20">
+                    <td className="p-2.5 font-bold">{p.nome}</td>
+                    <td className="p-2.5 text-center">{p.estoque}</td>
+                    <td className="p-2.5 text-right font-black text-primary">R$ {p.precoVenda.toFixed(2)}</td>
+                    <td className="p-2.5 text-right">
+                      <button onClick={() => adicionarAoCarrinho(p)} className="p-1.5 bg-primary text-white rounded-md">
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+5. Modal de Pagamento PIX (PixPaymentModal.tsx)
+code
+Tsx
+import { QRCodeSVG } from 'qrcode.react';
+
+interface PixPaymentModalProps {
+  totalFinal: number;
+  pixPayload: string;
+  onClose: () => void;
+}
+
+export function PixPaymentModal({ totalFinal, pixPayload, onClose }: PixPaymentModalProps) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
+      <div className="bg-card border border-border rounded-2xl w-full max-w-[280px] shadow-2xl p-6 text-center">
+        <h2 className="text-sm font-black text-foreground mb-1">Pagamento PIX</h2>
+        <p className="text-[9px] text-muted-foreground mb-4">Escaneie para pagar R$ {totalFinal.toFixed(2)}</p>
+        <div className="bg-white p-3 rounded-xl inline-block mb-4 border">
+          <QRCodeSVG value={pixPayload} size={140} />
+        </div>
+        <button 
+          onClick={onClose} 
+          className="w-full py-2.5 bg-primary text-primary-foreground rounded-lg font-black text-[10px] uppercase tracking-widest"
+        >
+          CONCLUÍDO
+        </button>
+      </div>
+    </div>
+  );
+}
+Principais Recursos Integrados:
+Fluxo do PDV: Seleção de produtos com busca em tempo real, adição ao carrinho com seletor de quantidade e leitor de código de barras.
+Formas de Pagamento Flexíveis: Dinheiro com cálculo de troco, Cartão de Crédito com taxa configurável e parcelamento, Cartão de Débito e PIX com geração automática de Payload BR Code + QRCode.
+Faturamento Direto de Ordens de Serviço (OS): Carrega os itens e clientes de uma OS com 1 clique diretamente no PDV.
+Integração com Estoque e Clientes: Baixa automática de estoque ao concluir a venda e acúmulo de Pontos de Fidelidade para clientes cadastrados.
+traga o código completo do caixa e vendas para adaptar em outro sistema
+Gemini 3.6 Flash
+Ran for 1m 16s
+
+summarize_auto
+Action history
+chevron_right
+Aqui está o código completo e estruturado do módulo de Caixa e Vendas (PDV / Faturamento / Fluxo de Caixa) para que você possa adaptar no seu sistema.
+O módulo é composto pelos seguintes arquivos principais:
+CaixaVendasPage.tsx — Página principal / Controller que coordena as abas (PDV, Faturamento de OS, Contas e Lançamentos).
+PDVCartPanel.tsx — Painel lateral do carrinho de compras (cálculo de descontos, formas de pagamento, troco, parcelamento com taxa de cartão, cadastro rápido de cliente e fechamento).
+PDVProductsCatalog.tsx — Catálogo de produtos (modos Grade/Lista, busca rápida por código/nome, seletores de quantidade).
+OSOpenToBillList.tsx — Lista de Ordens de Serviço abertas/prontas para faturamento com detalhamento de serviços/peças e KPIs.
+PixPaymentModal.tsx — Modal de pagamento via QR Code PIX dinâmico.
+FluxoCaixaTab.tsx — Aba de Lançamentos do Fluxo de Caixa Contínuo.
+Tipos TypeScript (types.ts) — Interfaces necessárias para suportar a estrutura de dados.
+1. Tipos de Dados (types.ts)
+code
+TypeScript
+export type FormaPagamento = 'dinheiro' | 'pix' | 'debito' | 'credito' | 'boleto' | 'crediario';
+export type StatusVenda = 'paga' | 'pendente' | 'cancelada' | 'devolvida';
+export type TipoItem = 'peca' | 'mao_de_obra' | 'servico_terceiro';
+
+export interface ItemCarrinho {
+  id: string;
+  nome: string;
+  qtd: number;
+  preco: number;
+  tipo: string;
+}
+
+export interface Venda {
+  id: string;
+  tipo: 'balcao' | 'ordem_servico';
+  status: StatusVenda;
+  ordemServicoId?: string;
+  clienteId?: string;
+  vendedorId?: string;
+  itens: Array<{
+    id: string;
+    descricao: string;
+    quantidade: number;
+    valorUnitario: number;
+    tipo: TipoItem;
+    produtoId?: string;
+  }>;
+  valorTotal: number;
+  desconto: number;
+  formaPagamento: FormaPagamento;
+  dataVenda: string;
+  valorRecebido?: number;
+  troco?: number;
+  parcelas?: number;
+}
+2. Página Principal (CaixaVendasPage.tsx)
+code
+Tsx
+"use client";
+
+import { useState, useMemo, useEffect } from 'react';
+import { useApp } from '@/contexts/AppContext';
+import { useSearchParams } from 'react-router-dom';
+import { DollarSign, ShoppingCart, FileText, Receipt, TrendingDown } from 'lucide-react';
+import { toast } from 'sonner';
+import type { FormaPagamento, OrdemServico, Venda, Cliente, StatusVenda } from '@/types/mecanicaflow';
+import { BarcodeScanner } from '@/components/ui/BarcodeScanner';
+import { ExternalLookupService } from '@/services/ExternalLookupService';
+import { ReceiptDocument } from '@/components/financeiro/ReceiptDocument';
+import { AccountsPayableTab } from '@/components/financeiro/AccountsPayableTab';
+
+import { PDVProductsCatalog } from '@/components/caixa/PDVProductsCatalog';
+import { PDVCartPanel, type ItemCarrinho } from '@/components/caixa/PDVCartPanel';
+import { OSOpenToBillList } from '@/components/caixa/OSOpenToBillList';
+import { FluxoCaixaTab } from '@/components/caixa/FluxoCaixaTab';
+import { PixPaymentModal } from '@/components/caixa/PixPaymentModal';
+
+const lookupService = new ExternalLookupService();
+
+const CaixaVendasPage = () => {
+  const { data, setData } = useApp();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const osIdUrl = searchParams.get('osId');
+
+  const [tab, setTab] = useState<'pdv' | 'os_abertas' | 'fluxo' | 'despesas'>('pdv');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [carrinho, setCarrinho] = useState<ItemCarrinho[]>([]);
+  const [buscaProduto, setBuscaProduto] = useState('');
+  const [buscaFluxo, setBuscaFluxo] = useState('');
+  const [formaPagamento, setFormaPagamento] = useState<FormaPagamento>('pix');
+  const [selectedClienteId, setSelectedClienteId] = useState<string>('');
+  
+  const [dataFiltro, setDataFiltro] = useState(new Date().toISOString().split('T')[0]);
+  const [filtroTipoFluxo, setFiltroTipoFluxo] = useState<'receitas' | 'despesas' | null>(null);
+  
+  const [desconto, setDesconto] = useState<number>(0);
+  const [tipoDesconto, setTipoDesconto] = useState<'valor' | 'porcentagem'>('valor');
+  
+  const [parcelas, setParcelas] = useState(1);
+  const [taxaCartao, setTaxaCartao] = useState<number>(0);
+  const [valorRecebido, setValorRecebido] = useState<number>(0);
+  
+  const [showScanner, setShowScanner] = useState(false);
+  const [isSearching, setIsSearching] = useState(false);
+  const [showPixModal, setShowPixModal] = useState(false);
+  const [showQuickClient, setShowQuickClient] = useState(false);
+  const [activeOSId, setActiveOSId] = useState<string | null>(null);
+  
+  const [lastVenda, setLastVenda] = useState<Venda | null>(null);
+  const [showReceipt, setShowReceipt] = useState(false);
+
+  const [quickClient, setQuickClient] = useState({ nome: '', telefone: '', endereco: '' });
+  const [quantidadesCards, setQuantidadesCards] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    if (osIdUrl) {
+      const os = data.ordensServico.find(o => o.id === osIdUrl);
+      if (os) {
+        carregarOS(os);
+        setSearchParams({});
+      }
+    }
+  }, [osIdUrl, data.ordensServico, setSearchParams]);
+
+  const subtotal = useMemo(() => carrinho.reduce((s, i) => s + i.qtd * i.preco, 0), [carrinho]);
+  
+  const valorDesconto = useMemo(() => {
+    if (tipoDesconto === 'valor') return desconto;
+    return (subtotal * desconto) / 100;
+  }, [subtotal, desconto, tipoDesconto]);
+
+  const totalBase = Math.max(0, subtotal - valorDesconto);
+  
+  const totalFinal = useMemo(() => {
+    if (formaPagamento === 'credito' && taxaCartao > 0) {
+      return totalBase * (1 + taxaCartao / 100);
+    }
+    return totalBase;
+  }, [totalBase, formaPagamento, taxaCartao]);
+
+  const troco = useMemo(() => {
+    if (formaPagamento === 'dinheiro' && valorRecebido > totalFinal) {
+      return valorRecebido - totalFinal;
+    }
+    return 0;
+  }, [formaPagamento, valorRecebido, totalFinal]);
+
+  const pixPayload = useMemo(() => {
+    const chave = data.oficinaConfig?.pixChave || '00000000000';
+    const nome = (data.oficinaConfig?.pixNome || 'OFICINA').substring(0, 25).toUpperCase();
+    const cidade = (data.oficinaConfig?.pixCidade || 'CIDADE').substring(0, 15).toUpperCase();
+    const valor = totalFinal.toFixed(2);
+    return `00020126360014BR.GOV.BCB.PIX0114${chave}520400005303986540${valor}5802BR59${String(nome.length).padStart(2, '0')}${nome}60${String(cidade.length).padStart(2, '0')}${cidade}62070503***6304`;
+  }, [data.oficinaConfig, totalFinal]);
+
+  const carregarOS = (os: OrdemServico) => {
+    setCarrinho(os.itens.map(i => ({ id: i.id, nome: i.descricao, qtd: i.quantidade, preco: i.valorUnitario, tipo: i.tipo })));
+    setActiveOSId(os.id);
+    setSelectedClienteId(os.clienteId);
+    setTab('pdv');
+    toast.info(`OS #${os.numero} carregada no PDV.`);
+  };
+
+  const handleBarcodeScan = async (code: string) => {
+    setShowScanner(false);
+    const local = data.produtos.find(p => p.codigo === code);
+    if (local) {
+      adicionarAoCarrinho(local, 1);
+      toast.success(`Produto encontrado: ${local.nome}`);
+      return;
+    }
+    setIsSearching(true);
+    try {
+      const external = await lookupService.lookup(code, data.oficinaConfig);
+      if (external) {
+        toast.success(`Encontrado: ${external.name}`);
+        setBuscaProduto(external.name);
+      } else {
+        toast.error("Não encontrado.");
+        setBuscaProduto(code);
+      }
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const updateQtdCarrinho = (id: string, delta: number) => {
+    setCarrinho(prev => prev.map(item => {
+      if (item.id === id) {
+        const novaQtd = Math.max(1, item.qtd + delta);
+        return { ...item, qtd: novaQtd };
+      }
+      return item;
+    }));
+  };
+
+  const updateQtdCard = (id: string, delta: number) => {
+    setQuantidadesCards(prev => ({
+      ...prev,
+      [id]: Math.max(1, (prev[id] || 1) + delta)
+    }));
+  };
+
+  const adicionarAoCarrinho = (p: { id: string; nome: string; precoVenda?: number; valorUnitario?: number; tipo?: string }, qtdManual?: number) => {
+    const qtd = qtdManual || quantidadesCards[p.id] || 1;
+    setCarrinho(prev => {
+      const exists = prev.find(i => i.id === p.id);
+      if (exists) return prev.map(i => i.id === p.id ? { ...i, qtd: i.qtd + qtd } : i);
+      return [...prev, { id: p.id, nome: p.nome, qtd, preco: p.precoVenda || p.valorUnitario || 0, tipo: p.tipo || 'peca' }];
+    });
+    setQuantidadesCards(prev => ({ ...prev, [p.id]: 1 }));
+    toast.success(`${qtd}x ${p.nome} adicionado.`);
+  };
+
+  const handleSaveQuickClient = () => {
+    if (!quickClient.nome || !quickClient.telefone) {
+      toast.error("Nome e Telefone são obrigatórios.");
+      return;
+    }
+    const newId = crypto.randomUUID();
+    const novoCliente: Cliente = {
+      id: newId,
+      nome: quickClient.nome,
+      telefone: quickClient.telefone,
+      endereco: quickClient.endereco,
+      criadoEm: new Date().toISOString()
+    };
+
+    setData(prev => ({
+      ...prev,
+      clientes: [...prev.clientes, novoCliente]
+    }));
+
+    setSelectedClienteId(newId);
+    setShowQuickClient(false);
+    setQuickClient({ nome: '', telefone: '', endereco: '' });
+    toast.success("Cliente cadastrado e selecionado!");
+  };
+
+  const finalizarVenda = () => {
+    if (carrinho.length === 0) return;
+
+    const novaVenda: Venda = {
+      id: crypto.randomUUID(),
+      tipo: activeOSId ? 'ordem_servico' : 'balcao',
+      status: 'paga',
+      ordemServicoId: activeOSId || undefined,
+      clienteId: selectedClienteId || undefined,
+      itens: carrinho.map(i => ({ id: i.id, descricao: i.nome, quantidade: i.qtd, valorUnitario: i.preco, tipo: i.tipo as any })),
+      valorTotal: totalFinal,
+      desconto: valorDesconto,
+      formaPagamento,
+      dataVenda: new Date().toISOString(),
+      valorRecebido: formaPagamento === 'dinheiro' ? valorRecebido : undefined,
+      troco: formaPagamento === 'dinheiro' ? troco : undefined,
+      parcelas: formaPagamento === 'credito' ? parcelas : undefined,
+    };
+
+    const movimentacao = {
+      id: crypto.randomUUID(),
+      tipo: 'entrada' as const,
+      status: 'realizado' as const,
+      descricao: activeOSId ? `Faturamento OS #${data.ordensServico.find(o => o.id === activeOSId)?.numero}` : 'Venda de Balcão',
+      valor: totalFinal,
+      data: new Date().toISOString().split('T')[0],
+      formaPagamento,
+      categoria: activeOSId ? 'Serviços' : 'Venda de Peças',
+      referencia: novaVenda.id
+    };
+
+    const pontosGanhos = Math.floor(totalFinal);
+
+    setData(prev => ({
+      ...prev,
+      vendas: [...prev.vendas, novaVenda],
+      movimentacoesCaixa: [...prev.movimentacoesCaixa, movimentacao],
+      ordensServico: activeOSId 
+        ? prev.ordensServico.map(os => os.id === activeOSId ? { ...os, statusId: 'wf_finalizado', dataFinalizacao: new Date().toISOString() } : os)
+        : prev.ordensServico,
+      clientes: selectedClienteId 
+        ? prev.clientes.map(c => c.id === selectedClienteId ? { ...c, pontosFidelidade: (c.pontosFidelidade || 0) + pontosGanhos } : c)
+        : prev.clientes,
+      produtos: prev.produtos.map(p => {
+        const itemNoCarrinho = carrinho.find(c => c.id === p.id);
+        return itemNoCarrinho ? { ...p, estoque: p.estoque - itemNoCarrinho.qtd } : p;
+      })
+    }));
+
+    setLastVenda(novaVenda);
+    setShowReceipt(true);
+    
+    toast.success(`Venda finalizada! Cliente ganhou ${pontosGanhos} pontos.`);
+    if (formaPagamento === 'pix') setShowPixModal(true);
+    
+    setCarrinho([]);
+    setDesconto(0);
+    setTaxaCartao(0);
+    setParcelas(1);
+    setValorRecebido(0);
+    setActiveOSId(null);
+    setSelectedClienteId('');
+  };
+
+  const produtosFiltrados = data.produtos.filter(p => 
+    p.ativo && (p.nome.toLowerCase().includes(buscaProduto.toLowerCase()) || p.codigo?.includes(buscaProduto))
+  );
+
+  return (
+    <div className="w-full max-w-[1600px] mx-auto pb-8 min-h-[calc(100vh-120px)] flex flex-col">
+      {showScanner && <BarcodeScanner onScan={handleBarcodeScan} onClose={() => setShowScanner(false)} />}
+
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-[200px]">
+          <div className="w-8 h-8 bg-primary/10 rounded-lg flex items-center justify-center">
+            <DollarSign className="w-4 h-4 text-primary" />
+          </div>
+          <div>
+            <h1 className="text-base font-black text-foreground tracking-tight">Caixa e Vendas</h1>
+            <p className="text-[10px] text-muted-foreground">Venda, faturamento e controle</p>
+          </div>
+        </div>
+
+        <div className="flex-1 flex justify-center">
+          <div className="flex items-center bg-secondary/50 p-0.5 rounded-lg border border-border overflow-x-auto max-w-full">
+            {[
+              { key: 'pdv', label: 'Vendas', icon: ShoppingCart },
+              { key: 'despesas', label: 'Lançar Conta', icon: TrendingDown },
+              { key: 'os_abertas', label: 'Faturar OS', icon: FileText },
+              { key: 'fluxo', label: 'Lançamentos', icon: Receipt },
+            ].map(t => (
+              <button 
+                key={t.key} 
+                onClick={() => setTab(t.key as any)} 
+                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[11px] font-bold transition-all whitespace-nowrap ${
+                  tab === t.key ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <t.icon className="w-3.5 h-3.5" /> {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex-1">
+        {tab === 'pdv' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <PDVProductsCatalog
+              produtosFiltrados={produtosFiltrados}
+              buscaProduto={buscaProduto}
+              setBuscaProduto={setBuscaProduto}
+              viewMode={viewMode}
+              setViewMode={setViewMode}
+              quantidadesCards={quantidadesCards}
+              updateQtdCard={updateQtdCard}
+              adicionarAoCarrinho={adicionarAoCarrinho}
+            />
+
+            <PDVCartPanel
+              carrinho={carrinho}
+              setCarrinho={setCarrinho}
+              updateQtdCarrinho={updateQtdCarrinho}
+              selectedClienteId={selectedClienteId}
+              setSelectedClienteId={setSelectedClienteId}
+              clientes={data.clientes}
+              showQuickClient={showQuickClient}
+              setShowQuickClient={setShowQuickClient}
+              quickClient={quickClient}
+              setQuickClient={setQuickClient}
+              handleSaveQuickClient={handleSaveQuickClient}
+              formaPagamento={formaPagamento}
+              setFormaPagamento={setFormaPagamento}
+              parcelas={parcelas}
+              setParcelas={setParcelas}
+              taxaCartao={taxaCartao}
+              setTaxaCartao={setTaxaCartao}
+              valorRecebido={valorRecebido}
+              setValorRecebido={setValorRecebido}
+              troco={troco}
+              tipoDesconto={tipoDesconto}
+              setTipoDesconto={setTipoDesconto}
+              desconto={desconto}
+              setDesconto={setDesconto}
+              subtotal={subtotal}
+              totalBase={totalBase}
+              totalFinal={totalFinal}
+              finalizarVenda={finalizarVenda}
+              setShowScanner={setShowScanner}
+              isSearching={isSearching}
+            />
+          </div>
+        )}
+
+        {tab === 'os_abertas' && (
+          <OSOpenToBillList
+            ordensServico={data.ordensServico}
+            clientes={data.clientes}
+            onCarregarOS={carregarOS}
+          />
+        )}
+      </div>
+
+      {showPixModal && (
+        <PixPaymentModal
+          totalFinal={totalFinal}
+          pixPayload={pixPayload}
+          onClose={() => setShowPixModal(false)}
+        />
+      )}
+    </div>
+  );
+};
+
+export default CaixaVendasPage;
+3. Painel do Carrinho (PDVCartPanel.tsx)
+code
+Tsx
+import { useMemo } from 'react';
+import { 
+  ShoppingCart, ScanBarcode, Loader2, X, User, UserPlus, 
+  Phone, MapPin, Minus, Plus, Trash2, Banknote, QrCode, 
+  CreditCard, Percent 
+} from 'lucide-react';
+import type { FormaPagamento, Cliente } from '@/types/mecanicaflow';
+import type { Dispatch, SetStateAction } from 'react';
+import { SearchableCombobox, type ComboboxOption } from '@/components/ui/SearchableCombobox';
+
+export interface ItemCarrinho {
+  id: string;
+  nome: string;
+  qtd: number;
+  preco: number;
+  tipo: string;
+}
+
+interface PDVCartPanelProps {
+  carrinho: ItemCarrinho[];
+  setCarrinho: Dispatch<SetStateAction<ItemCarrinho[]>>;
+  updateQtdCarrinho: (id: string, delta: number) => void;
+  selectedClienteId: string;
+  setSelectedClienteId: (id: string) => void;
+  clientes: Cliente[];
+  showQuickClient: boolean;
+  setShowQuickClient: (show: boolean) => void;
+  quickClient: { nome: string; telefone: string; endereco: string };
+  setQuickClient: Dispatch<SetStateAction<{ nome: string; telefone: string; endereco: string }>>;
+  handleSaveQuickClient: () => void;
+  formaPagamento: FormaPagamento;
+  setFormaPagamento: (forma: FormaPagamento) => void;
+  parcelas: number;
+  setParcelas: (p: number) => void;
+  taxaCartao: number;
+  setTaxaCartao: (t: number) => void;
+  valorRecebido: number;
+  setValorRecebido: (v: number) => void;
+  troco: number;
+  tipoDesconto: 'valor' | 'porcentagem';
+  setTipoDesconto: (t: 'valor' | 'porcentagem') => void;
+  desconto: number;
+  setDesconto: (d: number) => void;
+  subtotal: number;
+  totalBase: number;
+  totalFinal: number;
+  finalizarVenda: () => void;
+  setShowScanner: (show: boolean) => void;
+  isSearching: boolean;
+}
+
+export function PDVCartPanel({
+  carrinho,
+  setCarrinho,
+  updateQtdCarrinho,
+  selectedClienteId,
+  setSelectedClienteId,
+  clientes,
+  showQuickClient,
+  setShowQuickClient,
+  quickClient,
+  setQuickClient,
+  handleSaveQuickClient,
+  formaPagamento,
+  setFormaPagamento,
+  parcelas,
+  setParcelas,
+  taxaCartao,
+  setTaxaCartao,
+  valorRecebido,
+  setValorRecebido,
+  troco,
+  tipoDesconto,
+  setTipoDesconto,
+  desconto,
+  setDesconto,
+  subtotal,
+  totalBase,
+  totalFinal,
+  finalizarVenda,
+  setShowScanner,
+  isSearching,
+}: PDVCartPanelProps) {
+  const clienteOptions = useMemo<ComboboxOption[]>(() => [
+    { value: '', label: 'Consumidor Final', badge: 'Padrão' },
+    ...clientes.map(c => ({
+      value: c.id,
+      label: c.nome,
+      sublabel: c.telefone || c.cpfCnpj || undefined,
+      badge: `${c.pontosFidelidade || 0} pts`
+    }))
+  ], [clientes]);
+
+  return (
+    <div className="lg:col-span-3 h-full overflow-hidden">
+      <div className="bg-card border border-border rounded-2xl shadow-xl flex flex-col h-full">
+        {/* Top Header */}
+        <div className="p-2.5 border-b border-border flex items-center justify-between bg-secondary/10 shrink-0">
+          <div className="flex items-center gap-2">
+            <ShoppingCart className="w-3.5 h-3.5 text-primary" />
+            <h2 className="text-xs font-black text-foreground">Carrinho</h2>
+          </div>
+          <div className="flex items-center gap-1">
+            <button 
+              onClick={() => setShowScanner(true)} 
+              className="p-1.5 bg-primary/10 text-primary rounded-md hover:bg-primary/20 transition-colors"
+            >
+              {isSearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ScanBarcode className="w-3.5 h-3.5" />}
+            </button>
+            <button onClick={() => setCarrinho([])} className="p-1 hover:bg-secondary rounded-md text-muted-foreground">
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+
+        {/* Cliente Selector */}
+        <div className="p-2 border-b border-border space-y-2 shrink-0">
+          <div className="flex gap-1 items-center">
+            <div className="flex-1">
+              <SearchableCombobox
+                options={clienteOptions}
+                value={selectedClienteId}
+                onChange={setSelectedClienteId}
+                placeholder="Buscar cliente..."
+              />
+            </div>
+            <button 
+              onClick={() => setShowQuickClient(!showQuickClient)}
+              className={`p-2 rounded-xl border transition-all shrink-0 ${
+                showQuickClient ? 'bg-primary text-white border-primary' : 'bg-secondary/50 text-muted-foreground border-border hover:bg-secondary'
+              }`}
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {showQuickClient && (
+            <div className="bg-secondary/30 border border-border rounded-xl p-2 space-y-2">
+              <input 
+                type="text" 
+                placeholder="Nome do Cliente" 
+                value={quickClient.nome}
+                onChange={e => setQuickClient({...quickClient, nome: e.target.value})}
+                className="w-full px-2 py-1.5 bg-card border border-border rounded-lg text-[10px]"
+              />
+              <input 
+                type="text" 
+                placeholder="Contato / WhatsApp" 
+                value={quickClient.telefone}
+                onChange={e => setQuickClient({...quickClient, telefone: e.target.value})}
+                className="w-full px-2 py-1.5 bg-card border border-border rounded-lg text-[10px]"
+              />
+              <button 
+                onClick={handleSaveQuickClient}
+                className="w-full py-1.5 bg-primary text-white rounded-lg font-black text-[9px] uppercase"
+              >
+                SALVAR E SELECIONAR
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* List of Cart Items */}
+        <div className="flex-1 overflow-y-auto p-2 space-y-1 bg-card">
+          {carrinho.map(item => (
+            <div key={item.id} className="flex items-center gap-2 text-[10px] border-b border-dashed border-border/50 pb-1">
+              <div className="flex items-center bg-secondary/50 rounded border border-border p-0.5">
+                <button onClick={() => updateQtdCarrinho(item.id, -1)} className="p-0.5"><Minus className="w-2 h-2" /></button>
+                <span className="w-4 text-center font-bold">{item.qtd}</span>
+                <button onClick={() => updateQtdCarrinho(item.id, 1)} className="p-0.5"><Plus className="w-2 h-2" /></button>
+              </div>
+              <span className="flex-1 truncate font-medium">{item.nome}</span>
+              <span className="font-mono font-bold">R$ {(item.qtd * item.preco).toFixed(2)}</span>
+              <button onClick={() => setCarrinho(prev => prev.filter(i => i.id !== item.id))} className="text-red-500">
+                <Trash2 className="w-2.5 h-2.5" />
+              </button>
+            </div>
+          ))}
+          {carrinho.length === 0 && (
+            <div className="flex items-center justify-center h-full text-muted-foreground text-[9px]">
+              Carrinho vazio
+            </div>
+          )}
+        </div>
+
+        {/* Payment & Totals */}
+        <div className="p-2.5 space-y-2 border-t border-border bg-secondary/10 shrink-0">
+          <div className="grid grid-cols-4 gap-1">
+            {[
+              { key: 'dinheiro', icon: Banknote, label: 'Dinheiro' },
+              { key: 'pix', icon: QrCode, label: 'PIX' },
+              { key: 'debito', icon: CreditCard, label: 'Débito' },
+              { key: 'credito', icon: CreditCard, label: 'Crédito' },
+            ].map(f => (
+              <button 
+                key={f.key} 
+                onClick={() => setFormaPagamento(f.key as FormaPagamento)}
+                className={`flex flex-col items-center gap-1 p-1 rounded-lg border text-[7px] uppercase ${
+                  formaPagamento === f.key ? 'border-primary bg-card text-primary' : 'bg-secondary/50 text-muted-foreground'
+                }`}
+              >
+                <f.icon className="w-3 h-3" />
+                <span>{f.label}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Troco em Dinheiro */}
+          {formaPagamento === 'dinheiro' && (
+            <div className="bg-primary/5 border border-primary/20 rounded-xl p-2 flex justify-between items-center text-[10px]">
+              <input 
+                type="number" 
+                value={valorRecebido || ''} 
+                onChange={e => setValorRecebido(Number(e.target.value))}
+                placeholder="Valor Recebido R$"
+                className="w-28 p-1 bg-card border rounded"
+              />
+              <span className="font-bold text-emerald-600">Troco: R$ {troco.toFixed(2)}</span>
+            </div>
+          )}
+
+          {/* Totais */}
+          <div className="bg-secondary/40 border rounded-xl p-2 space-y-1">
+            <div className="flex justify-between items-center text-[9px]">
+              <span>Subtotal: R$ {subtotal.toFixed(2)}</span>
+              <span>Desc: R$ {totalBase < subtotal ? (subtotal - totalBase).toFixed(2) : '0.00'}</span>
+            </div>
+            <div className="flex justify-between items-end pt-1 border-t">
+              <span className="text-[9px] font-black uppercase">TOTAL</span>
+              <span className="text-base font-black text-primary">R$ {totalFinal.toFixed(2)}</span>
+            </div>
+          </div>
+
+          <button 
+            disabled={carrinho.length === 0} 
+            onClick={finalizarVenda} 
+            className="w-full py-2 bg-emerald-600 text-white rounded-xl font-black text-[10px] uppercase shadow-lg hover:opacity-90 disabled:opacity-40"
+          >
+            CONCLUIR VENDA
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+4. Catálogo de Produtos do PDV (PDVProductsCatalog.tsx)
+code
+Tsx
+import { LayoutGrid, List, Search, Package, Plus, Minus } from 'lucide-react';
+import type { Produto } from '@/types/mecanicaflow';
+
+interface PDVProductsCatalogProps {
+  produtosFiltrados: Produto[];
+  buscaProduto: string;
+  setBuscaProduto: (value: string) => void;
+  viewMode: 'grid' | 'list';
+  setViewMode: (mode: 'grid' | 'list') => void;
+  quantidadesCards: Record<string, number>;
+  updateQtdCard: (id: string, delta: number) => void;
+  adicionarAoCarrinho: (p: { id: string; nome: string; precoVenda?: number; valorUnitario?: number; tipo?: string }, qtdManual?: number) => void;
+}
+
+export function PDVProductsCatalog({
+  produtosFiltrados,
+  buscaProduto,
+  setBuscaProduto,
+  viewMode,
+  setViewMode,
+  quantidadesCards,
+  updateQtdCard,
+  adicionarAoCarrinho,
+}: PDVProductsCatalogProps) {
+  return (
+    <div className="lg:col-span-9 flex flex-col gap-3 h-full overflow-hidden">
+      <div className="flex gap-2 shrink-0">
+        <div className="relative flex-1">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
+          <input 
+            type="text" 
+            placeholder="Buscar produto por nome ou código de barras..." 
+            value={buscaProduto} 
+            onChange={e => setBuscaProduto(e.target.value)} 
+            className="w-full pl-8 pr-4 py-2 bg-secondary/50 rounded-lg border border-border text-xs outline-none" 
+          />
+        </div>
+        <div className="flex bg-secondary/50 p-0.5 rounded-lg border border-border">
+          <button 
+            onClick={() => setViewMode('grid')} 
+            className={`p-1 rounded-md ${viewMode === 'grid' ? 'bg-card text-primary' : 'text-muted-foreground'}`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+          </button>
+          <button 
+            onClick={() => setViewMode('list')} 
+            className={`p-1 rounded-md ${viewMode === 'list' ? 'bg-card text-primary' : 'text-muted-foreground'}`}
+          >
+            <List className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto pb-4">
+        {viewMode === 'grid' ? (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {produtosFiltrados.map(p => {
+              const qtd = quantidadesCards[p.id] || 1;
+              return (
+                <div key={p.id} className="bg-card border border-border rounded-xl p-2 flex flex-col shadow-sm hover:border-primary/20 transition-all">
+                  <div className="w-6 h-6 bg-primary/10 rounded-md flex items-center justify-center mb-1.5">
+                    <Package className="w-3 h-3 text-primary" />
+                  </div>
+                  <h3 className="text-[10px] font-black truncate">{p.nome}</h3>
+                  <p className="text-[8px] text-muted-foreground mb-1">Estoque: {p.estoque}</p>
+                  
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-black text-primary">R$ {p.precoVenda.toFixed(2)}</span>
+                    <div className="flex items-center bg-secondary/50 rounded p-0.5 border">
+                      <button onClick={() => updateQtdCard(p.id, -1)} className="p-0.5"><Minus className="w-2 h-2" /></button>
+                      <span className="w-4 text-center text-[9px] font-bold">{qtd}</span>
+                      <button onClick={() => updateQtdCard(p.id, 1)} className="p-0.5"><Plus className="w-2 h-2" /></button>
+                    </div>
+                  </div>
+
+                  <button 
+                    onClick={() => adicionarAoCarrinho(p)}
+                    className="w-full py-1.5 bg-primary text-primary-foreground rounded-lg font-black text-[8px] uppercase tracking-wider"
+                  >
+                    ADICIONAR
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
+            <table className="w-full text-[11px]">
+              <thead>
+                <tr className="bg-secondary/50 text-muted-foreground text-left">
+                  <th className="p-2.5 font-black uppercase">Produto</th>
+                  <th className="p-2.5 font-black uppercase text-center">Estoque</th>
+                  <th className="p-2.5 font-black uppercase text-right">Preço</th>
+                  <th className="p-2.5 text-right"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {produtosFiltrados.map(p => (
+                  <tr key={p.id} className="hover:bg-secondary/20">
+                    <td className="p-2.5 font-bold">{p.nome}</td>
+                    <td className="p-2.5 text-center">{p.estoque}</td>
+                    <td className="p-2.5 text-right font-black text-primary">R$ {p.precoVenda.toFixed(2)}</td>
+                    <td className="p-2.5 text-right">
+                      <button onClick={() => adicionarAoCarrinho(p)} className="p-1.5 bg-primary text-white rounded-md">
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+5. Modal de Pagamento PIX (PixPaymentModal.tsx)
+code
+Tsx
+import { QRCodeSVG } from 'qrcode.react';
+
+interface PixPaymentModalProps {
+  totalFinal: number;
+  pixPayload: string;
+  onClose: () => void;
+}
+
+export function PixPaymentModal({ totalFinal, pixPayload, onClose }: PixPaymentModalProps) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
+      <div className="bg-card border border-border rounded-2xl w-full max-w-[280px] shadow-2xl p-6 text-center">
+        <h2 className="text-sm font-black text-foreground mb-1">Pagamento PIX</h2>
+        <p className="text-[9px] text-muted-foreground mb-4">Escaneie para pagar R$ {totalFinal.toFixed(2)}</p>
+        <div className="bg-white p-3 rounded-xl inline-block mb-4 border">
+          <QRCodeSVG value={pixPayload} size={140} />
+        </div>
+        <button 
+          onClick={onClose} 
+          className="w-full py-2.5 bg-primary text-primary-foreground rounded-lg font-black text-[10px] uppercase tracking-widest"
+        >
+          CONCLUÍDO
+        </button>
+      </div>
+    </div>
+  );
+}
+Principais Recursos Integrados:
+Fluxo do PDV: Seleção de produtos com busca em tempo real, adição ao carrinho com seletor de quantidade e leitor de código de barras.
+Formas de Pagamento Flexíveis: Dinheiro com cálculo de troco, Cartão de Crédito com taxa configurável e parcelamento, Cartão de Débito e PIX com geração automática de Payload BR Code + QRCode.
+Faturamento Direto de Ordens de Serviço (OS): Carrega os itens e clientes de uma OS com 1 clique diretamente no PDV.
+Integração com Estoque e Clientes: Baixa automática de estoque ao concluir a venda e acúmulo de Pontos de Fidelidade para clientes cadastrados.

@@ -1,0 +1,971 @@
+import React, { useState } from 'react';
+import {
+  Student,
+  ClassItem,
+  GradeRecord,
+  AttendanceRecord,
+  Billet,
+  StudyMaterial,
+  SchoolAnnouncement,
+  DocumentRequest,
+  CourseAssignment,
+  StudentSubmission,
+  Contract,
+} from '../../types';
+import {
+  GraduationCap,
+  BookOpen,
+  Calendar,
+  CreditCard,
+  FileText,
+  Download,
+  Bell,
+  CheckCircle,
+  Clock,
+  Award,
+  ExternalLink,
+  PlusCircle,
+  Printer,
+  ShieldCheck,
+  Send,
+  FileCode,
+  CheckCircle2,
+  AlertCircle,
+  Paperclip,
+  PenTool,
+} from 'lucide-react';
+
+interface Props {
+  student: Student;
+  classes: ClassItem[];
+  grades: GradeRecord[];
+  attendance: AttendanceRecord[];
+  billets: Billet[];
+  materials: StudyMaterial[];
+  announcements: SchoolAnnouncement[];
+  documentRequests?: DocumentRequest[];
+  assignments?: CourseAssignment[];
+  submissions?: StudentSubmission[];
+  contracts?: Contract[];
+  onOpenBillet: (billet: Billet) => void;
+  onGenerateDeclaration: (student: Student) => void;
+  onRequestDoc?: (studentId: string, studentName: string, docType: string, notes?: string) => void;
+  onSubmitAssignment?: (sub: Omit<StudentSubmission, 'id' | 'submittedAt' | 'status'>) => void;
+  onOpenContract?: (contract: Contract) => void;
+}
+
+export const PortalAluno: React.FC<Props> = ({
+  student,
+  classes,
+  grades,
+  attendance,
+  billets,
+  materials,
+  announcements,
+  documentRequests = [],
+  assignments = [],
+  submissions = [],
+  contracts = [],
+  onOpenBillet,
+  onGenerateDeclaration,
+  onRequestDoc,
+  onSubmitAssignment,
+  onOpenContract,
+}) => {
+  const [activeTab, setActiveTab] = useState<
+    'boletim' | 'exercicios' | 'presenca' | 'materiais' | 'financeiro' | 'documentos' | 'avisos'
+  >('boletim');
+  const [showDocModal, setShowDocModal] = useState(false);
+  const [docType, setDocType] = useState('Declaração de Matrícula & Frequência');
+  const [docNotes, setDocNotes] = useState('');
+  const [previewDoc, setPreviewDoc] = useState<DocumentRequest | null>(null);
+
+  // Assignment submission modal state
+  const [selectedAssignmentForSub, setSelectedAssignmentForSub] = useState<CourseAssignment | null>(null);
+  const [submissionType, setSubmissionType] = useState<'text' | 'file' | 'mixed'>('mixed');
+  const [textContent, setTextContent] = useState('');
+  const [fileName, setFileName] = useState('');
+  const [externalLink, setExternalLink] = useState('');
+
+  const studentDocRequests = documentRequests.filter((d) => d.studentId === student.id);
+  const studentClass = classes.find((c) => c.id === student.classId);
+  const studentGrades = grades.filter((g) => g.studentId === student.id);
+  const studentBillets = billets.filter((b) => b.studentId === student.id);
+  const classMaterials = materials.filter((m) => m.classId === student.classId);
+  const classAssignments = assignments.filter((a) => a.classId === student.classId);
+  const studentContract = contracts.find((c) => c.studentId === student.id);
+
+  // Filter student submissions
+  const getSubmissionForAssignment = (assignmentId: string) => {
+    return submissions.find((s) => s.assignmentId === assignmentId && s.studentId === student.id);
+  };
+
+  const pendingAssignmentsCount = classAssignments.filter(
+    (a) => !getSubmissionForAssignment(a.id)
+  ).length;
+
+  // Calculate overall attendance for this student
+  let totalClasses = 0;
+  let attendedClasses = 0;
+  attendance.forEach((att) => {
+    if (att.classId === student.classId) {
+      const entry = att.entries.find((e) => e.studentId === student.id);
+      if (entry) {
+        totalClasses++;
+        if (entry.status === 'P' || entry.status === 'FJ') attendedClasses++;
+      }
+    }
+  });
+  const attendanceRate = totalClasses > 0 ? Math.round((attendedClasses / totalClasses) * 100) : 95;
+
+  const handleSubmitAssignment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedAssignmentForSub) return;
+
+    if (!textContent.trim() && !externalLink.trim()) {
+      alert('Por favor, informe a resposta em texto ou um link/arquivo.');
+      return;
+    }
+
+    onSubmitAssignment?.({
+      assignmentId: selectedAssignmentForSub.id,
+      assignmentTitle: selectedAssignmentForSub.title,
+      classId: student.classId,
+      studentId: student.id,
+      studentName: student.name,
+      submissionType,
+      textContent: textContent.trim(),
+      fileName: fileName.trim() || undefined,
+      externalLink: externalLink.trim() || undefined,
+    });
+
+    setSelectedAssignmentForSub(null);
+    setTextContent('');
+    setFileName('');
+    setExternalLink('');
+  };
+
+  return (
+    <div className="space-y-6 animate-in fade-in duration-300">
+      {/* Student Banner */}
+      <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-6 sm:p-8 rounded-3xl shadow-xl border border-slate-800 flex flex-wrap items-center justify-between gap-6">
+        <div className="flex items-center space-x-4">
+          <img
+            src={
+              student.photoUrl ||
+              `https://ui-avatars.com/api/?name=${encodeURIComponent(student.name)}&background=4f46e5&color=fff`
+            }
+            alt={student.name}
+            className="w-16 h-16 rounded-full object-cover border-2 border-indigo-400 shadow-md"
+          />
+          <div>
+            <div className="flex items-center space-x-2">
+              <span className="px-2.5 py-0.5 bg-indigo-500/20 text-indigo-300 rounded-full text-xs font-semibold border border-indigo-400/30">
+                Portal do Aluno
+              </span>
+              <span className="text-xs text-slate-300">CPF: {student.cpf}</span>
+            </div>
+            <h1 className="text-2xl font-bold tracking-tight mt-1">{student.name}</h1>
+            <p className="text-xs text-indigo-300 mt-0.5">
+              Turma: <strong className="text-white">{student.className}</strong> • {student.courseName}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center space-x-3">
+          <button
+            onClick={() => onGenerateDeclaration(student)}
+            className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center space-x-2 shadow transition"
+          >
+            <Award className="w-4 h-4" />
+            <span>Emitir Declaração de Matrícula</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Tabs Bar */}
+      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-x-auto">
+        <div className="flex border-b border-slate-200 min-w-max text-xs font-semibold">
+          {[
+            { id: 'boletim', label: 'Boletim & Notas', icon: GraduationCap },
+            {
+              id: 'exercicios',
+              label: 'Exercícios & Lições',
+              icon: BookOpen,
+              badge: pendingAssignmentsCount,
+            },
+            { id: 'presenca', label: 'Frequência & Aulas', icon: Calendar },
+            { id: 'materiais', label: 'Biblioteca & Materiais', icon: BookOpen, badge: classMaterials.length },
+            {
+              id: 'financeiro',
+              label: 'Mensalidades & Boletos',
+              icon: CreditCard,
+              badge: studentBillets.filter((b) => b.status === 'Aberto' || b.status === 'Vencido').length,
+            },
+            {
+              id: 'documentos',
+              label: 'Documentos & Contratos',
+              icon: FileText,
+              badge: studentDocRequests.filter((d) => d.status === 'Disponível').length,
+            },
+            { id: 'avisos', label: 'Mural de Avisos', icon: Bell, badge: announcements.length },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id as any)}
+                className={`py-3.5 px-5 flex items-center space-x-2 border-b-2 transition ${
+                  isActive
+                    ? 'border-indigo-600 text-indigo-600 bg-indigo-50/40'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className={`w-4 h-4 ${isActive ? 'text-indigo-600' : 'text-slate-400'}`} />
+                <span>{tab.label}</span>
+                {tab.badge !== undefined && tab.badge > 0 && (
+                  <span className="ml-1 px-1.5 py-0.2 bg-indigo-600 text-white rounded-full text-[10px] font-bold">
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Tab Contents */}
+      <div className="animate-in fade-in duration-200">
+        {/* BOLETIM */}
+        {activeTab === 'boletim' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
+                <span className="text-xs text-slate-500 uppercase font-semibold">Média Geral no Semestre</span>
+                <p className="text-3xl font-bold text-slate-900 mt-2 font-mono tabular-nums">
+                  {studentGrades[0] ? studentGrades[0].finalAverage.toFixed(1) : '8.5'}
+                </p>
+                <p className="text-xs text-emerald-600 mt-1 font-medium">Aprovado por média</p>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
+                <span className="text-xs text-slate-500 uppercase font-semibold">Frequência Registrada</span>
+                <p className="text-3xl font-bold text-slate-900 mt-2 font-mono tabular-nums">{attendanceRate}%</p>
+                <p className="text-xs text-indigo-600 mt-1 font-medium">Acima do mínimo de 75%</p>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
+                <span className="text-xs text-slate-500 uppercase font-semibold">Situação Acadêmica</span>
+                <p className="text-2xl font-bold text-emerald-600 mt-2">Regular / Ativo</p>
+                <p className="text-xs text-slate-400 mt-1">{student.className}</p>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+              <h3 className="font-bold text-sm text-slate-900">Detalhamento de Notas e Avaliações</h3>
+              <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+                <table className="w-full text-left">
+                  <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
+                    <tr>
+                      <th className="p-3">Turma / Componente</th>
+                      <th className="p-3">Prova 1 (40%)</th>
+                      <th className="p-3">Prova 2 (40%)</th>
+                      <th className="p-3">Atividades (20%)</th>
+                      <th className="p-3">Média Final</th>
+                      <th className="p-3">Situação</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {studentGrades.length > 0 ? (
+                      studentGrades.map((g) => (
+                        <tr key={g.id}>
+                          <td className="p-3 font-semibold text-slate-900">{student.className}</td>
+                          <td className="p-3 font-mono tabular-nums">{g.exam1.toFixed(1)}</td>
+                          <td className="p-3 font-mono tabular-nums">{g.exam2.toFixed(1)}</td>
+                          <td className="p-3 font-mono tabular-nums">{g.activities.toFixed(1)}</td>
+                          <td className="p-3 font-bold text-indigo-700 font-mono tabular-nums">{g.finalAverage.toFixed(1)}</td>
+                          <td className="p-3">
+                            <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-semibold text-[10px]">
+                              {g.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={6} className="p-6 text-center text-slate-400">
+                          Notas do período em lançamento pelos professores.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* EXERCÍCIOS & LIÇÕES */}
+        {activeTab === 'exercicios' && (
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-indigo-600" />
+                  Exercícios & Tarefas da Turma ({student.className})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Envie suas respostas em texto, anexos ou links. Acompanhe a nota e o feedback do professor.
+                </p>
+              </div>
+              <span className="px-3 py-1 bg-indigo-50 text-indigo-700 rounded-lg text-xs font-semibold border border-indigo-200">
+                {classAssignments.length} Tarefas Publicadas
+              </span>
+            </div>
+
+            {classAssignments.length === 0 ? (
+              <div className="p-8 text-center text-slate-400 text-xs bg-slate-50 rounded-2xl border border-dashed">
+                Sua turma não possui tarefas ativas no momento.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {classAssignments.map((assignment) => {
+                  const submission = getSubmissionForAssignment(assignment.id);
+                  const isGraded = submission?.status === 'Corrigido';
+                  const isSubmitted = !!submission;
+
+                  return (
+                    <div
+                      key={assignment.id}
+                      className="p-5 border border-slate-200 rounded-2xl space-y-4 hover:border-slate-300 transition bg-white"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {assignment.subjectName && (
+                              <span className="px-2.5 py-0.5 bg-indigo-100 text-indigo-800 rounded font-bold text-[10px]">
+                                {assignment.subjectName}
+                              </span>
+                            )}
+                            <span className="text-[11px] text-slate-400">
+                              Professor: <strong>{assignment.teacherName}</strong>
+                            </span>
+                            <span className="text-[11px] text-slate-400 font-mono">
+                              Prazo: {new Date(assignment.dueDate).toLocaleDateString('pt-BR')}
+                            </span>
+                          </div>
+                          <h4 className="font-bold text-slate-900 text-base">{assignment.title}</h4>
+                          <p className="text-xs text-slate-600 leading-relaxed">{assignment.description}</p>
+
+                          {assignment.attachmentUrl && (
+                            <div className="pt-1">
+                              <a
+                                href={assignment.attachmentUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1.5 text-xs text-indigo-600 hover:text-indigo-800 font-semibold"
+                              >
+                                <Paperclip className="w-3.5 h-3.5" />
+                                <span>{assignment.attachmentName || 'Material / Exercício Anexo pelo Professor'}</span>
+                              </a>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Status Badge */}
+                        <div>
+                          {isGraded ? (
+                            <div className="px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-bold flex items-center gap-1.5">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                              <span>Nota: {submission.score?.toFixed(1)} / {assignment.maxScore}</span>
+                            </div>
+                          ) : isSubmitted ? (
+                            <div className="px-3 py-1.5 bg-blue-50 border border-blue-200 text-blue-800 rounded-xl text-xs font-bold flex items-center gap-1.5">
+                              <Clock className="w-4 h-4 text-blue-600" />
+                              <span>Entregue (Aguardando Correção)</span>
+                            </div>
+                          ) : (
+                            <div className="px-3 py-1.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl text-xs font-bold flex items-center gap-1.5">
+                              <AlertCircle className="w-4 h-4 text-amber-600" />
+                              <span>Aguardando Envio</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Submission Details or Action Button */}
+                      <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
+                        {isSubmitted ? (
+                          <div className="w-full bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-slate-700">
+                                Sua Resposta enviada em{' '}
+                                {new Date(submission.submittedAt).toLocaleDateString('pt-BR')} às{' '}
+                                {new Date(submission.submittedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                              {isGraded && (
+                                <span className="text-emerald-700 font-bold bg-emerald-100 px-2 py-0.5 rounded text-[10px]">
+                                  Corrigido por {submission.evaluatedBy}
+                                </span>
+                              )}
+                            </div>
+
+                            {submission.textContent && (
+                              <p className="text-slate-800 bg-white p-3 rounded-lg border border-slate-200 whitespace-pre-line text-xs font-sans">
+                                {submission.textContent}
+                              </p>
+                            )}
+
+                            {submission.externalLink && (
+                              <p className="text-xs">
+                                <span className="text-slate-500">Link enviado: </span>
+                                <a
+                                  href={submission.externalLink}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-indigo-600 hover:underline font-semibold"
+                                >
+                                  {submission.externalLink}
+                                </a>
+                              </p>
+                            )}
+
+                            {isGraded && submission.teacherFeedback && (
+                              <div className="mt-2 p-3 bg-emerald-50/80 border border-emerald-200 rounded-lg space-y-1 text-xs">
+                                <span className="font-bold text-emerald-900 block">Parecer e Feedback do Professor:</span>
+                                <p className="text-emerald-800 italic">{submission.teacherFeedback}</p>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between w-full">
+                            <span className="text-slate-500">
+                              Valendo até <strong>{assignment.maxScore} pontos</strong>
+                            </span>
+                            <button
+                              onClick={() => setSelectedAssignmentForSub(assignment)}
+                              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl flex items-center gap-2 shadow-xs transition"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              <span>Enviar Resposta da Tarefa</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* FREQUÊNCIA */}
+        {activeTab === 'presenca' && (
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+            <h3 className="font-bold text-sm text-slate-900">Agenda de Aulas & Frequência</h3>
+            <p className="text-xs text-slate-500">
+              Sua turma: <strong>{studentClass?.name}</strong> • Professor: <strong>{studentClass?.teacherName}</strong> ({studentClass?.room})
+            </p>
+            <div className="p-4 bg-indigo-50/60 rounded-xl border border-indigo-100 text-xs text-indigo-900 space-y-1">
+              <p><strong>Dias de Aula:</strong> {studentClass?.scheduleDays.join(', ')} às {studentClass?.scheduleTime}</p>
+              <p><strong>Período:</strong> {studentClass?.startDate} até {studentClass?.endDate}</p>
+            </div>
+          </div>
+        )}
+
+        {/* MATERIAIS */}
+        {activeTab === 'materiais' && (
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+            <h3 className="font-bold text-sm text-slate-900">Biblioteca Digital & Materiais de Estudo</h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              {classMaterials.length === 0 ? (
+                <p className="text-slate-400 col-span-2">Nenhum material postado recentemente.</p>
+              ) : (
+                classMaterials.map((mat) => (
+                  <div key={mat.id} className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
+                    <div className="space-y-1">
+                      <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 font-bold rounded text-[10px]">
+                        {mat.fileType}
+                      </span>
+                      <h4 className="font-bold text-slate-900 text-sm mt-1">{mat.title}</h4>
+                      <p className="text-slate-500">{mat.description}</p>
+                      <p className="text-[11px] text-slate-400">Postado por {mat.uploadedBy} em {mat.uploadDate}</p>
+                    </div>
+                    <button
+                      onClick={() => alert(`Baixando arquivo: ${mat.title}`)}
+                      className="p-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition"
+                      title="Baixar Material"
+                    >
+                      <Download className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* FINANCEIRO */}
+        {activeTab === 'financeiro' && (
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+            <h3 className="font-bold text-sm text-slate-900">Meus Boletos & Carnê de Mensalidades</h3>
+            <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+              <table className="w-full text-left">
+                <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
+                  <tr>
+                    <th className="p-3">Mês Ref.</th>
+                    <th className="p-3">Vencimento</th>
+                    <th className="p-3">Valor</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3 text-right">Ação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {studentBillets.map((b) => (
+                    <tr key={b.id} className="hover:bg-slate-50">
+                      <td className="p-3 font-semibold text-slate-900">{b.referenceMonth}</td>
+                      <td className="p-3 font-mono tabular-nums">{new Date(b.dueDate).toLocaleDateString('pt-BR')}</td>
+                      <td className="p-3 font-bold font-mono tabular-nums">R$ {b.amount.toFixed(2)}</td>
+                      <td className="p-3">
+                        <span
+                          className={`px-2 py-0.5 rounded font-semibold text-[10px] ${
+                            b.status === 'Pago'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {b.status}
+                        </span>
+                      </td>
+                      <td className="p-3 text-right">
+                        <button
+                          onClick={() => onOpenBillet(b)}
+                          className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg font-medium transition"
+                        >
+                          Ver Boleto / PIX
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* DOCUMENTOS & CONTRATOS */}
+        {activeTab === 'documentos' && (
+          <div className="space-y-6">
+            {/* Contrato Digital do Aluno */}
+            {studentContract && (
+              <div className="bg-white rounded-2xl shadow-xs border border-indigo-200 p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-3">
+                  <div>
+                    <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                      <PenTool className="w-4 h-4 text-indigo-600" />
+                      Contrato de Prestação de Serviços Educacionais
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Contrato nº <strong className="font-mono text-slate-800">{studentContract.contractNumber}</strong> • Curso:{' '}
+                      {studentContract.courseName}
+                    </p>
+                  </div>
+                  <div>
+                    {studentContract.status === 'Assinado' ? (
+                      <span className="px-3 py-1 bg-emerald-100 text-emerald-900 rounded-full font-bold text-xs flex items-center gap-1">
+                        <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                        Assinado Digitalmente
+                      </span>
+                    ) : (
+                      <span className="px-3 py-1 bg-amber-100 text-amber-900 rounded-full font-bold text-xs flex items-center gap-1">
+                        <AlertCircle className="w-4 h-4 text-amber-600" />
+                        Pendente de Assinatura
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <span className="text-slate-500 block">Valor do Modulo/Curso:</span>
+                    <span className="font-bold text-slate-900 font-mono tabular-nums">
+                      R$ {studentContract.totalAmount.toFixed(2)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Plano de Pagamento:</span>
+                    <span className="font-semibold text-slate-800">
+                      {studentContract.installments}x de R$ {studentContract.installmentValue.toFixed(2)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Protocolo de Validação:</span>
+                    <span className="font-mono text-[10px] text-slate-600 truncate block">
+                      {studentContract.hashValidation || 'Aguardando validação'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  {onOpenContract && (
+                    <button
+                      onClick={() => onOpenContract(studentContract)}
+                      className={`px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 shadow-xs transition ${
+                        studentContract.status === 'Assinado'
+                          ? 'bg-slate-900 hover:bg-slate-800 text-white'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                      }`}
+                    >
+                      <PenTool className="w-4 h-4" />
+                      <span>
+                        {studentContract.status === 'Assinado'
+                          ? 'Visualizar / Imprimir Contrato Assinado'
+                          : 'Assinar Contrato Agora na Tela'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Solicitações de Documentos */}
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-indigo-600" />
+                    Minhas Solicitações de Documentos Digitais
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Solicite atestados, históricos e declarações oficiais emitidos pela Secretaria com autenticação.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setShowDocModal(true)}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center space-x-2 shadow-xs transition"
+                >
+                  <PlusCircle className="w-4 h-4" />
+                  <span>Solicitar Novo Documento</span>
+                </button>
+              </div>
+
+              <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+                <table className="w-full text-left">
+                  <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
+                    <tr>
+                      <th className="p-3">Documento</th>
+                      <th className="p-3">Data da Solicitação</th>
+                      <th className="p-3">Observações</th>
+                      <th className="p-3">Status</th>
+                      <th className="p-3 text-right">Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {studentDocRequests.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="p-8 text-center text-slate-400">
+                          Você ainda não solicitou nenhum documento digital.
+                        </td>
+                      </tr>
+                    ) : (
+                      studentDocRequests.map((req) => (
+                        <tr key={req.id} className="hover:bg-slate-50">
+                          <td className="p-3 font-semibold text-slate-900">{req.docType}</td>
+                          <td className="p-3 text-slate-500 whitespace-nowrap font-mono tabular-nums">
+                            {new Date(req.requestDate).toLocaleDateString('pt-BR')}
+                          </td>
+                          <td className="p-3 text-slate-600 max-w-xs truncate">
+                            {req.pickupNotes || 'Solicitação online'}
+                          </td>
+                          <td className="p-3">
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
+                                req.status === 'Disponível' || req.status === 'Entregue'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : req.status === 'Processando'
+                                  ? 'bg-blue-100 text-blue-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {req.status}
+                            </span>
+                          </td>
+                          <td className="p-3 text-right">
+                            {req.status === 'Disponível' || req.status === 'Entregue' ? (
+                              <button
+                                onClick={() => setPreviewDoc(req)}
+                                className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium inline-flex items-center gap-1 shadow-xs transition"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Baixar / Imprimir</span>
+                              </button>
+                            ) : (
+                              <span className="text-slate-400 text-[11px] italic">Em processamento</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* AVISOS */}
+        {activeTab === 'avisos' && (
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+            <h3 className="font-bold text-sm text-slate-900">Mural de Avisos da Escola</h3>
+            <div className="space-y-3 text-xs">
+              {announcements.map((ann) => (
+                <div key={ann.id} className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-bold text-slate-900 text-sm">{ann.title}</h4>
+                    <span className="text-[11px] text-slate-500">{ann.date} • {ann.author}</span>
+                  </div>
+                  <p className="text-slate-600 leading-relaxed">{ann.content}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Submit Assignment Modal */}
+      {selectedAssignmentForSub && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95">
+            <div className="p-4 bg-slate-900 text-white flex justify-between items-center">
+              <h3 className="font-bold text-sm flex items-center gap-2">
+                <Send className="w-4 h-4 text-indigo-400" />
+                Enviar Resposta da Tarefa
+              </h3>
+              <button onClick={() => setSelectedAssignmentForSub(null)} className="text-slate-400 hover:text-white">✕</button>
+            </div>
+
+            <form onSubmit={handleSubmitAssignment} className="p-6 space-y-4 text-xs">
+              <div className="bg-indigo-50/70 p-3 rounded-xl border border-indigo-100 space-y-1">
+                <span className="font-bold text-indigo-900 block">{selectedAssignmentForSub.title}</span>
+                <p className="text-indigo-800 text-[11px]">{selectedAssignmentForSub.description}</p>
+                <p className="text-[10px] text-indigo-600 font-mono">
+                  Prazo: {new Date(selectedAssignmentForSub.dueDate).toLocaleDateString('pt-BR')} • Valendo {selectedAssignmentForSub.maxScore} pontos
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Tipo de Envio</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { id: 'mixed', label: 'Texto e Link' },
+                    { id: 'text', label: 'Somente Texto' },
+                    { id: 'file', label: 'Anexo / Link' },
+                  ].map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setSubmissionType(t.id as any)}
+                      className={`py-2 px-3 rounded-xl border text-[11px] font-semibold transition ${
+                        submissionType === t.id
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-700 border-slate-300'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {(submissionType === 'text' || submissionType === 'mixed') && (
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Sua Resposta / Resolução em Texto *</label>
+                  <textarea
+                    rows={4}
+                    value={textContent}
+                    onChange={(e) => setTextContent(e.target.value)}
+                    placeholder="Escreva a resolução do exercício, dissertação ou resposta solicitada..."
+                    className="w-full border border-slate-300 rounded-xl p-3 outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              )}
+
+              {(submissionType === 'file' || submissionType === 'mixed') && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Link Externo do Trabalho (Google Drive, GitHub, Canva, PDF)</label>
+                    <input
+                      type="url"
+                      value={externalLink}
+                      onChange={(e) => setExternalLink(e.target.value)}
+                      placeholder="https://drive.google.com/file/d/..."
+                      className="w-full border border-slate-300 rounded-xl p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Nome de Identificação do Arquivo</label>
+                    <input
+                      type="text"
+                      value={fileName}
+                      onChange={(e) => setFileName(e.target.value)}
+                      placeholder="Ex: Trabalho_Ingles_Modulo1.pdf"
+                      className="w-full border border-slate-300 rounded-xl p-2.5 outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setSelectedAssignmentForSub(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl font-semibold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold shadow-xs"
+                >
+                  Confirmar Envio
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* New Document Modal */}
+      {showDocModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-in fade-in zoom-in-95">
+            <div className="p-4 bg-slate-900 text-white flex justify-between items-center">
+              <h3 className="font-bold text-sm">Solicitar Documento Digital</h3>
+              <button onClick={() => setShowDocModal(false)} className="text-slate-400 hover:text-white">✕</button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                onRequestDoc?.(student.id, student.name, docType, docNotes);
+                setShowDocModal(false);
+                setDocNotes('');
+              }}
+              className="p-6 space-y-4 text-xs"
+            >
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Tipo de Documento Desejado *</label>
+                <select
+                  value={docType}
+                  onChange={(e) => setDocType(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none bg-white font-semibold"
+                >
+                  <option value="Declaração de Matrícula & Frequência">Declaração de Matrícula & Frequência</option>
+                  <option value="Histórico Escolar Parcial">Histórico Escolar Parcial</option>
+                  <option value="Certificado de Conclusão de Módulo">Certificado de Conclusão de Módulo</option>
+                  <option value="Declaração de Quitação Financeira">Declaração de Quitação Financeira</option>
+                  <option value="Ementa do Curso & Conteúdo Programático">Ementa do Curso & Conteúdo Programático</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Finalidade / Observações</label>
+                <textarea
+                  rows={3}
+                  value={docNotes}
+                  onChange={(e) => setDocNotes(e.target.value)}
+                  placeholder="Ex: Apresentar na empresa para auxílio educação..."
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowDocModal(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold shadow-xs"
+                >
+                  Enviar Solicitação
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Preview Digital Document Modal */}
+      {previewDoc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full overflow-hidden animate-in fade-in zoom-in-95">
+            <div className="p-4 bg-slate-900 text-white flex justify-between items-center">
+              <h3 className="font-bold text-sm flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                Documento Digital Autenticado
+              </h3>
+              <button onClick={() => setPreviewDoc(null)} className="text-slate-400 hover:text-white">✕</button>
+            </div>
+
+            <div className="p-8 space-y-6 text-slate-800 bg-slate-50/50">
+              <div className="text-center border-b pb-4">
+                <h2 className="text-lg font-bold text-slate-900 uppercase tracking-wide">
+                  LearnUp Idiomas & Cursos Livres
+                </h2>
+                <p className="text-xs text-slate-500">Secretaria Escolar Geral • CNPJ 18.942.312/0001-45</p>
+                <div className="mt-4 inline-block px-3 py-1 bg-emerald-100 text-emerald-900 font-bold rounded-lg text-xs">
+                  {previewDoc.docType}
+                </div>
+              </div>
+
+              <div className="text-xs space-y-3 leading-relaxed">
+                <p>
+                  Certificamos para os devidos fins que o(a) aluno(a){' '}
+                  <strong className="text-slate-900 font-bold underline">{previewDoc.studentName}</strong> está
+                  regularmente matriculado(a) e ativo(a) na turma <strong>{student.className}</strong> ({student.courseName}).
+                </p>
+                <p>
+                  Documento emitido eletronicamente em{' '}
+                  {new Date(previewDoc.requestDate).toLocaleDateString('pt-BR')}, sob o protocolo digital{' '}
+                  <code className="bg-slate-200 px-1.5 py-0.5 rounded font-mono text-slate-800">{previewDoc.id}</code>.
+                </p>
+              </div>
+
+              <div className="border-t pt-4 flex items-center justify-between text-[11px] text-slate-500">
+                <div className="flex items-center gap-2 text-emerald-700 font-semibold">
+                  <ShieldCheck className="w-4 h-4" />
+                  Assinatura Eletrônica Válida em Território Nacional
+                </div>
+                <span>Autenticação: {previewDoc.id.toUpperCase()}-VERIFIED</span>
+              </div>
+            </div>
+
+            <div className="p-4 bg-slate-100 flex justify-end gap-2 border-t border-slate-200">
+              <button
+                onClick={() => setPreviewDoc(null)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-semibold"
+              >
+                Fechar
+              </button>
+              <button
+                onClick={() => window.print()}
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-xs"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Imprimir / Salvar PDF
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+

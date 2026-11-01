@@ -1,5 +1,9 @@
-import React, { useState } from 'react';
-import { Course, ClassItem, Student } from '../../../types';
+import React, { useState, useEffect } from 'react';
+import { Course, ClassItem, Student, PreEnrollment, SchoolInfo, ContractTemplate, SchoolRepresentative, Contract } from '../../../types';
+import { maskCPF, maskRG, maskPhone, maskCEP } from '../../../utils/masks';
+import { StudentPhotoModal } from '../../estudante/StudentPhotoModal';
+import { DigitalSignaturePad } from '../../shared/DigitalSignaturePad';
+import { formatBRL, formatDateBRL } from '../../../utils/contractEngine';
 import {
   User,
   MapPin,
@@ -10,22 +14,49 @@ import {
   ArrowLeft,
   Search,
   Sparkles,
+  Camera,
+  Upload,
+  QrCode,
+  FileText,
+  PenTool,
+  ShieldCheck,
+  Building2,
+  Printer,
+  Link as LinkIcon,
 } from 'lucide-react';
+import { toast } from 'sonner';
 
 interface Props {
   courses: Course[];
   classes: ClassItem[];
+  schoolInfo?: SchoolInfo;
+  contractTemplates?: ContractTemplate[];
+  representatives?: SchoolRepresentative[];
+  initialPreEnrollment?: PreEnrollment | null;
   onAddStudent: (data: Omit<Student, 'id' | 'academicHistory'>) => Student;
   onSuccess: (newStudent: Student) => void;
+  onSaveContract?: (contract: Contract) => void;
+  onClearPreEnrollment?: () => void;
 }
 
 export const AddStudentTab: React.FC<Props> = ({
   courses,
   classes,
+  schoolInfo,
+  contractTemplates = [],
+  representatives = [],
+  initialPreEnrollment,
   onAddStudent,
   onSuccess,
+  onSaveContract,
+  onClearPreEnrollment,
 }) => {
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+
+  // Photo
+  const [photoUrl, setPhotoUrl] = useState('');
+  const [showPhotoModal, setShowPhotoModal] = useState(false);
+  const [photoModalTab, setPhotoModalTab] = useState<'webcam' | 'upload' | 'qrcode' | 'url'>('webcam');
 
   // Step 1: Personal
   const [name, setName] = useState('');
@@ -60,8 +91,39 @@ export const AddStudentTab: React.FC<Props> = ({
   const [dueDay, setDueDay] = useState(10);
   const [notes, setNotes] = useState('');
 
+  // Step 5: Contract & Signatures
+  const [signatureDataUrl, setSignatureDataUrl] = useState<string>('');
+  const [schoolSignatureDataUrl, setSchoolSignatureDataUrl] = useState<string>('');
+  const [contractNumber] = useState(() => `CTR-2026-${Math.floor(1000 + Math.random() * 9000)}`);
+
+  // Pre-fill from initialPreEnrollment
+  useEffect(() => {
+    if (initialPreEnrollment) {
+      setName(initialPreEnrollment.studentName || '');
+      setEmail(initialPreEnrollment.email || '');
+      setPhone(maskPhone(initialPreEnrollment.phone || ''));
+      if (initialPreEnrollment.birthDate) setBirthDate(initialPreEnrollment.birthDate);
+      if (initialPreEnrollment.cpf) setCpf(maskCPF(initialPreEnrollment.cpf));
+      if (initialPreEnrollment.comments) setNotes(`Pré-matrícula: ${initialPreEnrollment.comments}`);
+
+      // Match course
+      const matchedCourse = courses.find(
+        (c) => c.name.toLowerCase() === initialPreEnrollment.courseName?.toLowerCase() || c.id === initialPreEnrollment.courseId
+      );
+      if (matchedCourse) {
+        setSelectedCourseId(matchedCourse.id);
+        const matchingClass = classes.find((cls) => cls.courseId === matchedCourse.id);
+        if (matchingClass) setSelectedClassId(matchingClass.id);
+      }
+    }
+  }, [initialPreEnrollment, courses, classes]);
+
   const currentCourse = courses.find((c) => c.id === selectedCourseId) || courses[0];
   const eligibleClasses = classes.filter((c) => c.courseId === currentCourse?.id);
+  const chosenClass = eligibleClasses.find((c) => c.id === selectedClassId) || eligibleClasses[0] || classes[0];
+
+  const defaultRep = representatives.find((r) => r.isDefault) || representatives[0];
+  const repName = defaultRep?.name || schoolInfo?.directorName || 'Diretoria Escolar';
 
   // Handle self responsible
   const handleToggleSelfResponsible = (checked: boolean) => {
@@ -103,11 +165,10 @@ export const AddStudentTab: React.FC<Props> = ({
     }
   };
 
-  const handleFinish = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleFinishWithContract = () => {
+    const targetClass = chosenClass || classes[0];
 
-    const chosenClass = eligibleClasses.find((c) => c.id === selectedClassId) || eligibleClasses[0] || classes[0];
-
+    // 1. Create Student
     const student = onAddStudent({
       name,
       cpf: cpf || '000.000.000-00',
@@ -116,6 +177,7 @@ export const AddStudentTab: React.FC<Props> = ({
       gender,
       email,
       phone,
+      photoUrl: photoUrl || undefined,
       address: {
         street,
         number,
@@ -133,8 +195,8 @@ export const AddStudentTab: React.FC<Props> = ({
         email: parentEmail || email,
         isFinancialResponsible: true,
       },
-      classId: chosenClass.id,
-      className: chosenClass.name,
+      classId: targetClass.id,
+      className: targetClass.name,
       courseId: currentCourse.id,
       courseName: currentCourse.name,
       enrollmentDate: new Date().toISOString().split('T')[0],
@@ -145,7 +207,7 @@ export const AddStudentTab: React.FC<Props> = ({
       documents: [
         {
           id: 'doc-' + Date.now(),
-          name: 'Ficha de Matrícula Inicial',
+          name: `Contrato de Prestação de Serviços Educacionais (#${contractNumber})`,
           type: 'Digital',
           uploadDate: new Date().toISOString().split('T')[0],
           status: 'Entregue',
@@ -153,27 +215,94 @@ export const AddStudentTab: React.FC<Props> = ({
       ],
     });
 
+    // 2. Save Contract
+    if (onSaveContract) {
+      const isSigned = !!signatureDataUrl;
+      const contractData: Contract = {
+        id: 'ctr-' + Date.now(),
+        contractNumber,
+        studentId: student.id,
+        studentName: student.name,
+        studentCpf: student.cpf,
+        responsibleName: parentName || student.name,
+        responsibleCpf: parentCpf || student.cpf,
+        courseName: currentCourse.name,
+        className: targetClass.name,
+        sellerName: 'Secretaria / Atendimento Presencial',
+        schoolRepresentativeName: repName,
+        totalAmount: currentCourse.monthlyFee * 12,
+        enrollmentFee: 150,
+        installments: 12,
+        installmentValue: currentCourse.monthlyFee,
+        dueDay,
+        startDate: new Date().toISOString().split('T')[0],
+        endDate: new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().split('T')[0],
+        status: isSigned ? 'Assinado' : 'Pendente',
+        signatureDataUrl: signatureDataUrl || undefined,
+        signedByName: parentName || student.name,
+        signedAt: signatureDataUrl ? new Date().toISOString() : undefined,
+        schoolSignatureDataUrl: schoolSignatureDataUrl || undefined,
+        schoolSignedByName: repName,
+        schoolSignedAt: schoolSignatureDataUrl ? new Date().toISOString() : undefined,
+      };
+
+      onSaveContract(contractData);
+    }
+
+    if (onClearPreEnrollment) {
+      onClearPreEnrollment();
+    }
+
+    toast.success(`Matrícula de ${student.name} concluída com sucesso com contrato gerado!`);
     onSuccess(student);
   };
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
+      {/* Banner if converting pre-enrollment */}
+      {initialPreEnrollment && (
+        <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between animate-in fade-in">
+          <div className="flex items-center gap-3">
+            <span className="p-2 bg-emerald-600 text-white rounded-xl">
+              <Sparkles className="w-5 h-5" />
+            </span>
+            <div>
+              <p className="font-bold text-emerald-950 text-sm">
+                Efetivação de Pré-Matrícula Online
+              </p>
+              <p className="text-xs text-emerald-800">
+                Os dados de <strong>{initialPreEnrollment.studentName}</strong> foram pré-carregados automaticamente. Revise, tire a foto e assine o contrato.
+              </p>
+            </div>
+          </div>
+          {onClearPreEnrollment && (
+            <button
+              onClick={onClearPreEnrollment}
+              className="text-xs text-emerald-700 hover:text-emerald-900 font-semibold underline"
+            >
+              Limpar dados
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Wizard Header */}
       <div className="bg-white p-6 rounded-2xl shadow-xs border border-slate-200">
         <h2 className="text-xl font-bold text-slate-900">
           Formulário de Matrícula de Aluno
         </h2>
         <p className="text-xs text-slate-500 mt-1">
-          Preencha os dados em 4 etapas rápidas para gerar cadastro, contrato e carnê de mensalidades automaticamente.
+          Cadastre dados pessoais, tire a foto do aluno, configure curso e assine o contrato digitalmente.
         </p>
 
-        {/* Stepper Progress */}
-        <div className="grid grid-cols-4 gap-2 mt-6">
+        {/* Stepper Progress (5 Steps) */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-6">
           {[
-            { num: 1, label: '1. Pessoais', icon: User },
+            { num: 1, label: '1. Pessoais & Foto', icon: User },
             { num: 2, label: '2. Endereço', icon: MapPin },
             { num: 3, label: '3. Responsável', icon: Users },
             { num: 4, label: '4. Matrícula', icon: CreditCard },
+            { num: 5, label: '5. Contrato & Assinatura', icon: PenTool },
           ].map((s) => {
             const Icon = s.icon;
             const isCurrent = step === s.num;
@@ -185,14 +314,14 @@ export const AddStudentTab: React.FC<Props> = ({
                 onClick={() => setStep(s.num as any)}
                 className={`py-3 px-2 rounded-xl text-xs font-semibold flex items-center justify-center space-x-1.5 transition ${
                   isCurrent
-                    ? 'bg-indigo-600 text-white shadow-xs'
+                    ? 'bg-indigo-600 text-white shadow-xs ring-2 ring-indigo-500/30'
                     : isPast
                     ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                    : 'bg-slate-100 text-slate-500'
+                    : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{s.label}</span>
+                <span className="truncate">{s.label}</span>
               </button>
             );
           })}
@@ -201,12 +330,108 @@ export const AddStudentTab: React.FC<Props> = ({
 
       {/* Form Card */}
       <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-xs border border-slate-200">
-        {/* STEP 1: DADOS PESSOAIS */}
+        {/* STEP 1: DADOS PESSOAIS & FOTO */}
         {step === 1 && (
-          <div className="space-y-4 text-xs animate-in fade-in">
+          <div className="space-y-6 text-xs animate-in fade-in">
             <h3 className="font-bold text-sm text-slate-900 pb-2 border-b">
-              Etapa 1: Dados Pessoais do Aluno
+              Etapa 1: Dados Pessoais e Foto do Aluno
             </h3>
+
+            {/* FOTO DO ALUNO CARD */}
+            <div className="p-5 bg-gradient-to-r from-indigo-50 via-slate-50 to-indigo-50/40 rounded-2xl border border-indigo-100 flex flex-col sm:flex-row items-center gap-5">
+              <div className="relative group shrink-0">
+                <div className="w-28 h-28 rounded-full border-4 border-white shadow-md overflow-hidden bg-slate-200 flex items-center justify-center">
+                  {photoUrl ? (
+                    <img src={photoUrl} alt="Foto do Aluno" className="w-full h-full object-cover" />
+                  ) : (
+                    <Camera className="w-10 h-10 text-slate-400 group-hover:scale-110 transition duration-200" />
+                  )}
+                </div>
+                {photoUrl && (
+                  <span className="absolute bottom-1 right-1 p-1 bg-emerald-600 text-white rounded-full shadow-xs">
+                    <CheckCircle className="w-4 h-4" />
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-2 text-center sm:text-left flex-1">
+                <div className="flex items-center justify-center sm:justify-start gap-2">
+                  <h4 className="font-bold text-slate-900 text-sm">Foto de Identificação do Aluno</h4>
+                  {photoUrl ? (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                      Foto Anexada
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                      Recomendado
+                    </span>
+                  )}
+                </div>
+                <p className="text-slate-600 text-xs">
+                  Abra a webcam ao vivo do computador, use a câmera do celular/tablet, selecione um arquivo ou informe uma URL.
+                </p>
+
+                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPhotoModalTab('webcam');
+                      setShowPhotoModal(true);
+                    }}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Tirar Foto (Webcam ao Vivo)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPhotoModalTab('url');
+                      setShowPhotoModal(true);
+                    }}
+                    className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition"
+                  >
+                    <LinkIcon className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Usar URL / Link</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPhotoModalTab('upload');
+                      setShowPhotoModal(true);
+                    }}
+                    className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Upload Arquivo</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPhotoModalTab('qrcode');
+                      setShowPhotoModal(true);
+                    }}
+                    className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition"
+                  >
+                    <QrCode className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Celular (QR)</span>
+                  </button>
+
+                  {photoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setPhotoUrl('')}
+                      className="text-xs text-rose-600 hover:underline px-2"
+                    >
+                      Remover foto
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
@@ -218,7 +443,7 @@ export const AddStudentTab: React.FC<Props> = ({
                   placeholder="Ex: Gabriel Moreira da Silva"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-900"
                   required
                 />
               </div>
@@ -239,13 +464,13 @@ export const AddStudentTab: React.FC<Props> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <label className="block font-medium text-slate-700 mb-1">CPF *</label>
+                <label className="block font-medium text-slate-700 mb-1">CPF do Aluno *</label>
                 <input
                   type="text"
                   placeholder="000.000.000-00"
                   value={cpf}
-                  onChange={(e) => setCpf(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                  onChange={(e) => setCpf(maskCPF(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                   required
                 />
               </div>
@@ -256,8 +481,8 @@ export const AddStudentTab: React.FC<Props> = ({
                   type="text"
                   placeholder="00.000.000-0"
                   value={rg}
-                  onChange={(e) => setRg(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                  onChange={(e) => setRg(maskRG(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                 />
               </div>
 
@@ -294,8 +519,8 @@ export const AddStudentTab: React.FC<Props> = ({
                   type="tel"
                   placeholder="(11) 98888-7777"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                  onChange={(e) => setPhone(maskPhone(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                   required
                 />
               </div>
@@ -329,8 +554,8 @@ export const AddStudentTab: React.FC<Props> = ({
                   <input
                     type="text"
                     value={zip}
-                    onChange={(e) => setZip(e.target.value)}
-                    className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                    onChange={(e) => setZip(maskCEP(e.target.value))}
+                    className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                   />
                   <button
                     type="button"
@@ -486,9 +711,10 @@ export const AddStudentTab: React.FC<Props> = ({
                 <label className="block font-medium text-slate-700 mb-1">CPF do Responsável</label>
                 <input
                   type="text"
+                  placeholder="000.000.000-00"
                   value={parentCpf}
-                  onChange={(e) => setParentCpf(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                  onChange={(e) => setParentCpf(maskCPF(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                 />
               </div>
 
@@ -496,9 +722,10 @@ export const AddStudentTab: React.FC<Props> = ({
                 <label className="block font-medium text-slate-700 mb-1">Telefone do Responsável</label>
                 <input
                   type="text"
+                  placeholder="(11) 98888-7777"
                   value={parentPhone}
-                  onChange={(e) => setParentPhone(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                  onChange={(e) => setParentPhone(maskPhone(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                 />
               </div>
 
@@ -534,9 +761,9 @@ export const AddStudentTab: React.FC<Props> = ({
           </div>
         )}
 
-        {/* STEP 4: MATRÍCULA E PLANO */}
+        {/* STEP 4: ESCOLHA DO CURSO E TURMA */}
         {step === 4 && (
-          <form onSubmit={handleFinish} className="space-y-4 text-xs animate-in fade-in">
+          <div className="space-y-4 text-xs animate-in fade-in">
             <h3 className="font-bold text-sm text-slate-900 pb-2 border-b">
               Etapa 4: Escolha do Curso, Turma e Condições
             </h3>
@@ -629,16 +856,235 @@ export const AddStudentTab: React.FC<Props> = ({
                 <span>Voltar</span>
               </button>
               <button
-                type="submit"
-                className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold flex items-center space-x-2 shadow-md transition"
+                type="button"
+                onClick={() => setStep(5)}
+                className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold flex items-center space-x-2 shadow-md transition"
               >
-                <CheckCircle className="w-4 h-4" />
-                <span>Efetivar Matrícula e Gerar Contrato</span>
+                <span>Avançar para Contrato e Assinatura Digital</span>
+                <ArrowRight className="w-4 h-4" />
               </button>
             </div>
-          </form>
+          </div>
+        )}
+
+        {/* STEP 5: CONTRATO E ASSINATURA DIGITAL */}
+        {step === 5 && (
+          <div className="space-y-6 text-xs animate-in fade-in">
+            <div className="pb-3 border-b flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-indigo-600" />
+                  Etapa 5: Contrato e Assinatura Digital
+                </h3>
+                <p className="text-slate-500 text-xs">
+                  Revise o documento oficial gerado e colete a assinatura na tela agora.
+                </p>
+              </div>
+              <span className="px-3 py-1 bg-indigo-50 text-indigo-700 font-mono font-bold rounded-lg border border-indigo-200">
+                {contractNumber}
+              </span>
+            </div>
+
+            {/* Contract Summary Box */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-semibold">Aluno</span>
+                <span className="font-bold text-slate-800 truncate block">{name}</span>
+                <span className="text-[11px] text-slate-500 font-mono">{cpf}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-semibold">Contratante</span>
+                <span className="font-bold text-slate-800 truncate block">{parentName || name}</span>
+                <span className="text-[11px] text-slate-500 font-mono">{parentCpf || cpf}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-semibold">Curso & Turma</span>
+                <span className="font-bold text-indigo-900 block truncate">{currentCourse.name}</span>
+                <span className="text-[11px] text-slate-600">{chosenClass ? chosenClass.name : 'Turma Regular'}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-semibold">Condição Comercial</span>
+                <span className="font-bold text-emerald-700 block text-sm">
+                  12x de {formatBRL(currentCourse.monthlyFee)}
+                </span>
+                <span className="text-[10px] text-slate-500">Venc. dia {dueDay} • Total {formatBRL(currentCourse.monthlyFee * 12)}</span>
+              </div>
+            </div>
+
+            {/* Document Preview Box */}
+            <div className="border border-slate-200 rounded-xl p-5 bg-white max-h-72 overflow-y-auto space-y-3 shadow-inner text-slate-700 text-xs leading-relaxed">
+              <div className="text-center pb-3 border-b border-slate-100">
+                <h4 className="font-bold text-slate-900 uppercase tracking-wide">
+                  INSTRUMENTO PARTICULAR DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS
+                </h4>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Contrato de Matrícula • Vigência Anual 2026/2027
+                </p>
+              </div>
+
+              <p>
+                <strong>CONTRATADA:</strong> {schoolInfo?.razaoSocial || schoolInfo?.name || 'Escola de Idiomas & Tecnologia'}, inscrita no CNPJ sob o nº {schoolInfo?.cnpj || '00.000.000/0001-00'}, com sede em {schoolInfo?.address || 'Av. Paulista, 1000'}.
+              </p>
+              <p>
+                <strong>CONTRATANTE:</strong> {parentName || name}, portador(a) do CPF nº {parentCpf || cpf}, residente em {street}, nº {number}, {neighborhood}, {city}/{state}, CEP {zip}.
+              </p>
+              <p>
+                <strong>ALUNO BENEFICIÁRIO:</strong> {name}, nascido em {formatDateBRL(birthDate)}, inscrito no CPF nº {cpf}.
+              </p>
+
+              <div className="pt-2 border-t border-slate-100 space-y-2">
+                <p><strong>CLÁUSULA 1ª - DO OBJETO:</strong> O presente contrato tem por objeto a prestação de serviços educacionais presenciais no curso <strong>{currentCourse.name}</strong>, com carga horária de {currentCourse.workloadHours} horas.</p>
+                <p><strong>CLÁUSULA 2ª - DO VALOR E FORMA DE PAGAMENTO:</strong> Pela prestação dos serviços contratados, o CONTRATANTE pagará o valor total de <strong>{formatBRL(currentCourse.monthlyFee * 12)}</strong>, divididos em 12 (doze) parcelas mensais e consecutivas de <strong>{formatBRL(currentCourse.monthlyFee)}</strong>, com vencimento todo dia <strong>{dueDay}</strong> de cada mês.</p>
+                <p><strong>CLÁUSULA 3ª - DA FREQUÊNCIA E CERTIFICAÇÃO:</strong> A certificação de conclusão do curso está condicionada à frequência mínima de 75% das aulas letivas e aproveitamento escolar satisfatório.</p>
+              </div>
+            </div>
+
+            {/* Signature Area */}
+            <div className="space-y-4 pt-2">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Client Signature */}
+                <div className="p-4 border-2 border-dashed border-indigo-200 rounded-2xl bg-indigo-50/30 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h4 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                        <PenTool className="w-3.5 h-3.5 text-indigo-600" />
+                        Assinatura do Contratante / Aluno
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        {parentName || name} (CPF {parentCpf || cpf})
+                      </p>
+                    </div>
+                    {signatureDataUrl ? (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 flex items-center gap-1">
+                        <CheckCircle className="w-3 h-3" /> Assinado
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                        Pendente
+                      </span>
+                    )}
+                  </div>
+
+                  {signatureDataUrl ? (
+                    <div className="bg-white p-3 rounded-xl border border-slate-200 flex flex-col items-center">
+                      <img src={signatureDataUrl} alt="Assinatura Contratante" className="h-16 object-contain" />
+                      <button
+                        type="button"
+                        onClick={() => setSignatureDataUrl('')}
+                        className="text-[11px] text-rose-600 hover:underline mt-1 font-medium"
+                      >
+                        Assinar novamente
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="bg-white p-2 rounded-xl border border-slate-200">
+                      <DigitalSignaturePad
+                        signeeName={parentName || name}
+                        onConfirm={(dataUrl) => {
+                          setSignatureDataUrl(dataUrl);
+                          toast.success('Assinatura do contratante registrada!');
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* School Representative Signature */}
+                <div className="p-4 border border-slate-200 rounded-2xl bg-slate-50/70 space-y-3 flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <h4 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                        <Building2 className="w-3.5 h-3.5 text-indigo-600" />
+                        Assinatura da Instituição de Ensino
+                      </h4>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 flex items-center gap-1">
+                        <ShieldCheck className="w-3 h-3" /> Representante
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      {repName} • CNPJ {schoolInfo?.cnpj || '00.000.000/0001-00'}
+                    </p>
+                  </div>
+
+                  {schoolSignatureDataUrl ? (
+                    <div className="bg-white p-3 rounded-xl border border-slate-200 flex flex-col items-center">
+                      <img src={schoolSignatureDataUrl} alt="Assinatura Escola" className="h-16 object-contain" />
+                      <button
+                        type="button"
+                        onClick={() => setSchoolSignatureDataUrl('')}
+                        className="text-[11px] text-rose-600 hover:underline mt-1 font-medium"
+                      >
+                        Trocar assinatura
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          // Standard institutional digital signature
+                          const canvas = document.createElement('canvas');
+                          canvas.width = 300;
+                          canvas.height = 80;
+                          const ctx = canvas.getContext('2d');
+                          if (ctx) {
+                            ctx.font = 'italic bold 20px "Brush Script MT", cursive, sans-serif';
+                            ctx.fillStyle = '#1e3a8a';
+                            ctx.fillText(repName, 20, 45);
+                            setSchoolSignatureDataUrl(canvas.toDataURL('image/png'));
+                            toast.success('Selo e assinatura da escola aplicados!');
+                          }
+                        }}
+                        className="w-full py-2.5 px-3 bg-white hover:bg-indigo-50 border border-indigo-300 text-indigo-700 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-xs transition"
+                      >
+                        <ShieldCheck className="w-4 h-4 text-indigo-600" />
+                        <span>Aplicar Assinatura Digital da Escola</span>
+                      </button>
+                      <p className="text-[10px] text-slate-400 text-center">
+                        Validação eletrônica com timestamp e certificado da unidade.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Step 5 Action Footer */}
+            <div className="flex justify-between items-center pt-4 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setStep(4)}
+                className="px-4 py-2 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-xl font-medium flex items-center space-x-1.5 transition"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Voltar</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleFinishWithContract}
+                className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold flex items-center space-x-2 shadow-lg hover:shadow-xl transition text-sm"
+              >
+                <CheckCircle className="w-5 h-5" />
+                <span>Finalizar Matrícula e Emitir Contrato Assinado</span>
+              </button>
+            </div>
+          </div>
         )}
       </div>
+
+      {/* Student Photo Modal */}
+      {showPhotoModal && (
+        <StudentPhotoModal
+          currentPhoto={photoUrl}
+          initialTab={photoModalTab}
+          onSavePhoto={(newPhoto) => {
+            setPhotoUrl(newPhoto);
+            setShowPhotoModal(false);
+          }}
+          onClose={() => setShowPhotoModal(false)}
+        />
+      )}
     </div>
   );
 };

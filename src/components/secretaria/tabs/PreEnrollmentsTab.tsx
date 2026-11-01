@@ -19,6 +19,7 @@ interface Props {
   onConvert: (preId: string, classId: string) => Student | null;
   onUpdateStatus: (id: string, status: PreEnrollment['status']) => void;
   onNavigateToExternalForm: () => void;
+  onStartEnrollment?: (preEnrollment: PreEnrollment) => void;
 }
 
 export const PreEnrollmentsTab: React.FC<Props> = ({
@@ -27,6 +28,7 @@ export const PreEnrollmentsTab: React.FC<Props> = ({
   onConvert,
   onUpdateStatus,
   onNavigateToExternalForm,
+  onStartEnrollment,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [convertingItem, setConvertingItem] = useState<PreEnrollment | null>(null);
@@ -40,6 +42,10 @@ export const PreEnrollmentsTab: React.FC<Props> = ({
   );
 
   const handleOpenConvert = (item: PreEnrollment) => {
+    if (onStartEnrollment) {
+      onStartEnrollment(item);
+      return;
+    }
     setConvertingItem(item);
     const matchingClass = classes.find((c) => c.courseId === item.courseId);
     setSelectedClassId(matchingClass?.id || classes[0]?.id || '');

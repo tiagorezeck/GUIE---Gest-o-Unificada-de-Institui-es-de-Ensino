@@ -54,6 +54,21 @@ export interface Student {
   status: 'Ativo' | 'Trancado' | 'Concluído' | 'Cancelado';
   photoUrl?: string;
   notes?: string;
+  currentModule?: string;
+  individualCourseName?: string;
+  enrolledModules?: {
+    id: string;
+    moduleName: string;
+    courseName: string;
+    gradeExam1?: number;
+    gradeExam2?: number;
+    gradeActivities?: number;
+    finalGrade?: number;
+    status?: 'Aprovado' | 'Recuperação' | 'Reprovado' | 'Cursando' | 'Pendente';
+    attendancePct?: number;
+    missedClasses?: number;
+    totalClassesPlanned?: number;
+  }[];
   documents: StudentDocument[];
   academicHistory: AcademicRecord[];
 }
@@ -127,11 +142,13 @@ export interface Billet {
   dueDate: string;
   status: 'Aberto' | 'Pago' | 'Vencido' | 'Cancelado';
   paidDate?: string;
+  paymentDate?: string;
   paidAmount?: number;
   paymentMethod?: 'Pix' | 'Boleto' | 'Cartão' | 'Dinheiro';
   barcode: string;
   referenceMonth: string;
 }
+
 
 export interface Transaction {
   id: string;
@@ -142,6 +159,160 @@ export interface Transaction {
   date: string;
   status: 'Confirmado' | 'Pendente';
   paymentMethod: string;
+  contaId?: string;
+}
+
+export type TipoGrupoContabil =
+  | 'ativo'
+  | 'passivo'
+  | 'patrimonio'
+  | 'receita'
+  | 'deducao'
+  | 'custo'
+  | 'despesa'
+  | 'financeiro'
+  | 'nao_operacional';
+
+export interface PlanoContaItem {
+  codigo: string;
+  nome: string;
+  tipo: TipoGrupoContabil;
+  grupo?: string;
+  descricao?: string;
+}
+
+export interface FinancialAccount {
+  id: string;
+  label?: string;
+  name?: string;
+  nome?: string;
+  type: 'corrente' | 'poupanca' | 'investimento' | 'cartao_credito' | 'caixa_fisico' | 'carteira' | 'cofre' | 'outro';
+  institution?: string;
+  banco?: string;
+  agency?: string;
+  accountNumber?: string;
+  saldo?: number;
+  initialBalance?: number;
+  creditLimit?: number;
+  closingDay?: number;
+  dueDay?: number;
+  color?: string;
+  pixKey?: string;
+}
+
+export interface MovimentacaoCaixa {
+  id: string;
+  tipo: 'entrada' | 'saida' | 'transferencia';
+  descricao: string;
+  valor: number;
+  data: string;
+  categoria: string;
+  formaPagamento?: 'pix' | 'boleto' | 'cartao_credito' | 'cartao_debito' | 'debito' | 'dinheiro' | 'transferencia' | string;
+  contaId?: string;
+  toAccountId?: string;
+  status?: 'confirmado' | 'pendente' | string;
+  documento?: string;
+}
+
+export interface Despesa {
+  id: string;
+  descricao: string;
+  valor: number;
+  categoria: string;
+  dataVencimento: string;
+  dataPagamento?: string;
+  pago?: boolean;
+  status?: 'pendente' | 'pago' | 'atrasado';
+  formaPagamento?: string;
+  contaId?: string;
+  fornecedor?: string;
+}
+
+export interface MetaVendedor {
+  id: string;
+  vendedorId?: string;
+  vendedorNome: string;
+  avatar?: string;
+  metaValor: number; // Meta de faturamento em R$
+  metaContratos: number; // Meta de contratos / matrículas fechadas
+  metaProspects: number; // Meta de prospects / leads trabalhados
+  realizadoValor?: number;
+  realizadoContratos?: number;
+  realizadoProspects?: number;
+}
+
+export interface MetasGerais {
+  taxaRetencaoAlvo: number; // Meta de Retenção de Alunos (Professores), ex: 95 (%)
+  taxaCancelamentoMax: number; // Taxa Máxima de Cancelamento (Secretaria), ex: 3.0 (%)
+  taxaInadimplenciaMax: number; // Taxa Máxima de Inadimplência (Financeiro), ex: 5.0 (%)
+  metaNovosContratos?: number;
+  metaNovosProspects?: number;
+  tetoDespesas?: number;
+}
+
+export interface MetaFinanceira {
+  id: string;
+  periodo: string;
+  receitaAlvo: number;
+  despesaTeto: number;
+  lucroAlvo: number;
+  margemEbitdaAlvo: number;
+  notas?: string;
+  metasVendedores?: MetaVendedor[];
+  metasGerais?: MetasGerais;
+}
+
+export interface ReconciliationItem {
+  id: string;
+  data: string;
+  descricao: string;
+  valor: number;
+  tipo: 'credito' | 'debito';
+  documento?: string;
+  status: 'pendente' | 'conciliado' | 'divergente';
+  matchedTxId?: string;
+}
+
+
+export interface ContractClause {
+  id: string;
+  title: string;
+  body: string;
+}
+
+export interface ContractTemplate {
+  id: string;
+  title: string;
+  description: string;
+  presentationText: string;
+  clauses: ContractClause[];
+  isDefault: boolean;
+  version: number;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface ContractTemplateVersion {
+  id: string;
+  templateId: string;
+  version: number;
+  title: string;
+  presentationText: string;
+  clauses: ContractClause[];
+  savedAt: string;
+  savedBy: string;
+  changeSummary?: string;
+}
+
+export interface SchoolRepresentative {
+  id: string;
+  name: string;
+  cpf: string;
+  title: string;
+  email: string;
+  phone: string;
+  isDefault: boolean;
+  signatureDataUrl?: string;
 }
 
 export interface Contract {
@@ -150,14 +321,33 @@ export interface Contract {
   studentId: string;
   studentName: string;
   studentCpf: string;
+  responsibleName?: string;
+  responsibleCpf?: string;
   courseName: string;
   className: string;
+  sellerName?: string;
+  schoolRepresentativeName?: string;
   totalAmount: number;
+  enrollmentFee?: number;
   installments: number;
   installmentValue: number;
+  dueDay?: number;
   startDate: string;
   endDate: string;
-  status: 'Assinado' | 'Pendente' | 'Cancelado';
+  status: 'Assinado' | 'Pendente' | 'Cancelado' | 'Rascunho';
+  templateId?: string;
+  templateVersion?: number;
+  renderedText?: string;
+  signatureDataUrl?: string; // Client signature
+  signedAt?: string;
+  signedByName?: string;
+  schoolSignatureDataUrl?: string; // School representative signature
+  schoolSignedAt?: string;
+  schoolSignedByName?: string;
+  hashValidation?: string;
+  notes?: string;
+  createdAt?: string;
+  createdBy?: string;
 }
 
 export interface AttendanceEntry {
@@ -179,6 +369,8 @@ export interface GradeRecord {
   classId: string;
   studentId: string;
   studentName: string;
+  courseName?: string;
+  moduleName?: string;
   exam1: number;
   exam2: number;
   activities: number;
@@ -196,6 +388,47 @@ export interface LessonLog {
   homework: string;
 }
 
+export interface StudyMaterial {
+  id: string;
+  classId: string;
+  className: string;
+  title: string;
+  description: string;
+  fileType: 'PDF' | 'Link' | 'Audio' | 'Video';
+  fileUrl: string;
+  uploadDate: string;
+  uploadedBy: string;
+}
+
+export interface SchoolAnnouncement {
+  id: string;
+  title: string;
+  content: string;
+  date: string;
+  author: string;
+  target: 'todos' | 'alunos' | 'pais';
+  priority: 'normal' | 'importante';
+}
+
+export interface DocumentRequest {
+  id: string;
+  studentId: string;
+  studentName: string;
+  docType: string;
+  requestDate: string;
+  status: 'Pendente' | 'Processando' | 'Disponível' | 'Entregue';
+  pickupNotes?: string;
+}
+
+export interface NotificationLog {
+  id: string;
+  recipientName: string;
+  channel: 'WhatsApp' | 'Email';
+  message: string;
+  sentAt: string;
+  status: 'Enviado' | 'Entregue';
+}
+
 export interface NotificationItem {
   id: string;
   title: string;
@@ -210,9 +443,11 @@ export interface UserProfile {
   id: string;
   name: string;
   email: string;
-  role: 'master' | 'secretaria' | 'professor' | 'aluno';
+  role: 'master' | 'secretaria' | 'comercial' | 'marketing' | 'professor' | 'aluno' | 'familia';
   avatar: string;
   teacherId?: string;
+  studentId?: string;
+  linkedStudentIds?: string[];
 }
 
 export interface SchoolInfo {
@@ -227,3 +462,167 @@ export interface SchoolInfo {
   directorName: string;
   pedagogicalCoordinator: string;
 }
+
+export type LeadStage =
+  | 'novo'
+  | 'contato'
+  | 'visita'
+  | 'proposta'
+  | 'matriculado'
+  | 'perdido';
+
+export interface LeadInteraction {
+  id: string;
+  date: string;
+  type: 'Ligação' | 'WhatsApp' | 'E-mail' | 'Visita Presencial' | 'Reunião Online';
+  notes: string;
+  user: string;
+}
+
+export interface Lead {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  courseOfInterest: string;
+  preferredShift: 'Manhã' | 'Tarde' | 'Noite' | 'Sábado';
+  stage: LeadStage;
+  source: string;
+  estimatedValue: number;
+  assignedTo: string;
+  nextFollowUpDate?: string;
+  notes?: string;
+  createdAt: string;
+  convertedStudentId?: string;
+  noFunil?: boolean;
+  statusLead?: 'ativo' | 'excluido';
+  classificacao?: 'Frio' | 'Morno' | 'Quente';
+  isMacro?: boolean;
+  parentName?: string;
+  childName?: string;
+  childAge?: number | string;
+  interactions: LeadInteraction[];
+}
+
+export interface MarketingCampaign {
+  id: string;
+  name: string;
+  channel: 'Meta (Instagram/FB)' | 'Google Ads' | 'Indicação' | 'Outdoor & Panfleto' | 'Parcerias' | 'WhatsApp';
+  budget: number;
+  spent: number;
+  leadsGenerated: number;
+  conversions: number;
+  targetCourse: string;
+  startDate: string;
+  endDate: string;
+  status: 'Ativa' | 'Pausada' | 'Encerrada' | 'Planejada';
+  utmSource: string;
+  description: string;
+}
+
+export interface PedagogicalOccurrence {
+  id: string;
+  studentId: string;
+  studentName: string;
+  classId: string;
+  className: string;
+  date: string;
+  type: 'Elogio' | 'Advertência' | 'Atraso' | 'Dificuldade de Aprendizagem' | 'Atendimento aos Pais' | 'Outro';
+  category?: 'Pedagógica' | 'Comportamental' | 'Disciplinar';
+  severity: 'baixa' | 'média' | 'alta';
+  title: string;
+  description: string;
+  registeredBy: string;
+  notifiedParents: boolean;
+  showInParentsPortalAndHistory?: boolean;
+}
+
+export interface CourseSubject {
+  id: string;
+  courseId: string;
+  courseName: string;
+  name: string;
+  code?: string;
+  workloadHours: number;
+  description: string;
+  order: number;
+}
+
+export interface CourseAssignment {
+  id: string;
+  classId: string;
+  className: string;
+  subjectId?: string;
+  subjectName?: string;
+  teacherId: string;
+  teacherName: string;
+  title: string;
+  description: string;
+  dueDate: string;
+  maxScore: number;
+  attachmentName?: string;
+  attachmentUrl?: string;
+  allowFileUpload: boolean;
+  createdAt: string;
+}
+
+export interface StudentSubmission {
+  id: string;
+  assignmentId: string;
+  assignmentTitle: string;
+  classId: string;
+  studentId: string;
+  studentName: string;
+  submittedAt: string;
+  submissionType: 'file' | 'text' | 'mixed';
+  textContent?: string;
+  fileName?: string;
+  fileUrl?: string;
+  externalLink?: string;
+  status: 'Pendente' | 'Corrigido';
+  score?: number;
+  teacherFeedback?: string;
+  evaluatedAt?: string;
+  evaluatedBy?: string;
+}
+
+export interface ContractDocument {
+  id: string;
+  contractNumber: string;
+  studentId: string;
+  studentName: string;
+  studentCpf: string;
+  courseId: string;
+  courseName: string;
+  className: string;
+  totalAmount: number;
+  installments: number;
+  installmentValue: number;
+  startDate: string;
+  endDate: string;
+  signatureDataUrl?: string;
+  signedAt?: string;
+  signedByName?: string;
+  status: 'Assinado' | 'Pendente' | 'Cancelado';
+  hashValidation: string;
+  notes?: string;
+}
+
+export interface SchoolCalendarEvent {
+  id: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  startTime: string; // HH:MM
+  endTime?: string; // HH:MM
+  type: 'evento' | 'reuniao' | 'avaliacao' | 'reposicao' | 'feriado' | 'workshop';
+  classId?: string; // Optional: specific class, or empty for all/general
+  className?: string;
+  room?: string;
+  teacherName?: string;
+  color?: 'amber' | 'blue' | 'purple' | 'emerald' | 'rose' | 'indigo' | 'slate';
+  description?: string;
+  isRecurring?: boolean;
+  audience?: 'todos' | 'turma' | 'professores' | 'responsaveis';
+  createdAt?: string;
+}
+

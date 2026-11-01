@@ -8,6 +8,8 @@ import {
   UserCheck,
   Clock,
   Sparkles,
+  Calendar,
+  ArrowRight,
 } from 'lucide-react';
 
 interface Props {
@@ -185,6 +187,29 @@ export const SecretariaDashboardTab: React.FC<Props> = ({
             })}
           </div>
         </div>
+      </div>
+
+      {/* Quick link & preview to Horários & Calendário */}
+      <div className="bg-gradient-to-r from-indigo-900 via-slate-900 to-indigo-950 text-white rounded-2xl p-6 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-indigo-900/50">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 text-indigo-300 text-xs font-bold uppercase tracking-wider">
+            <Calendar className="w-4 h-4 text-indigo-400" />
+            <span>Grade Horária & Agenda da Escola</span>
+          </div>
+          <h3 className="text-lg font-black text-white tracking-tight">
+            Calendário de Horários com Dias, Turmas e Eventos
+          </h3>
+          <p className="text-xs text-slate-300 max-w-xl">
+            Acompanhe em tabela quadrada estilo Outlook ou em formato lista todas as aulas fixas da semana e os eventos agendados (reuniões, provas, plantões e feriados).
+          </p>
+        </div>
+        <button
+          onClick={() => onGoToTab(7)}
+          className="px-5 py-2.5 bg-indigo-500 hover:bg-indigo-400 text-white font-bold rounded-xl text-xs flex items-center gap-2 shadow-sm transition whitespace-nowrap"
+        >
+          <span>Abrir Calendário Completo</span>
+          <ArrowRight className="w-4 h-4" />
+        </button>
       </div>
     </div>
   );

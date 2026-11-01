@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Student, ClassItem } from '../../../types';
+import { Student, ClassItem, Billet } from '../../../types';
 import {
   Search,
   Filter,
@@ -10,30 +10,53 @@ import {
   UserPlus,
   Users,
   ChevronDown,
+  FileText,
+  AlertTriangle,
+  CreditCard,
+  CheckCircle,
 } from 'lucide-react';
+import { toast } from 'sonner';
 
 interface Props {
   students: Student[];
   classes: ClassItem[];
+  billets?: Billet[];
   onOpenStudentDetails: (student: Student) => void;
   onGenerateDeclaration: (student: Student) => void;
   onEditStudent: (student: Student) => void;
   onDeleteStudent: (id: string) => void;
   onAddNewStudent: () => void;
+  onOpenStudentContract?: (student: Student) => void;
+  onUpdateStudent?: (id: string, updates: Partial<Student>) => void;
+  onOpenBillet?: (billet: Billet) => void;
 }
 
 export const StudentsTab: React.FC<Props> = ({
   students,
   classes,
+  billets = [],
   onOpenStudentDetails,
   onGenerateDeclaration,
   onEditStudent,
   onDeleteStudent,
   onAddNewStudent,
+  onOpenStudentContract,
+  onUpdateStudent,
+  onOpenBillet,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [classFilter, setClassFilter] = useState<string>('all');
+
+  const today = new Date().toISOString().split('T')[0];
+
+  const getStudentOverdueBillets = (studentId: string) => {
+    return billets.filter(
+      (b) =>
+        b.studentId === studentId &&
+        (b.status === 'Vencido' || (b.status === 'Aberto' && b.dueDate < today))
+    );
+  };
 
   const filteredStudents = students.filter((student) => {
     const matchesSearch =
@@ -42,8 +65,15 @@ export const StudentsTab: React.FC<Props> = ({
       student.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
       student.className.toLowerCase().includes(searchTerm.toLowerCase());
 
-    const matchesStatus =
-      statusFilter === 'all' || student.status === statusFilter;
+    const overdueList = getStudentOverdueBillets(student.id);
+    const isOverdue = overdueList.length > 0;
+
+    let matchesStatus = true;
+    if (statusFilter === 'inadimplente') {
+      matchesStatus = isOverdue;
+    } else if (statusFilter !== 'all') {
+      matchesStatus = student.status === statusFilter;
+    }
 
     const matchesClass =
       classFilter === 'all' || student.classId === classFilter;
@@ -61,6 +91,13 @@ export const StudentsTab: React.FC<Props> = ({
     }
   };
 
+  const handleToggleStatus = (student: Student) => {
+    if (!onUpdateStudent) return;
+    const nextStatus = student.status === 'Ativo' ? 'Inativo' : 'Ativo';
+    onUpdateStudent(student.id, { status: nextStatus as any });
+    toast.success(`Situação do aluno ${student.name} alterada para "${nextStatus}".`);
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Action Bar */}
@@ -71,7 +108,7 @@ export const StudentsTab: React.FC<Props> = ({
             Quadro de Alunos Matriculados
           </h2>
           <p className="text-xs text-slate-500">
-            {filteredStudents.length} de {students.length} alunos listados
+            {filteredStudents.length} de {students.length} alunos listados • Clique no status para alternar entre Ativo e Inativo
           </p>
         </div>
 
@@ -101,10 +138,12 @@ export const StudentsTab: React.FC<Props> = ({
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="w-full p-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+            className="w-full p-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-medium"
           >
             <option value="all">Todos os Status</option>
             <option value="Ativo">Apenas Ativos</option>
+            <option value="Inativo">Inativos</option>
+            <option value="inadimplente">⚠️ Em Débito / Inadimplentes</option>
             <option value="Trancado">Trancados</option>
             <option value="Concluído">Concluídos</option>
             <option value="Cancelado">Cancelados</option>
@@ -137,7 +176,7 @@ export const StudentsTab: React.FC<Props> = ({
                 <th className="p-3.5">Turma & Curso</th>
                 <th className="p-3.5">Contatos</th>
                 <th className="p-3.5">Mensalidade</th>
-                <th className="p-3.5">Status</th>
+                <th className="p-3.5">Status / Financeiro</th>
                 <th className="p-3.5 text-right">Ações</th>
               </tr>
             </thead>
@@ -149,102 +188,141 @@ export const StudentsTab: React.FC<Props> = ({
                   </td>
                 </tr>
               ) : (
-                filteredStudents.map((student) => (
-                  <tr key={student.id} className="hover:bg-slate-50 transition">
-                    <td className="p-3.5">
-                      <div className="flex items-center space-x-3">
-                        <img
-                          src={
-                            student.photoUrl ||
-                            `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                              student.name
-                            )}&background=4f46e5&color=fff`
-                          }
-                          alt={student.name}
-                          className="w-9 h-9 rounded-full object-cover border border-slate-200"
-                        />
-                        <div>
-                          <p className="font-bold text-slate-900 text-sm">
-                            {student.name}
-                          </p>
-                          <p className="text-[11px] text-slate-500">
-                            CPF: {student.cpf}
-                          </p>
+                filteredStudents.map((student) => {
+                  const overdueList = getStudentOverdueBillets(student.id);
+                  const isOverdue = overdueList.length > 0;
+
+                  return (
+                    <tr key={student.id} className="hover:bg-slate-50 transition">
+                      <td className="p-3.5">
+                        <div className="flex items-center space-x-3">
+                          <img
+                            src={
+                              student.photoUrl ||
+                              `https://ui-avatars.com/api/?name=${encodeURIComponent(
+                                student.name
+                              )}&background=4f46e5&color=fff`
+                            }
+                            alt={student.name}
+                            className="w-9 h-9 rounded-full object-cover border border-slate-200"
+                          />
+                          <div>
+                            <p className="font-bold text-slate-900 text-sm">
+                              {student.name}
+                            </p>
+                            <p className="text-[11px] text-slate-500 font-mono">
+                              CPF: {student.cpf}
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                    </td>
+                      </td>
 
-                    <td className="p-3.5">
-                      <p className="font-semibold text-slate-900">
-                        {student.className}
-                      </p>
-                      <p className="text-[11px] text-slate-500">
-                        {student.courseName}
-                      </p>
-                    </td>
+                      <td className="p-3.5">
+                        <p className="font-semibold text-slate-900">
+                          {student.className}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {student.courseName}
+                        </p>
+                      </td>
 
-                    <td className="p-3.5">
-                      <p className="text-slate-800 font-medium">{student.phone}</p>
-                      <p className="text-[11px] text-slate-500">{student.email}</p>
-                    </td>
+                      <td className="p-3.5">
+                        <p className="text-slate-800 font-medium">{student.phone}</p>
+                        <p className="text-[11px] text-slate-500">{student.email}</p>
+                      </td>
 
-                    <td className="p-3.5">
-                      <p className="font-bold text-slate-900">
-                        R$ {student.monthlyFee.toFixed(2)}
-                      </p>
-                      <p className="text-[11px] text-slate-400">
-                        Venc. dia {student.dueDay}
-                      </p>
-                    </td>
+                      <td className="p-3.5">
+                        <p className="font-bold text-slate-900">
+                          R$ {student.monthlyFee.toFixed(2)}
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          Venc. dia {student.dueDay}
+                        </p>
+                      </td>
 
-                    <td className="p-3.5">
-                      <span
-                        className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                          student.status === 'Ativo'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : student.status === 'Trancado'
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-slate-200 text-slate-700'
-                        }`}
-                      >
-                        {student.status}
-                      </span>
-                    </td>
+                      <td className="p-3.5">
+                        {isOverdue ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (overdueList.length > 0 && onOpenBillet) {
+                                onOpenBillet(overdueList[0]);
+                              } else {
+                                onOpenStudentDetails(student);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-200 transition shadow-xs flex items-center gap-1.5 cursor-pointer"
+                            title={`Aluno com ${overdueList.length} boleto(s) em atraso! Clique para abrir os boletos do aluno.`}
+                          >
+                            <span className="w-2 h-2 rounded-full bg-rose-600 animate-ping inline-block" />
+                            <span>Inadimplente ({overdueList.length})</span>
+                            <CreditCard className="w-3 h-3 text-rose-600 ml-0.5" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleStatus(student)}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer hover:opacity-80 flex items-center gap-1.5 shadow-xs ${
+                              student.status === 'Ativo'
+                                ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                                : student.status === 'Trancado'
+                                ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
+                                : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                            }`}
+                            title="Clique para alternar entre Ativo e Inativo"
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                student.status === 'Ativo' ? 'bg-emerald-600' : 'bg-slate-500'
+                              }`}
+                            />
+                            <span>{student.status}</span>
+                          </button>
+                        )}
+                      </td>
 
-                    <td className="p-3.5 text-right">
-                      <div className="flex items-center justify-end space-x-1.5">
-                        <button
-                          onClick={() => onOpenStudentDetails(student)}
-                          className="p-1.5 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-600 rounded-lg text-slate-600 transition"
-                          title="Ver Ficha Completa"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => onGenerateDeclaration(student)}
-                          className="p-1.5 bg-slate-100 hover:bg-emerald-50 hover:text-emerald-600 rounded-lg text-slate-600 transition"
-                          title="Gerar Declaração de Matrícula"
-                        >
-                          <Award className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => onEditStudent(student)}
-                          className="p-1.5 bg-slate-100 hover:bg-amber-50 hover:text-amber-600 rounded-lg text-slate-600 transition"
-                          title="Editar Cadastro"
-                        >
-                          <Edit className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleDeleteConfirm(student)}
-                          className="p-1.5 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 rounded-lg text-slate-600 transition"
-                          title="Remover Aluno"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                      <td className="p-3.5 text-right">
+                        <div className="flex items-center justify-end space-x-1.5">
+                          <button
+                            onClick={() => onOpenStudentDetails(student)}
+                            className="p-1.5 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-600 rounded-lg text-slate-600 transition"
+                            title="Ver Ficha Completa"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={() => onOpenStudentContract?.(student)}
+                            className="p-1.5 bg-slate-100 hover:bg-blue-50 hover:text-blue-600 rounded-lg text-slate-600 transition"
+                            title="Contrato do Aluno"
+                          >
+                            <FileText className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={() => onGenerateDeclaration(student)}
+                            className="p-1.5 bg-slate-100 hover:bg-emerald-50 hover:text-emerald-600 rounded-lg text-slate-600 transition"
+                            title="Gerar Declaração de Matrícula"
+                          >
+                            <Award className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={() => onEditStudent(student)}
+                            className="p-1.5 bg-slate-100 hover:bg-amber-50 hover:text-amber-600 rounded-lg text-slate-600 transition"
+                            title="Editar Cadastro"
+                          >
+                            <Edit className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteConfirm(student)}
+                            className="p-1.5 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 rounded-lg text-slate-600 transition"
+                            title="Remover Aluno"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

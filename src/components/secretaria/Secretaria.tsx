@@ -7,6 +7,8 @@ import {
   PlusCircle,
   Clock,
   Settings,
+  FileText,
+  Calendar,
 } from 'lucide-react';
 import {
   Student,
@@ -18,6 +20,11 @@ import {
   SchoolInfo,
   Billet,
   GradeRecord,
+  DocumentRequest,
+  NotificationLog,
+  Contract,
+  ContractTemplate,
+  SchoolRepresentative,
 } from '../../types';
 import { SecretariaDashboardTab } from './tabs/SecretariaDashboardTab';
 import { StudentsTab } from './tabs/StudentsTab';
@@ -26,6 +33,8 @@ import { AddStudentTab } from './tabs/AddStudentTab';
 import { AddClassTab } from './tabs/AddClassTab';
 import { PreEnrollmentsTab } from './tabs/PreEnrollmentsTab';
 import { SchoolSettingsTab } from './tabs/SchoolSettingsTab';
+import { SecretariaDigitalTab } from './tabs/SecretariaDigitalTab';
+import { HorariosCalendarioView } from '../calendar/HorariosCalendarioView';
 
 interface Props {
   students: Student[];
@@ -37,22 +46,35 @@ interface Props {
   schoolInfo: SchoolInfo;
   billets: Billet[];
   grades: GradeRecord[];
+  documentRequests: DocumentRequest[];
+  notificationLogs?: NotificationLog[];
+  contractTemplates?: ContractTemplate[];
+  representatives?: SchoolRepresentative[];
   onAddStudent: (data: Omit<Student, 'id' | 'academicHistory'>) => Student;
   onUpdateStudent: (id: string, updates: Partial<Student>) => void;
   onDeleteStudent: (id: string) => void;
   onAddClass: (classData: Omit<ClassItem, 'id' | 'enrolledStudentIds'>) => ClassItem;
+  onUpdateClass?: (id: string, updates: Partial<ClassItem>) => void;
   onDeleteClass: (id: string) => void;
   onConvertPreEnrollment: (preId: string, classId: string) => Student | null;
   onUpdatePreStatus: (id: string, status: PreEnrollment['status']) => void;
   onAddCourse: (c: Omit<Course, 'id'>) => void;
+  onUpdateCourse?: (id: string, updates: Partial<Course>) => void;
   onDeleteCourse: (id: string) => void;
   onAddRoom: (r: Omit<Room, 'id'>) => void;
+  onUpdateRoom?: (id: string, updates: Partial<Room>) => void;
   onDeleteRoom: (id: string) => void;
   onUpdateSchoolInfo: (info: Partial<SchoolInfo>) => void;
   onOpenStudentDetails: (student: Student) => void;
   onGenerateDeclaration: (student: Student) => void;
   onEditStudent: (student: Student) => void;
   onNavigateToExternalForm: () => void;
+  onUpdateDocStatus: (id: string, status: DocumentRequest['status'], notes?: string) => void;
+  onRequestDoc: (studentId: string, studentName: string, docType: string, notes?: string) => void;
+  onOpenWhatsApp: (defaultRecipient?: string, defaultPhone?: string, defaultEmail?: string, presetMessage?: string) => void;
+  onOpenStudentContract?: (student: Student) => void;
+  onOpenBillet?: (billet: Billet) => void;
+  onSaveContract?: (contract: Contract) => void;
   initialTab?: number;
 }
 
@@ -64,25 +86,41 @@ export const Secretaria: React.FC<Props> = ({
   rooms,
   preEnrollments,
   schoolInfo,
+  billets,
+  grades,
+  documentRequests,
+  notificationLogs = [],
+  contractTemplates = [],
+  representatives = [],
   onAddStudent,
   onUpdateStudent,
   onDeleteStudent,
   onAddClass,
+  onUpdateClass,
   onDeleteClass,
   onConvertPreEnrollment,
   onUpdatePreStatus,
   onAddCourse,
+  onUpdateCourse,
   onDeleteCourse,
   onAddRoom,
+  onUpdateRoom,
   onDeleteRoom,
   onUpdateSchoolInfo,
   onOpenStudentDetails,
   onGenerateDeclaration,
   onEditStudent,
   onNavigateToExternalForm,
+  onUpdateDocStatus,
+  onRequestDoc,
+  onOpenWhatsApp,
+  onOpenStudentContract,
+  onOpenBillet,
+  onSaveContract,
   initialTab = 0,
 }) => {
   const [activeTab, setActiveTab] = useState<number>(initialTab);
+  const [preEnrollmentForEnrollment, setPreEnrollmentForEnrollment] = useState<PreEnrollment | null>(null);
 
   const tabs = [
     { label: 'Dashboard', icon: Home },
@@ -96,12 +134,18 @@ export const Secretaria: React.FC<Props> = ({
       badge: preEnrollments.filter((p) => p.status === 'Pendente').length,
       badgeColor: 'bg-amber-500 text-white',
     },
+    {
+      label: 'Secretaria Digital',
+      icon: FileText,
+      badge: documentRequests.filter((d) => d.status === 'Pendente').length,
+      badgeColor: 'bg-blue-500 text-white',
+    },
+    { label: 'Horários & Calendário', icon: Calendar },
     { label: 'Conf. da Escola', icon: Settings },
   ];
 
   return (
     <div className="space-y-6">
-      {/* Sticky Tab Navigation Bar matching Material-UI style */}
       <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-x-auto">
         <div className="flex border-b border-slate-200 min-w-max">
           {tabs.map((tab, idx) => {
@@ -134,7 +178,6 @@ export const Secretaria: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Tab Panels */}
       <div className="animate-in fade-in duration-200">
         {activeTab === 0 && (
           <SecretariaDashboardTab
@@ -151,11 +194,18 @@ export const Secretaria: React.FC<Props> = ({
           <StudentsTab
             students={students}
             classes={classes}
+            billets={billets}
             onOpenStudentDetails={onOpenStudentDetails}
             onGenerateDeclaration={onGenerateDeclaration}
             onEditStudent={onEditStudent}
             onDeleteStudent={onDeleteStudent}
-            onAddNewStudent={() => setActiveTab(3)}
+            onAddNewStudent={() => {
+              setPreEnrollmentForEnrollment(null);
+              setActiveTab(3);
+            }}
+            onOpenStudentContract={onOpenStudentContract}
+            onUpdateStudent={onUpdateStudent}
+            onOpenBillet={onOpenBillet}
           />
         )}
 
@@ -163,9 +213,13 @@ export const Secretaria: React.FC<Props> = ({
           <ClassesTab
             classes={classes}
             students={students}
+            courses={courses}
+            teachers={teachers}
+            rooms={rooms}
             onAddNewClass={() => setActiveTab(4)}
             onOpenStudentDetails={onOpenStudentDetails}
             onDeleteClass={onDeleteClass}
+            onUpdateClass={onUpdateClass}
           />
         )}
 
@@ -173,11 +227,18 @@ export const Secretaria: React.FC<Props> = ({
           <AddStudentTab
             courses={courses}
             classes={classes}
+            schoolInfo={schoolInfo}
+            contractTemplates={contractTemplates}
+            representatives={representatives}
+            initialPreEnrollment={preEnrollmentForEnrollment}
             onAddStudent={onAddStudent}
             onSuccess={(newStudent) => {
               setActiveTab(1);
+              setPreEnrollmentForEnrollment(null);
               onOpenStudentDetails(newStudent);
             }}
+            onSaveContract={onSaveContract}
+            onClearPreEnrollment={() => setPreEnrollmentForEnrollment(null)}
           />
         )}
 
@@ -202,17 +263,52 @@ export const Secretaria: React.FC<Props> = ({
             }}
             onUpdateStatus={onUpdatePreStatus}
             onNavigateToExternalForm={onNavigateToExternalForm}
+            onStartEnrollment={(item) => {
+              setPreEnrollmentForEnrollment(item);
+              setActiveTab(3);
+            }}
           />
         )}
 
         {activeTab === 6 && (
+          <SecretariaDigitalTab
+            documentRequests={documentRequests}
+            students={students}
+            notificationLogs={notificationLogs}
+            onUpdateStatus={onUpdateDocStatus}
+            onRequestDoc={onRequestDoc}
+            onOpenWhatsApp={onOpenWhatsApp}
+          />
+        )}
+
+        {activeTab === 7 && (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-indigo-50/60 p-4 rounded-2xl border border-indigo-200/70">
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                  <Calendar className="w-5 h-5 text-indigo-600" />
+                  <span>Calendário e Grade Horária de Turmas & Eventos</span>
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Controle da distribuição de salas, horários das turmas fixadas e agendamento de reuniões, avaliações e eventos
+                </p>
+              </div>
+            </div>
+
+            <HorariosCalendarioView onNavigateToClass={() => setActiveTab(2)} />
+          </div>
+        )}
+
+        {activeTab === 8 && (
           <SchoolSettingsTab
             courses={courses}
             rooms={rooms}
             schoolInfo={schoolInfo}
             onAddCourse={onAddCourse}
+            onUpdateCourse={onUpdateCourse || (() => {})}
             onDeleteCourse={onDeleteCourse}
             onAddRoom={onAddRoom}
+            onUpdateRoom={onUpdateRoom || (() => {})}
             onDeleteRoom={onDeleteRoom}
             onUpdateSchoolInfo={onUpdateSchoolInfo}
           />

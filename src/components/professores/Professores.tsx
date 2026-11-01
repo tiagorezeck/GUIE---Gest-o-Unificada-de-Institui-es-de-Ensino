@@ -9,9 +9,25 @@ import {
   Save,
   PlusCircle,
   Calendar,
-  Clock,
-  Sparkles,
   FileCheck,
+  FileText,
+  Clock,
+  Send,
+  Trash2,
+  ExternalLink,
+  MessageSquare,
+  Award,
+  Layers,
+  Search,
+  Download,
+  Eye,
+  FolderPlus,
+  CheckSquare,
+  Square,
+  Sparkles,
+  HelpCircle,
+  AlertTriangle,
+  Info,
 } from 'lucide-react';
 import {
   Student,
@@ -21,6 +37,11 @@ import {
   LessonLog,
   Teacher,
   UserProfile,
+  PedagogicalOccurrence,
+  CourseSubject,
+  CourseAssignment,
+  StudentSubmission,
+  Course,
 } from '../../types';
 
 interface Props {
@@ -30,11 +51,24 @@ interface Props {
   attendance: AttendanceRecord[];
   grades: GradeRecord[];
   lessonLogs: LessonLog[];
+  occurrences: PedagogicalOccurrence[];
   currentUser: UserProfile;
+  subjects?: CourseSubject[];
+  assignments?: CourseAssignment[];
+  submissions?: StudentSubmission[];
+  courses?: Course[];
   onSaveAttendance: (record: Omit<AttendanceRecord, 'id'>) => void;
   onSaveGrade: (grade: Omit<GradeRecord, 'id' | 'finalAverage' | 'status'>) => void;
   onAddLessonLog: (log: Omit<LessonLog, 'id'>) => void;
+  onAddOccurrence: (occ: Omit<PedagogicalOccurrence, 'id'>) => void;
+  onDeleteOccurrence?: (id: string) => void;
   onOpenStudentDetails: (student: Student) => void;
+  onAddSubject?: (subj: Omit<CourseSubject, 'id'>) => void;
+  onDeleteSubject?: (id: string) => void;
+  onAddAssignment?: (asg: Omit<CourseAssignment, 'id' | 'createdAt'>) => void;
+  onDeleteAssignment?: (id: string) => void;
+  onGradeSubmission?: (submissionId: string, score: number, feedback: string, evalBy: string) => void;
+  onUpdateStudent?: (id: string, updates: Partial<Student>) => void;
 }
 
 export const Professores: React.FC<Props> = ({
@@ -44,34 +78,93 @@ export const Professores: React.FC<Props> = ({
   attendance,
   grades,
   lessonLogs,
+  occurrences,
   currentUser,
+  subjects = [],
+  assignments = [],
+  submissions = [],
+  courses = [],
   onSaveAttendance,
   onSaveGrade,
   onAddLessonLog,
+  onAddOccurrence,
+  onDeleteOccurrence,
   onOpenStudentDetails,
+  onAddSubject,
+  onDeleteSubject,
+  onAddAssignment,
+  onDeleteAssignment,
+  onGradeSubmission,
+  onUpdateStudent,
 }) => {
-  const [activeTab, setActiveTab] = useState<number>(2); // Default to Turmas/Diário
+  // Tabs: 0: Dashboard, 1: Turmas & Diário, 2: Exercícios & Tarefas, 3: Central de Correções, 4: Meus Alunos, 5: Ocorrências
+  const [activeTab, setActiveTab] = useState<number>(1);
   const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id || '');
-  const [diarySubTab, setDiarySubTab] = useState<'chamada' | 'notas' | 'aulas'>('chamada');
+  const [diarySubTab, setDiarySubTab] = useState<'chamada' | 'notas' | 'aulas' | 'materias'>('chamada');
 
-  // Attendance state
-  const [attendanceDate, setAttendanceDate] = useState<string>(
-    new Date().toISOString().split('T')[0]
-  );
+  // Course & Module Editable Maps per Student
+  const [studentCourseMap, setStudentCourseMap] = useState<Record<string, string>>({});
+  const [studentModuleMap, setStudentModuleMap] = useState<Record<string, string>>({});
 
+  // Searchable Autocomplete Options for Courses and Modules
+  const availableCourseOptions = React.useMemo(() => {
+    const set = new Set<string>();
+    courses.forEach((c) => { if (c.name) set.add(c.name); });
+    classes.forEach((c) => { if (c.courseName) set.add(c.courseName); });
+    subjects.forEach((s) => { if (s.courseName) set.add(s.courseName); });
+    ['Informática Básica', 'Programação Python', 'Excel Avançado', 'Power BI & Analytics', 'Design Gráfico', 'PowerPoint & Apresentações'].forEach((i) => set.add(i));
+    return Array.from(set);
+  }, [courses, classes, subjects]);
+
+  const availableModuleOptions = React.useMemo(() => {
+    const set = new Set<string>();
+    subjects.forEach((s) => { if (s.name) set.add(s.name); });
+    [
+      'Módulo 1: Fundamentos & Prática',
+      'Módulo 2: Excel do Básico ao Avançado',
+      'Módulo 3: PowerPoint & Apresentações',
+      'Módulo 4: Lógica de Programação & Python',
+      'Módulo 5: Banco de Dados & SQL',
+      'Módulo 6: Power BI & Dashboards',
+      'Módulo 7: Projeto Prático & Certificação',
+    ].forEach((i) => set.add(i));
+    return Array.from(set);
+  }, [subjects]);
+
+  const handleUpdateStudentCourse = (studentId: string, courseName: string) => {
+    setStudentCourseMap((prev) => ({ ...prev, [studentId]: courseName }));
+    const st = students.find((s) => s.id === studentId);
+    if (st) st.individualCourseName = courseName;
+    if (onUpdateStudent) onUpdateStudent(studentId, { individualCourseName: courseName });
+  };
+
+  const handleUpdateStudentModule = (studentId: string, moduleName: string) => {
+    setStudentModuleMap((prev) => ({ ...prev, [studentId]: moduleName }));
+    const st = students.find((s) => s.id === studentId);
+    if (st) st.currentModule = moduleName;
+    if (onUpdateStudent) onUpdateStudent(studentId, { currentModule: moduleName });
+  };
+
+  // Selected Class & Enrolled Students
   const selectedClass = classes.find((c) => c.id === selectedClassId) || classes[0];
   const classStudents = selectedClass
     ? students.filter((s) => selectedClass.enrolledStudentIds.includes(s.id))
     : [];
 
-  // Attendance map: studentId -> 'P' | 'F' | 'FJ'
+  // Filtered Subjects for the class course
+  const classSubjects = subjects.filter(
+    (s) => s.courseId === selectedClass?.courseId || s.courseName === selectedClass?.courseName
+  );
+
+  // Attendance state
+  const [attendanceDate, setAttendanceDate] = useState<string>(
+    new Date().toISOString().split('T')[0]
+  );
   const currentAttendanceRecord = attendance.find(
     (a) => a.classId === selectedClass?.id && a.date === attendanceDate
   );
-
   const [localAttendanceMap, setLocalAttendanceMap] = useState<Record<string, 'P' | 'F' | 'FJ'>>({});
 
-  // Synchronize when date or class changes
   React.useEffect(() => {
     const map: Record<string, 'P' | 'F' | 'FJ'> = {};
     classStudents.forEach((st) => {
@@ -100,8 +193,10 @@ export const Professores: React.FC<Props> = ({
     });
   };
 
-  // Grade Edit State
+  // Student Individual Course & Module Grade State
   const [editingGradeStudentId, setEditingGradeStudentId] = useState<string | null>(null);
+  const [gradeCourseName, setGradeCourseName] = useState<string>('');
+  const [gradeModuleName, setGradeModuleName] = useState<string>('');
   const [gradeExam1, setGradeExam1] = useState<number>(8);
   const [gradeExam2, setGradeExam2] = useState<number>(8);
   const [gradeActivities, setGradeActivities] = useState<number>(8);
@@ -111,10 +206,22 @@ export const Professores: React.FC<Props> = ({
     const existing = grades.find(
       (g) => g.classId === selectedClass?.id && g.studentId === st.id
     );
+
+    // Calculate average score of graded exercises for this student
+    const studentGradesList = submissions.filter(
+      (s) => s.studentId === st.id && s.status === 'Corrigido' && s.score !== undefined
+    );
+    const avgActivitiesScore =
+      studentGradesList.length > 0
+        ? Math.round((studentGradesList.reduce((acc, c) => acc + (c.score || 0), 0) / studentGradesList.length) * 10) / 10
+        : 8.0;
+
     setEditingGradeStudentId(st.id);
+    setGradeCourseName(st.individualCourseName || selectedClass?.courseName || 'Informática Básica');
+    setGradeModuleName(existing?.moduleName || st.currentModule || 'Módulo 1: Fundamentos & Prática');
     setGradeExam1(existing ? existing.exam1 : 8.0);
     setGradeExam2(existing ? existing.exam2 : 8.0);
-    setGradeActivities(existing ? existing.activities : 8.0);
+    setGradeActivities(existing ? existing.activities : avgActivitiesScore);
     setGradeObs(existing?.teacherObservations || '');
   };
 
@@ -126,6 +233,8 @@ export const Professores: React.FC<Props> = ({
       classId: selectedClass.id,
       studentId: st.id,
       studentName: st.name,
+      courseName: gradeCourseName,
+      moduleName: gradeModuleName,
       exam1: gradeExam1,
       exam2: gradeExam2,
       activities: gradeActivities,
@@ -135,16 +244,29 @@ export const Professores: React.FC<Props> = ({
     setEditingGradeStudentId(null);
   };
 
-  // New Lesson Log State
+  // Lesson Log & Syllabus Checklist State
   const [logDate, setLogDate] = useState(new Date().toISOString().split('T')[0]);
   const [logTopic, setLogTopic] = useState('');
   const [logSummary, setLogSummary] = useState('');
   const [logHomework, setLogHomework] = useState('');
   const [showAddLogModal, setShowAddLogModal] = useState(false);
 
+  // Interactive Syllabus Checklist (Plano de Aula)
+  const [completedSyllabusUnits, setCompletedSyllabusUnits] = useState<Record<string, boolean>>({
+    'unit-1': true,
+    'unit-2': true,
+    'unit-3': false,
+    'unit-4': false,
+    'unit-5': false,
+  });
+
+  const toggleSyllabusUnit = (unitId: string) => {
+    setCompletedSyllabusUnits((prev) => ({ ...prev, [unitId]: !prev[unitId] }));
+  };
+
   const handleSaveLog = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedClass) return;
+    if (!selectedClass || !logTopic.trim()) return;
 
     onAddLessonLog({
       classId: selectedClass.id,
@@ -164,15 +286,198 @@ export const Professores: React.FC<Props> = ({
     ? lessonLogs.filter((l) => l.classId === selectedClass.id)
     : [];
 
+  // Subject Modal State
+  const [showAddSubjectModal, setShowAddSubjectModal] = useState(false);
+  const [subjectName, setSubjectName] = useState('');
+  const [subjectCode, setSubjectCode] = useState('');
+  const [subjectWorkload, setSubjectWorkload] = useState(40);
+  const [subjectDesc, setSubjectDesc] = useState('');
+
+  const handleSaveSubject = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedClass || !subjectName.trim()) return;
+
+    if (onAddSubject) {
+      onAddSubject({
+        courseId: selectedClass.courseId,
+        courseName: selectedClass.courseName,
+        name: subjectName,
+        code: subjectCode || 'MOD-' + Math.floor(Math.random() * 900 + 100),
+        workloadHours: Number(subjectWorkload) || 40,
+        description: subjectDesc,
+        order: classSubjects.length + 1,
+      });
+    }
+
+    setSubjectName('');
+    setSubjectCode('');
+    setSubjectDesc('');
+    setShowAddSubjectModal(false);
+  };
+
+  // Assignment (Exercise) Creation State
+  const [showAddAssignmentModal, setShowAddAssignmentModal] = useState(false);
+  const [asgClassId, setAsgClassId] = useState(selectedClassId);
+  const [asgSubjectId, setAsgSubjectId] = useState(classSubjects[0]?.id || '');
+  const [asgTitle, setAsgTitle] = useState('');
+  const [asgDesc, setAsgDesc] = useState('');
+  const [asgDueDate, setAsgDueDate] = useState(
+    new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+  );
+  const [asgMaxScore, setAsgMaxScore] = useState(10);
+  const [asgAttachmentName, setAsgAttachmentName] = useState('');
+  const [asgAllowUpload, setAsgAllowUpload] = useState(true);
+
+  const handleSaveAssignment = (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetClass = classes.find((c) => c.id === asgClassId) || selectedClass;
+    if (!targetClass || !asgTitle.trim()) return;
+
+    const targetSubj = subjects.find((s) => s.id === asgSubjectId);
+
+    if (onAddAssignment) {
+      onAddAssignment({
+        classId: targetClass.id,
+        className: targetClass.name,
+        subjectId: targetSubj?.id,
+        subjectName: targetSubj?.name || 'Módulo Geral',
+        teacherId: currentUser.teacherId || 'teacher-1',
+        teacherName: currentUser.name || selectedClass.teacherName,
+        title: asgTitle,
+        description: asgDesc,
+        dueDate: asgDueDate,
+        maxScore: asgMaxScore,
+        attachmentName: asgAttachmentName || 'exercicios_praticos_modulo.pdf',
+        attachmentUrl: '#',
+        allowFileUpload: asgAllowUpload,
+      });
+    }
+
+    setAsgTitle('');
+    setAsgDesc('');
+    setAsgAttachmentName('');
+    setShowAddAssignmentModal(false);
+  };
+
+  // Central de Correções, Student File Viewer & Auto Consolidated Exercise Average
+  const [selectedSubmissionToGrade, setSelectedSubmissionToGrade] = useState<StudentSubmission | null>(null);
+  const [previewingSubmission, setPreviewingSubmission] = useState<StudentSubmission | null>(null);
+  const [gradeInputScore, setGradeInputScore] = useState<number>(10);
+  const [gradeInputFeedback, setGradeInputFeedback] = useState<string>('');
+  const [correctionsStatusFilter, setCorrectionsStatusFilter] = useState<'todos' | 'pendentes' | 'corrigidos'>('pendentes');
+  const [correctionsSearch, setCorrectionsSearch] = useState('');
+
+  const filteredSubmissions = submissions.filter((sub) => {
+    const matchesClass = !selectedClassId || sub.classId === selectedClassId;
+    const matchesStatus =
+      correctionsStatusFilter === 'todos'
+        ? true
+        : correctionsStatusFilter === 'pendentes'
+        ? sub.status === 'Pendente'
+        : sub.status === 'Corrigido';
+    const matchesSearch =
+      sub.studentName.toLowerCase().includes(correctionsSearch.toLowerCase()) ||
+      sub.assignmentTitle.toLowerCase().includes(correctionsSearch.toLowerCase());
+    return matchesClass && matchesStatus && matchesSearch;
+  });
+
+  const handleOpenGradeModal = (sub: StudentSubmission) => {
+    setSelectedSubmissionToGrade(sub);
+    setGradeInputScore(sub.score !== undefined ? sub.score : 9.0);
+    setGradeInputFeedback(sub.teacherFeedback || '');
+  };
+
+  const handleSaveSubmissionGrade = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSubmissionToGrade || !onGradeSubmission) return;
+
+    const newScore = Number(gradeInputScore);
+
+    onGradeSubmission(
+      selectedSubmissionToGrade.id,
+      newScore,
+      gradeInputFeedback,
+      currentUser.name
+    );
+
+    // Calculate auto consolidated exercise grade average for this student
+    const studentOtherScores = submissions
+      .filter((s) => s.studentId === selectedSubmissionToGrade.studentId && s.id !== selectedSubmissionToGrade.id && s.score !== undefined)
+      .map((s) => s.score || 0);
+    const allScores = [...studentOtherScores, newScore];
+    const consolidatedAverage = Math.round((allScores.reduce((a, b) => a + b, 0) / allScores.length) * 10) / 10;
+
+    // Automatically update the student's gradeActivities in grades!
+    const targetStudent = students.find((s) => s.id === selectedSubmissionToGrade.studentId);
+    if (targetStudent && selectedClass) {
+      const existingGrade = grades.find((g) => g.studentId === targetStudent.id && g.classId === selectedClass.id);
+      onSaveGrade({
+        classId: selectedClass.id,
+        studentId: targetStudent.id,
+        studentName: targetStudent.name,
+        courseName: targetStudent.individualCourseName || selectedClass.courseName,
+        moduleName: targetStudent.currentModule || 'Módulo 1: Fundamentos',
+        exam1: existingGrade ? existingGrade.exam1 : 8.0,
+        exam2: existingGrade ? existingGrade.exam2 : 8.0,
+        activities: consolidatedAverage,
+        teacherObservations: existingGrade?.teacherObservations || `Nota de exercícios consolidada (Média: ${consolidatedAverage})`,
+      });
+    }
+
+    setSelectedSubmissionToGrade(null);
+  };
+
+  // Categorized Occurrence State
+  const [showAddOccModal, setShowAddOccModal] = useState(false);
+  const [occStudentId, setOccStudentId] = useState(students[0]?.id || '');
+  const [occClassId, setOccClassId] = useState(classes[0]?.id || '');
+  const [occCategory, setOccCategory] = useState<'Pedagógica' | 'Comportamental' | 'Disciplinar'>('Pedagógica');
+  const [occType, setOccType] = useState<PedagogicalOccurrence['type']>('Elogio');
+  const [occSeverity, setOccSeverity] = useState<PedagogicalOccurrence['severity']>('baixa');
+  const [occTitle, setOccTitle] = useState('');
+  const [occDesc, setOccDesc] = useState('');
+  const [occShowParentsAndHistory, setOccShowParentsAndHistory] = useState(true);
+
+  // Filtered occurrences list category
+  const [occCategoryFilter, setOccCategoryFilter] = useState<'todas' | 'Pedagógica' | 'Comportamental' | 'Disciplinar'>('todas');
+
+  const filteredOccurrences = occurrences.filter((occ) => {
+    return occCategoryFilter === 'todas' || occ.category === occCategoryFilter;
+  });
+
+  // Pending homework count
+  const pendingCorrectionsCount = submissions.filter((s) => s.status === 'Pendente').length;
+
   return (
     <div className="space-y-6">
-      {/* Top Tabs: Dashboard, Alunos, Turmas / Diário */}
+      {/* Searchable Autocomplete Datalists for Courses & Modules */}
+      <datalist id="registered-courses-list">
+        {availableCourseOptions.map((c, idx) => (
+          <option key={`c-opt-${idx}`} value={c} />
+        ))}
+      </datalist>
+
+      <datalist id="registered-modules-list">
+        {availableModuleOptions.map((m, idx) => (
+          <option key={`m-opt-${idx}`} value={m} />
+        ))}
+      </datalist>
+
+      {/* Top Tab Bar */}
       <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-x-auto">
         <div className="flex border-b border-slate-200 min-w-max">
           {[
-            { label: 'Dashboard do Professor', icon: Home, idx: 0 },
-            { label: 'Meus Alunos', icon: Users, idx: 1 },
-            { label: 'Turmas & Diário de Classe', icon: BookOpen, idx: 2 },
+            { label: 'Visão Geral & Dashboard', icon: Home, idx: 0 },
+            { label: 'Diário & Turmas', icon: BookOpen, idx: 1 },
+            { label: 'Exercícios & Tarefas', icon: FileText, idx: 2 },
+            {
+              label: `Central de Correções (${pendingCorrectionsCount} pendentes)`,
+              icon: FileCheck,
+              idx: 3,
+              highlight: pendingCorrectionsCount > 0,
+            },
+            { label: 'Meus Alunos', icon: Users, idx: 4 },
+            { label: 'Ocorrências Pedagógicas', icon: AlertCircle, idx: 5 },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.idx;
@@ -180,13 +485,21 @@ export const Professores: React.FC<Props> = ({
               <button
                 key={tab.label}
                 onClick={() => setActiveTab(tab.idx)}
-                className={`py-3.5 px-6 flex items-center space-x-2 text-xs font-semibold border-b-2 transition ${
+                className={`py-3.5 px-6 flex items-center space-x-2 text-xs font-semibold border-b-2 transition whitespace-nowrap ${
                   isActive
                     ? 'border-indigo-600 text-indigo-600 bg-indigo-50/40'
                     : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                 }`}
               >
-                <Icon className={`w-4 h-4 ${isActive ? 'text-indigo-600' : 'text-slate-400'}`} />
+                <Icon
+                  className={`w-4 h-4 ${
+                    isActive
+                      ? 'text-indigo-600'
+                      : tab.highlight
+                      ? 'text-amber-500 font-bold'
+                      : 'text-slate-400'
+                  }`}
+                />
                 <span>{tab.label}</span>
               </button>
             );
@@ -194,109 +507,117 @@ export const Professores: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* TAB 0: DASHBOARD */}
+      {/* TAB 0: DASHBOARD DO PROFESSOR */}
       {activeTab === 0 && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
             <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
               <span className="text-xs font-semibold text-slate-500 uppercase">Minhas Turmas</span>
-              <p className="text-3xl font-bold text-slate-900 mt-2">{classes.length}</p>
+              <p className="text-3xl font-bold text-slate-900 mt-2 font-mono tabular-nums">{classes.length}</p>
               <p className="text-xs text-indigo-600 mt-1">Turmas ativas sob regência</p>
             </div>
             <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
-              <span className="text-xs font-semibold text-slate-500 uppercase">Total de Alunos</span>
-              <p className="text-3xl font-bold text-slate-900 mt-2">{students.length}</p>
-              <p className="text-xs text-emerald-600 mt-1">Alunos frequentes</p>
+              <span className="text-xs font-semibold text-slate-500 uppercase">Exercícios Postados</span>
+              <p className="text-3xl font-bold text-slate-900 mt-2 font-mono tabular-nums">{assignments.length}</p>
+              <p className="text-xs text-slate-500 mt-1">Tarefas ativas para os alunos</p>
             </div>
             <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
-              <span className="text-xs font-semibold text-slate-500 uppercase">Aulas Registradas</span>
-              <p className="text-3xl font-bold text-slate-900 mt-2">{lessonLogs.length}</p>
-              <p className="text-xs text-slate-500 mt-1">Planos de aula cumpridos</p>
+              <span className="text-xs font-semibold text-slate-500 uppercase">Tarefas para Corrigir</span>
+              <p className="text-3xl font-bold text-amber-600 mt-2 font-mono tabular-nums">{pendingCorrectionsCount}</p>
+              <p className="text-xs text-amber-700 mt-1">Entregas aguardando nota</p>
+            </div>
+            <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
+              <span className="text-xs font-semibold text-slate-500 uppercase">Total de Alunos</span>
+              <p className="text-3xl font-bold text-slate-900 mt-2 font-mono tabular-nums">{students.length}</p>
+              <p className="text-xs text-emerald-600 mt-1">Alunos matriculados</p>
             </div>
           </div>
 
-          <div className="bg-white p-6 rounded-2xl shadow-xs border border-slate-200 space-y-4">
-            <h3 className="font-bold text-sm text-slate-900">Aulas e Diários Pendentes de Preenchimento</h3>
-            <p className="text-xs text-slate-500">
-              Mantenha a frequência e o conteúdo das suas turmas atualizados para relatórios da coordenação e acompanhamento dos pais.
-            </p>
-            <div className="space-y-2 text-xs">
-              {classes.map((cls) => (
-                <div key={cls.id} className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex justify-between items-center">
-                  <div>
-                    <h4 className="font-bold text-slate-900">{cls.name}</h4>
-                    <p className="text-slate-500">{cls.courseName} • {cls.scheduleDays.join(', ')} ({cls.scheduleTime})</p>
-                  </div>
-                  <button
-                    onClick={() => {
-                      setSelectedClassId(cls.id);
-                      setActiveTab(2);
-                    }}
-                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium text-xs transition"
-                  >
-                    Abrir Diário
-                  </button>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white p-6 rounded-2xl shadow-xs border border-slate-200 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900">Últimos Exercícios Publicados</h3>
+                  <p className="text-xs text-slate-500">Lições de casa e provas ativas</p>
                 </div>
-              ))}
+                <button
+                  onClick={() => {
+                    setActiveTab(2);
+                    setShowAddAssignmentModal(true);
+                  }}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium flex items-center space-x-1"
+                >
+                  <PlusCircle className="w-3.5 h-3.5" />
+                  <span>Publicar Novo</span>
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {assignments.slice(0, 4).map((asg) => (
+                  <div key={asg.id} className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs flex items-center justify-between">
+                    <div>
+                      <p className="font-bold text-slate-900">{asg.title}</p>
+                      <p className="text-[11px] text-slate-500">{asg.className} • Entrega: {asg.dueDate}</p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 font-bold text-[10px]">
+                      Até {asg.maxScore} pts
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-white p-6 rounded-2xl shadow-xs border border-slate-200 space-y-4">
+              <h3 className="font-bold text-sm text-slate-900">Atalhos do Pedagógico</h3>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  onClick={() => {
+                    setActiveTab(1);
+                    setDiarySubTab('chamada');
+                  }}
+                  className="p-4 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 rounded-2xl border border-indigo-100 font-bold text-xs text-left transition flex flex-col items-start gap-2"
+                >
+                  <CheckCircle className="w-5 h-5 text-indigo-600" />
+                  <span>Realizar Chamada Hoje</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setActiveTab(1);
+                    setDiarySubTab('notas');
+                  }}
+                  className="p-4 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 rounded-2xl border border-emerald-100 font-bold text-xs text-left transition flex flex-col items-start gap-2"
+                >
+                  <FileCheck className="w-5 h-5 text-emerald-600" />
+                  <span>Lançar Notas & Módulos</span>
+                </button>
+                <button
+                  onClick={() => setActiveTab(3)}
+                  className="p-4 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-2xl border border-amber-100 font-bold text-xs text-left transition flex flex-col items-start gap-2"
+                >
+                  <FileText className="w-5 h-5 text-amber-600" />
+                  <span>Central de Correções ({pendingCorrectionsCount})</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setActiveTab(5);
+                    setShowAddOccModal(true);
+                  }}
+                  className="p-4 bg-rose-50 hover:bg-rose-100 text-rose-900 rounded-2xl border border-rose-100 font-bold text-xs text-left transition flex flex-col items-start gap-2"
+                >
+                  <AlertCircle className="w-5 h-5 text-rose-600" />
+                  <span>Registrar Ocorrência</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* TAB 1: MEUS ALUNOS */}
+      {/* TAB 1: DIÁRIO DE CLASSE & TURMAS */}
       {activeTab === 1 && (
-        <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-            <div>
-              <h3 className="text-base font-bold text-slate-900">Quadro de Alunos das Turmas</h3>
-              <p className="text-xs text-slate-500">Lista completa com acesso a notas e contatos</p>
-            </div>
-          </div>
-
-          <div className="border border-slate-200 rounded-xl overflow-hidden">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
-                <tr>
-                  <th className="p-3">Aluno</th>
-                  <th className="p-3">Turma</th>
-                  <th className="p-3">Contato</th>
-                  <th className="p-3">Média Atual</th>
-                  <th className="p-3 text-right">Ação</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {students.map((st) => {
-                  const gr = grades.find((g) => g.studentId === st.id);
-                  return (
-                    <tr key={st.id} className="hover:bg-slate-50">
-                      <td className="p-3 font-semibold text-slate-900">{st.name}</td>
-                      <td className="p-3 text-slate-600">{st.className}</td>
-                      <td className="p-3 text-slate-500">{st.phone}</td>
-                      <td className="p-3 font-bold text-indigo-700">
-                        {gr ? gr.finalAverage.toFixed(1) : '-'}
-                      </td>
-                      <td className="p-3 text-right">
-                        <button
-                          onClick={() => onOpenStudentDetails(st)}
-                          className="px-2.5 py-1 text-xs bg-slate-100 hover:bg-indigo-50 hover:text-indigo-600 rounded font-medium"
-                        >
-                          Ver Ficha
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: TURMAS & DIÁRIO DE CLASSE (ClassPanelTeacher) */}
-      {activeTab === 2 && (
         <div className="space-y-6">
-          {/* Class Picker Header */}
-          <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          {/* Class Header Toolbar */}
+          <div className="bg-white rounded-2xl p-4 shadow-xs border border-slate-200 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center space-x-3">
               <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-xl">
                 <BookOpen className="w-5 h-5" />
@@ -319,19 +640,19 @@ export const Professores: React.FC<Props> = ({
 
             <div className="flex items-center space-x-2 text-xs">
               <span className="text-slate-500">
-                Professor(a): <strong>{selectedClass?.teacherName}</strong> • {selectedClass?.room}
+                Professor: <strong>{selectedClass?.teacherName}</strong> • Sala: {selectedClass?.room}
               </span>
             </div>
           </div>
 
-          {/* Sub Navigation: Chamada / Lançamento de Notas / Conteúdo da Aula */}
+          {/* Sub Navigation */}
           <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
-            <div className="flex border-b border-slate-200 bg-slate-50 px-6 text-xs font-semibold">
+            <div className="flex border-b border-slate-200 bg-slate-50 px-6 text-xs font-semibold overflow-x-auto">
               <button
                 onClick={() => setDiarySubTab('chamada')}
-                className={`py-3.5 px-4 border-b-2 transition flex items-center space-x-2 ${
+                className={`py-3.5 px-4 border-b-2 transition flex items-center space-x-2 whitespace-nowrap ${
                   diarySubTab === 'chamada'
-                    ? 'border-indigo-600 text-indigo-600 bg-white'
+                    ? 'border-indigo-600 text-indigo-600 bg-white font-bold'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -341,40 +662,52 @@ export const Professores: React.FC<Props> = ({
 
               <button
                 onClick={() => setDiarySubTab('notas')}
-                className={`py-3.5 px-4 border-b-2 transition flex items-center space-x-2 ${
+                className={`py-3.5 px-4 border-b-2 transition flex items-center space-x-2 whitespace-nowrap ${
                   diarySubTab === 'notas'
-                    ? 'border-indigo-600 text-indigo-600 bg-white'
+                    ? 'border-indigo-600 text-indigo-600 bg-white font-bold'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <FileCheck className="w-4 h-4" />
-                <span>2. Lançamento de Notas & Avaliações</span>
+                <span>2. Lançamento de Notas & Avaliações por Módulo</span>
               </button>
 
               <button
                 onClick={() => setDiarySubTab('aulas')}
-                className={`py-3.5 px-4 border-b-2 transition flex items-center space-x-2 ${
+                className={`py-3.5 px-4 border-b-2 transition flex items-center space-x-2 whitespace-nowrap ${
                   diarySubTab === 'aulas'
-                    ? 'border-indigo-600 text-indigo-600 bg-white'
+                    ? 'border-indigo-600 text-indigo-600 bg-white font-bold'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Calendar className="w-4 h-4" />
-                <span>3. Registro de Conteúdo das Aulas</span>
+                <span>3. Plano de Aula & Conteúdo Programático</span>
+              </button>
+
+              <button
+                onClick={() => setDiarySubTab('materias')}
+                className={`py-3.5 px-4 border-b-2 transition flex items-center space-x-2 whitespace-nowrap ${
+                  diarySubTab === 'materias'
+                    ? 'border-indigo-600 text-indigo-600 bg-white font-bold'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Layers className="w-4 h-4" />
+                <span>4. Matérias & Grade Curricular</span>
               </button>
             </div>
 
-            {/* SUB-PANEL 1: CHAMADA */}
+            {/* SUB-PANEL 1: CHAMADA / LISTA DE PRESENÇA REDESENHADA */}
             {diarySubTab === 'chamada' && (
               <div className="p-6 space-y-5 text-xs animate-in fade-in">
-                <div className="flex flex-wrap items-center justify-between gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
+                <div className="flex flex-wrap items-center justify-between gap-4 bg-gradient-to-r from-slate-900 to-indigo-950 text-white p-4 rounded-2xl shadow-sm">
                   <div className="flex items-center space-x-3">
-                    <label className="font-semibold text-slate-700">Data da Aula:</label>
+                    <label className="font-bold text-slate-200">Data da Aula:</label>
                     <input
                       type="date"
                       value={attendanceDate}
                       onChange={(e) => setAttendanceDate(e.target.value)}
-                      className="border border-slate-300 rounded-lg p-2 bg-white outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
+                      className="border border-slate-700 rounded-xl p-2 bg-slate-800 text-white outline-none focus:ring-2 focus:ring-indigo-500 font-semibold font-mono"
                     />
                   </div>
 
@@ -385,26 +718,27 @@ export const Professores: React.FC<Props> = ({
                         classStudents.forEach((st) => (allP[st.id] = 'P'));
                         setLocalAttendanceMap(allP);
                       }}
-                      className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg text-xs font-medium"
+                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold border border-slate-700 transition"
                     >
-                      Todos Presentes (P)
+                      ✓ Marcar Todos Presentes (P)
                     </button>
                     <button
                       onClick={handleSaveAttendance}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold flex items-center space-x-1.5 shadow-xs transition"
+                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold flex items-center space-x-1.5 shadow transition"
                     >
                       <Save className="w-4 h-4" />
-                      <span>Salvar Chamada</span>
+                      <span>Salvar Lista de Presença</span>
                     </button>
                   </div>
                 </div>
 
-                <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
                   <table className="w-full text-left">
-                    <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
+                    <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-bold border-b border-slate-200">
                       <tr>
                         <th className="p-3">#</th>
                         <th className="p-3">Aluno</th>
+                        <th className="p-3">Curso & Módulo Atual</th>
                         <th className="p-3">Status de Presença</th>
                         <th className="p-3 text-right">Ficha</th>
                       </tr>
@@ -415,50 +749,94 @@ export const Professores: React.FC<Props> = ({
                         return (
                           <tr key={st.id} className="hover:bg-slate-50 transition">
                             <td className="p-3 text-slate-400 font-mono">{i + 1}</td>
-                            <td className="p-3 font-semibold text-slate-900">{st.name}</td>
                             <td className="p-3">
-                              <div className="flex items-center space-x-2">
+                              <div className="flex items-center space-x-2.5">
+                                <img
+                                  src={st.photoUrl || `https://ui-avatars.com/api/?name=${encodeURIComponent(st.name)}&background=4f46e5&color=fff`}
+                                  alt={st.name}
+                                  className="w-8 h-8 rounded-full object-cover border"
+                                />
+                                <div>
+                                  <p className="font-bold text-slate-900">{st.name}</p>
+                                  <p className="text-[10px] text-slate-400">CPF: {st.cpf}</p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="p-3">
+                              <div className="space-y-1 max-w-[210px]">
+                                <div className="relative flex items-center">
+                                  <input
+                                    type="text"
+                                    list="registered-courses-list"
+                                    placeholder="Buscar/Selecionar curso..."
+                                    value={studentCourseMap[st.id] ?? (st.individualCourseName || selectedClass?.courseName || '')}
+                                    onChange={(e) => handleUpdateStudentCourse(st.id, e.target.value)}
+                                    className="w-full px-2.5 py-1 text-[11px] font-bold text-indigo-900 bg-indigo-50/90 hover:bg-indigo-100/90 border border-indigo-200 rounded-lg outline-none focus:ring-1 focus:ring-indigo-500 transition shadow-2xs cursor-pointer"
+                                    title="Digite para buscar ou selecione um curso na lista suspensa"
+                                  />
+                                </div>
+                                <div className="relative flex items-center">
+                                  <input
+                                    type="text"
+                                    list="registered-modules-list"
+                                    placeholder="Buscar/Selecionar módulo..."
+                                    value={studentModuleMap[st.id] ?? (st.currentModule || 'Módulo 1: Fundamentos & Prática')}
+                                    onChange={(e) => handleUpdateStudentModule(st.id, e.target.value)}
+                                    className="w-full px-2.5 py-0.5 text-[10px] font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg outline-none focus:ring-1 focus:ring-indigo-500 transition cursor-pointer"
+                                    title="Digite para buscar ou selecione um módulo na lista suspensa"
+                                  />
+                                </div>
+                              </div>
+                            </td>
+                            <td className="p-3">
+                              <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-slate-200">
                                 <button
                                   type="button"
                                   onClick={() => handleSetStatus(st.id, 'P')}
-                                  className={`px-3 py-1 rounded-md text-xs font-bold transition ${
+                                  title="Marcar Presente (P)"
+                                  className={`px-3 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 ${
                                     status === 'P'
-                                      ? 'bg-emerald-600 text-white shadow-xs'
-                                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                      ? 'bg-emerald-600 text-white shadow-2xs'
+                                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
                                   }`}
                                 >
-                                  P (Presente)
+                                  <span>✓</span>
+                                  <span>P</span>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleSetStatus(st.id, 'F')}
-                                  className={`px-3 py-1 rounded-md text-xs font-bold transition ${
+                                  title="Marcar Falta (F)"
+                                  className={`px-3 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 ${
                                     status === 'F'
-                                      ? 'bg-rose-600 text-white shadow-xs'
-                                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                      ? 'bg-rose-600 text-white shadow-2xs'
+                                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
                                   }`}
                                 >
-                                  F (Falta)
+                                  <span>✕</span>
+                                  <span>F</span>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleSetStatus(st.id, 'FJ')}
-                                  className={`px-3 py-1 rounded-md text-xs font-bold transition ${
+                                  title="Marcar Falta Justificada (FJ)"
+                                  className={`px-3 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 ${
                                     status === 'FJ'
-                                      ? 'bg-amber-600 text-white shadow-xs'
-                                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                      ? 'bg-amber-500 text-white shadow-2xs'
+                                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
                                   }`}
                                 >
-                                  FJ (Justificada)
+                                  <span>⚡</span>
+                                  <span>FJ</span>
                                 </button>
                               </div>
                             </td>
                             <td className="p-3 text-right">
                               <button
                                 onClick={() => onOpenStudentDetails(st)}
-                                className="text-slate-500 hover:text-indigo-600 font-medium"
+                                className="px-2.5 py-1 text-slate-600 hover:text-indigo-600 font-semibold hover:bg-indigo-50 rounded-lg transition"
                               >
-                                Ver Aluno
+                                Ficha do Aluno
                               </button>
                             </td>
                           </tr>
@@ -470,23 +848,30 @@ export const Professores: React.FC<Props> = ({
               </div>
             )}
 
-            {/* SUB-PANEL 2: NOTAS */}
+            {/* SUB-PANEL 2: NOTAS & MÓDULOS POR ALUNO */}
             {diarySubTab === 'notas' && (
               <div className="p-6 space-y-4 text-xs animate-in fade-in">
-                <div className="flex justify-between items-center pb-2">
-                  <p className="text-slate-500">
-                    Cálculo da Média: <strong>(Prova 1 × 0.4) + (Prova 2 × 0.4) + (Atividades × 0.2)</strong>. Média para aprovação direta: <strong>7.0</strong>.
-                  </p>
+                <div className="bg-indigo-50 p-4 rounded-2xl border border-indigo-100 text-indigo-900 flex items-center justify-between">
+                  <div>
+                    <p className="font-bold">Lançamento de Notas por Curso e Módulo Individual</p>
+                    <p className="text-[11px] text-indigo-700">
+                      Alunos na mesma turma podem cursar diferentes disciplinas e módulos (ex: Informática Básica vs Programação).
+                    </p>
+                  </div>
+                  <span className="px-3 py-1 bg-indigo-600 text-white font-mono font-bold rounded-lg text-xs">
+                    Média Aprovação: 7.0
+                  </span>
                 </div>
 
-                <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
                   <table className="w-full text-left">
-                    <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
+                    <thead className="bg-slate-900 text-white text-[11px] uppercase font-bold">
                       <tr>
                         <th className="p-3">Aluno</th>
+                        <th className="p-3">Curso & Módulo Específico</th>
                         <th className="p-3">Prova 1 (0-10)</th>
                         <th className="p-3">Prova 2 (0-10)</th>
-                        <th className="p-3">Atividades (0-10)</th>
+                        <th className="p-3">Exercícios (Consolidada)</th>
                         <th className="p-3">Média Final</th>
                         <th className="p-3">Situação</th>
                         <th className="p-3 text-right">Ação</th>
@@ -501,8 +886,28 @@ export const Professores: React.FC<Props> = ({
 
                         if (isEditing) {
                           return (
-                            <tr key={st.id} className="bg-indigo-50/50">
+                            <tr key={st.id} className="bg-indigo-50/60">
                               <td className="p-3 font-bold text-indigo-900">{st.name}</td>
+                              <td className="p-3 space-y-1">
+                                <input
+                                  type="text"
+                                  list="registered-courses-list"
+                                  placeholder="Buscar ou selecionar curso..."
+                                  value={gradeCourseName}
+                                  onChange={(e) => setGradeCourseName(e.target.value)}
+                                  className="w-full border border-slate-300 rounded p-1 text-xs font-bold text-indigo-900 bg-white focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                                  title="Digite para buscar ou selecione um curso na lista suspensa"
+                                />
+                                <input
+                                  type="text"
+                                  list="registered-modules-list"
+                                  placeholder="Buscar ou selecionar módulo..."
+                                  value={gradeModuleName}
+                                  onChange={(e) => setGradeModuleName(e.target.value)}
+                                  className="w-full border border-slate-300 rounded p-1 text-[11px] text-slate-700 bg-white focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                                  title="Digite para buscar ou selecione um módulo na lista suspensa"
+                                />
+                              </td>
                               <td className="p-3">
                                 <input
                                   type="number"
@@ -511,7 +916,7 @@ export const Professores: React.FC<Props> = ({
                                   max="10"
                                   value={gradeExam1}
                                   onChange={(e) => setGradeExam1(Number(e.target.value))}
-                                  className="w-16 border border-slate-300 rounded p-1 bg-white font-bold"
+                                  className="w-16 border border-slate-300 rounded p-1 bg-white font-bold font-mono text-xs"
                                 />
                               </td>
                               <td className="p-3">
@@ -522,7 +927,7 @@ export const Professores: React.FC<Props> = ({
                                   max="10"
                                   value={gradeExam2}
                                   onChange={(e) => setGradeExam2(Number(e.target.value))}
-                                  className="w-16 border border-slate-300 rounded p-1 bg-white font-bold"
+                                  className="w-16 border border-slate-300 rounded p-1 bg-white font-bold font-mono text-xs"
                                 />
                               </td>
                               <td className="p-3">
@@ -533,16 +938,16 @@ export const Professores: React.FC<Props> = ({
                                   max="10"
                                   value={gradeActivities}
                                   onChange={(e) => setGradeActivities(Number(e.target.value))}
-                                  className="w-16 border border-slate-300 rounded p-1 bg-white font-bold"
+                                  className="w-16 border border-slate-300 rounded p-1 bg-white font-bold font-mono text-xs"
                                 />
                               </td>
-                              <td className="p-3 font-bold text-slate-900">
-                                {((gradeExam1 * 0.4) + (gradeExam2 * 0.4) + (gradeActivities * 0.2)).toFixed(1)}
+                              <td className="p-3 font-bold text-slate-900 font-mono">
+                                {(((gradeExam1 + gradeExam2 + gradeActivities) / 3)).toFixed(1)}
                               </td>
                               <td className="p-3">
                                 <input
                                   type="text"
-                                  placeholder="Parecer do professor..."
+                                  placeholder="Parecer..."
                                   value={gradeObs}
                                   onChange={(e) => setGradeObs(e.target.value)}
                                   className="w-full border border-slate-300 rounded p-1 bg-white text-xs"
@@ -552,7 +957,7 @@ export const Professores: React.FC<Props> = ({
                                 <div className="flex justify-end gap-1">
                                   <button
                                     onClick={(e) => handleSaveGradeForm(e, st)}
-                                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-medium"
+                                    className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold text-xs shadow-2xs"
                                   >
                                     Salvar
                                   </button>
@@ -570,17 +975,25 @@ export const Professores: React.FC<Props> = ({
 
                         return (
                           <tr key={st.id} className="hover:bg-slate-50">
-                            <td className="p-3 font-semibold text-slate-900">{st.name}</td>
-                            <td className="p-3">{grade ? grade.exam1.toFixed(1) : '-'}</td>
-                            <td className="p-3">{grade ? grade.exam2.toFixed(1) : '-'}</td>
-                            <td className="p-3">{grade ? grade.activities.toFixed(1) : '-'}</td>
-                            <td className="p-3 font-bold text-slate-900">
+                            <td className="p-3 font-bold text-slate-900">{st.name}</td>
+                            <td className="p-3">
+                              <p className="font-bold text-indigo-700">{st.individualCourseName || selectedClass?.courseName}</p>
+                              <p className="text-[10px] text-slate-500 font-medium">
+                                {grade?.moduleName || st.currentModule || 'Módulo 1: Fundamentos'}
+                              </p>
+                            </td>
+                            <td className="p-3 font-mono font-semibold">{grade ? grade.exam1.toFixed(1) : '-'}</td>
+                            <td className="p-3 font-mono font-semibold">{grade ? grade.exam2.toFixed(1) : '-'}</td>
+                            <td className="p-3 font-mono font-semibold text-emerald-700">
+                              {grade ? grade.activities.toFixed(1) : '-'}
+                            </td>
+                            <td className="p-3 font-bold text-slate-900 font-mono">
                               {grade ? grade.finalAverage.toFixed(1) : '-'}
                             </td>
                             <td className="p-3">
                               {grade ? (
                                 <span
-                                  className={`px-2 py-0.5 rounded font-semibold text-[10px] ${
+                                  className={`px-2 py-0.5 rounded font-bold text-[10px] ${
                                     grade.status === 'Aprovado'
                                       ? 'bg-emerald-100 text-emerald-800'
                                       : grade.status === 'Recuperação'
@@ -597,9 +1010,9 @@ export const Professores: React.FC<Props> = ({
                             <td className="p-3 text-right">
                               <button
                                 onClick={() => handleStartEditGrade(st)}
-                                className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded font-medium"
+                                className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-xs transition shadow-2xs"
                               >
-                                Lançar Nota
+                                Lançar Nota & Módulo
                               </button>
                             </td>
                           </tr>
@@ -611,43 +1024,153 @@ export const Professores: React.FC<Props> = ({
               </div>
             )}
 
-            {/* SUB-PANEL 3: CONTEÚDO DAS AULAS */}
+            {/* SUB-PANEL 3: PLANO DE AULA & CONTEÚDO PROGRAMÁTICO */}
             {diarySubTab === 'aulas' && (
-              <div className="p-6 space-y-4 text-xs animate-in fade-in">
-                <div className="flex justify-between items-center pb-2">
+              <div className="p-6 space-y-6 text-xs animate-in fade-in">
+                {/* Header with Working "+ Registrar Aula" button */}
+                <div className="flex justify-between items-center bg-slate-50 p-4 rounded-2xl border border-slate-200">
                   <div>
-                    <h4 className="font-bold text-slate-900">Registro de Aulas e Tarefas</h4>
-                    <p className="text-slate-500">Histórico de matérias lecionadas e lições de casa</p>
+                    <h4 className="font-bold text-slate-900 text-sm">Plano de Aula & Conteúdo Programático</h4>
+                    <p className="text-slate-500">
+                      Cumpra o cronograma pedagógico da turma assinalando os tópicos ministrados em cada encontro.
+                    </p>
                   </div>
                   <button
                     onClick={() => setShowAddLogModal(true)}
-                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold flex items-center space-x-1.5 shadow-xs transition"
+                    className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold flex items-center space-x-1.5 shadow-md transition"
                   >
                     <PlusCircle className="w-4 h-4" />
-                    <span>Registrar Aula</span>
+                    <span>+ Registrar Aula</span>
                   </button>
                 </div>
 
+                {/* Conteúdo Programático Checklist */}
+                <div className="p-5 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-4">
+                  <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                    <h5 className="font-bold text-slate-900 text-xs uppercase tracking-wider flex items-center gap-1.5">
+                      <BookOpen className="w-4 h-4 text-indigo-600" />
+                      Conteúdo Programático do Curso ({selectedClass?.courseName})
+                    </h5>
+                    <span className="text-xs font-bold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-full border border-indigo-100">
+                      Aulas Ministradas: {classLogs.length} / Total Previsto: 24
+                    </span>
+                  </div>
+
+                  <div className="space-y-2">
+                    {[
+                      { id: 'unit-1', code: 'Unidade 1', title: 'Apresentação & Conceitos Fundamentais', desc: 'Introdução geral à disciplina e ambientação dos estudantes.' },
+                      { id: 'unit-2', code: 'Unidade 2', title: 'Sintaxe Básica, Regras & Exercícios Práticos', desc: 'Estruturação de exemplos simples e correção individual.' },
+                      { id: 'unit-3', code: 'Unidade 3', title: 'Projetos Intermediários & Resolução de Casos', desc: 'Desenvolvimento em grupo com suporte do professor.' },
+                      { id: 'unit-4', code: 'Unidade 4', title: 'Laboratório de Conversação / Prática Guiada', desc: 'Simulações reais do cotidiano profissional.' },
+                      { id: 'unit-5', code: 'Unidade 5', title: 'Avaliação Final & Consolidação do Módulo', desc: 'Provas teóricas e feedback pedagógico final.' },
+                    ].map((unit) => {
+                      const isDone = completedSyllabusUnits[unit.id];
+                      return (
+                        <div
+                          key={unit.id}
+                          onClick={() => toggleSyllabusUnit(unit.id)}
+                          className={`p-3 rounded-xl border transition cursor-pointer flex items-start gap-3 ${
+                            isDone
+                              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                              : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          <div className="pt-0.5">
+                            {isDone ? (
+                              <CheckSquare className="w-5 h-5 text-emerald-600 shrink-0" />
+                            ) : (
+                              <Square className="w-5 h-5 text-slate-400 shrink-0" />
+                            )}
+                          </div>
+                          <div>
+                            <p className="font-bold text-xs flex items-center gap-2">
+                              <span>{unit.code}: {unit.title}</span>
+                              {isDone && (
+                                <span className="px-2 py-0.2 bg-emerald-200 text-emerald-900 rounded font-bold text-[9px] uppercase">
+                                  Ministrado em Aula
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-[11px] text-slate-500 mt-0.5">{unit.desc}</p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Historico de Aulas Ministradas */}
                 <div className="space-y-3">
+                  <h5 className="font-bold text-slate-900 text-xs uppercase tracking-wider">
+                    Histórico de Aulas Ministradas ({classLogs.length})
+                  </h5>
+
                   {classLogs.length === 0 ? (
-                    <div className="p-6 text-center text-slate-400 border border-slate-200 rounded-xl">
-                      Nenhuma aula registrada para esta turma ainda.
+                    <div className="p-6 text-center text-slate-400 border border-slate-200 rounded-xl bg-slate-50">
+                      Nenhuma aula registrada para esta turma ainda. Clique no botão acima "+ Registrar Aula".
                     </div>
                   ) : (
                     classLogs.map((log) => (
                       <div key={log.id} className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
                         <div className="flex items-center justify-between">
                           <h4 className="font-bold text-slate-900 text-sm">{log.topic}</h4>
-                          <span className="text-slate-500 font-medium">
+                          <span className="text-slate-500 font-bold font-mono text-xs">
                             {new Date(log.date).toLocaleDateString('pt-BR')}
                           </span>
                         </div>
                         <p className="text-slate-700 leading-relaxed">{log.summary}</p>
                         {log.homework && (
-                          <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">
+                          <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 font-medium">
                             <strong>Lição de Casa (Homework):</strong> {log.homework}
                           </div>
                         )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* SUB-PANEL 4: MATÉRIAS */}
+            {diarySubTab === 'materias' && (
+              <div className="p-6 space-y-4 text-xs animate-in fade-in">
+                <div className="flex flex-wrap items-center justify-between gap-4 pb-2">
+                  <div>
+                    <h4 className="font-bold text-slate-900 text-sm">
+                      Matérias e Módulos do Curso: {selectedClass?.courseName}
+                    </h4>
+                    <p className="text-slate-500">
+                      Organize a ementa, disciplinas e tópicos que compõem este nível de ensino.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setShowAddSubjectModal(true)}
+                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold flex items-center space-x-1.5 shadow-xs transition"
+                  >
+                    <PlusCircle className="w-4 h-4" />
+                    <span>Nova Disciplina / Módulo</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {classSubjects.length === 0 ? (
+                    <div className="col-span-full p-8 text-center text-slate-400 border border-slate-200 rounded-xl">
+                      Nenhuma matéria vinculada a este curso ainda.
+                    </div>
+                  ) : (
+                    classSubjects.map((subj) => (
+                      <div
+                        key={subj.id}
+                        className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 flex flex-col justify-between"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between">
+                            <span className="font-mono font-bold text-indigo-600">{subj.code || 'MOD'}</span>
+                            <span className="text-[10px] text-slate-400 font-bold">{subj.workloadHours}h/a</span>
+                          </div>
+                          <h5 className="font-bold text-slate-900 text-sm">{subj.name}</h5>
+                          <p className="text-slate-600 text-xs mt-1 leading-relaxed">{subj.description}</p>
+                        </div>
                       </div>
                     ))
                   )}
@@ -658,62 +1181,380 @@ export const Professores: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Modal Add Lesson Log */}
-      {showAddLogModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95">
-            <div className="p-4 bg-slate-900 text-white flex justify-between items-center">
-              <h3 className="font-bold text-sm">Registrar Conteúdo de Aula</h3>
-              <button onClick={() => setShowAddLogModal(false)} className="text-slate-400 hover:text-white">✕</button>
+      {/* TAB 2: EXERCÍCIOS & TAREFAS (INTEGRAÇÃO GOOGLE DRIVE & APPSCRIPT) */}
+      {activeTab === 2 && (
+        <div className="space-y-6 text-xs">
+          {/* Google Drive Integration Banner */}
+          <div className="p-5 bg-gradient-to-r from-blue-900 via-indigo-950 to-slate-900 rounded-2xl text-white shadow-md space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FolderPlus className="w-6 h-6 text-blue-400 shrink-0" />
+                <div>
+                  <h3 className="font-bold text-sm text-white">
+                    Integração Google Drive (Pasta /Exercicios via AppScript)
+                  </h3>
+                  <p className="text-xs text-blue-200">
+                    Sincronização automática com documentos em PDF, DOCX, XLSX, PPTX, PNG e JPEG
+                  </p>
+                </div>
+              </div>
+              <span className="px-3 py-1 bg-blue-500/30 text-blue-300 border border-blue-400/30 rounded-full font-bold text-[11px]">
+                ● Conectado ao Drive
+              </span>
             </div>
-            <form onSubmit={handleSaveLog} className="p-6 space-y-4 text-xs">
+
+            <p className="text-blue-100 text-xs leading-relaxed">
+              O script salva os arquivos na pasta <strong>/Exercicios</strong> do Google Drive. Documentos de apoio publicados pelo professor e arquivos de resposta dos estudantes (PDF, Word, Excel, PowerPoint, Imagens) ficam organizados na pasta do curso e disponíveis para download imediato.
+            </p>
+          </div>
+
+          {/* Assignment Header */}
+          <div className="flex items-center justify-between bg-white p-4 rounded-2xl border border-slate-200">
+            <div>
+              <h3 className="font-bold text-slate-900 text-sm">Lista de Exercícios & Provas</h3>
+              <p className="text-slate-500 text-xs">Tarefas criadas para as turmas</p>
+            </div>
+            <button
+              onClick={() => setShowAddAssignmentModal(true)}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-xs transition flex items-center gap-1.5"
+            >
+              <PlusCircle className="w-4 h-4" />
+              <span>Publicar Novo Exercício</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {assignments.map((asg) => (
+              <div key={asg.id} className="p-5 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-3 flex flex-col justify-between">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold text-[10px] uppercase">
+                      {asg.className}
+                    </span>
+                    <span className="font-mono text-amber-600 font-bold text-xs">
+                      Entrega: {asg.dueDate}
+                    </span>
+                  </div>
+
+                  <h4 className="font-bold text-slate-900 text-sm">{asg.title}</h4>
+                  <p className="text-slate-600 leading-relaxed">{asg.description}</p>
+
+                  {asg.attachmentName && (
+                    <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between text-indigo-700 font-bold">
+                      <span className="truncate">📎 Material: {asg.attachmentName}</span>
+                      <span className="text-[10px] text-slate-400 uppercase font-mono">PDF / DOCX</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-900">Vale até {asg.maxScore} pontos</span>
+                  <button
+                    onClick={() => setActiveTab(3)}
+                    className="text-indigo-600 font-bold hover:underline"
+                  >
+                    Ver Entregas dos Alunos →
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: CENTRAL DE CORREÇÕES & AVALIAÇÃO DE EXERCÍCIOS */}
+      {activeTab === 3 && (
+        <div className="space-y-5 text-xs">
+          <div className="bg-slate-900 text-white p-5 rounded-2xl shadow-md flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h3 className="font-bold text-base">Central de Correções & Consolidação de Notas</h3>
+              <p className="text-slate-300 text-xs">
+                Abra e leia o documento do aluno na pasta /Correcoes e atribua a nota do exercício. A nota final de exercícios é atualizada automaticamente pela média!
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="px-3 py-1 bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-full font-bold">
+                {pendingCorrectionsCount} Entregas Pendentes
+              </span>
+            </div>
+          </div>
+
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              {(['pendentes', 'corrigidos', 'todos'] as const).map((stFilter) => (
+                <button
+                  key={stFilter}
+                  onClick={() => setCorrectionsStatusFilter(stFilter)}
+                  className={`px-3 py-1.5 rounded-xl font-bold uppercase text-[10px] transition ${
+                    correctionsStatusFilter === stFilter
+                      ? 'bg-indigo-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {stFilter}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full sm:w-64">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Buscar por aluno ou tarefa..."
+                value={correctionsSearch}
+                onChange={(e) => setCorrectionsSearch(e.target.value)}
+                className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              />
+            </div>
+          </div>
+
+          <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-2xs">
+            <table className="w-full text-left">
+              <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-bold border-b border-slate-200">
+                <tr>
+                  <th className="p-3">Aluno</th>
+                  <th className="p-3">Exercício / Tarefa</th>
+                  <th className="p-3">Arquivo Enviado</th>
+                  <th className="p-3">Data Envio</th>
+                  <th className="p-3">Nota Atribuída</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3 text-right">Ação</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {filteredSubmissions.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="p-8 text-center text-slate-400">
+                      Nenhuma entrega de exercício encontrada.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredSubmissions.map((sub) => (
+                    <tr key={sub.id} className="hover:bg-slate-50 transition">
+                      <td className="p-3 font-bold text-slate-900">{sub.studentName}</td>
+                      <td className="p-3 font-medium text-slate-800">{sub.assignmentTitle}</td>
+                      <td className="p-3">
+                        <button
+                          onClick={() => setPreviewingSubmission(sub)}
+                          className="px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 text-indigo-700 border border-slate-300 rounded-lg font-bold flex items-center gap-1.5 transition"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-indigo-600" />
+                          <span>{sub.fileName || 'documento_exercicio.pdf'}</span>
+                        </button>
+                      </td>
+                      <td className="p-3 font-mono text-slate-500">{sub.submittedAt}</td>
+                      <td className="p-3 font-mono font-bold text-slate-900">
+                        {sub.score !== undefined ? `${sub.score.toFixed(1)} / 10` : '-'}
+                      </td>
+                      <td className="p-3">
+                        <span
+                          className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                            sub.status === 'Corrigido'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {sub.status}
+                        </span>
+                      </td>
+                      <td className="p-3 text-right">
+                        <button
+                          onClick={() => handleOpenGradeModal(sub)}
+                          className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold transition shadow-2xs"
+                        >
+                          {sub.status === 'Corrigido' ? 'Alterar Nota' : 'Avaliar & Dar Nota'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: MEUS ALUNOS */}
+      {activeTab === 4 && (
+        <div className="space-y-4 text-xs">
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 flex items-center justify-between">
+            <div>
+              <h3 className="font-bold text-slate-900 text-sm">Alunos Matriculados na Turma</h3>
+              <p className="text-slate-500">Lista completa com atalho para ficha escolar</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+            {classStudents.map((st) => (
+              <div key={st.id} className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-3">
+                <div className="flex items-center space-x-3">
+                  <img
+                    src={st.photoUrl || `https://ui-avatars.com/api/?name=${encodeURIComponent(st.name)}&background=4f46e5&color=fff`}
+                    alt={st.name}
+                    className="w-10 h-10 rounded-full object-cover border"
+                  />
+                  <div>
+                    <h4 className="font-bold text-slate-900 text-xs">{st.name}</h4>
+                    <p className="text-[10px] text-indigo-600 font-semibold">{st.individualCourseName || selectedClass?.courseName}</p>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
+                  <span className="text-slate-500 font-medium">CPF: {st.cpf}</span>
+                  <button
+                    onClick={() => onOpenStudentDetails(st)}
+                    className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-lg transition"
+                  >
+                    Ver Ficha Completa
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: OCORRÊNCIAS PEDAGÓGICAS CATEGORIZADAS */}
+      {activeTab === 5 && (
+        <div className="space-y-5 text-xs">
+          <div className="bg-gradient-to-r from-slate-900 to-rose-950 text-white p-5 rounded-2xl shadow-md flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h3 className="font-bold text-base">Central de Ocorrências Pedagógicas & Disciplinares</h3>
+              <p className="text-slate-300 text-xs">
+                Classificadas em Pedagógicas (aprendizagem), Comportamentais e Disciplinares (encaminhadas à Direção).
+              </p>
+            </div>
+            <button
+              onClick={() => setShowAddOccModal(true)}
+              className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl font-bold shadow transition flex items-center gap-1.5"
+            >
+              <PlusCircle className="w-4 h-4" />
+              <span>+ Registrar Ocorrência</span>
+            </button>
+          </div>
+
+          {/* Category Filter */}
+          <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-2xs flex items-center gap-2">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider pr-2">Categorias:</span>
+            {(['todas', 'Pedagógica', 'Comportamental', 'Disciplinar'] as const).map((cat) => (
+              <button
+                key={cat}
+                onClick={() => setOccCategoryFilter(cat)}
+                className={`px-3 py-1.5 rounded-xl font-bold uppercase text-[10px] transition ${
+                  occCategoryFilter === cat
+                    ? 'bg-rose-600 text-white shadow-2xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-3">
+            {filteredOccurrences.length === 0 ? (
+              <div className="p-8 text-center text-slate-400 bg-white rounded-2xl border border-slate-200">
+                Nenhuma ocorrência registrada nesta categoria.
+              </div>
+            ) : (
+              filteredOccurrences.map((occ) => (
+                <div key={occ.id} className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`px-2.5 py-0.5 rounded font-black text-[10px] uppercase border ${
+                          occ.category === 'Disciplinar'
+                            ? 'bg-rose-100 text-rose-800 border-rose-200'
+                            : occ.category === 'Comportamental'
+                            ? 'bg-amber-100 text-amber-800 border-amber-200'
+                            : 'bg-indigo-100 text-indigo-800 border-indigo-200'
+                        }`}
+                      >
+                        {occ.category || 'Pedagógica'}
+                      </span>
+                      <h4 className="font-bold text-slate-900 text-sm">{occ.title}</h4>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {occ.showInParentsPortalAndHistory && (
+                        <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded text-[10px] font-bold">
+                          👁️ Visível aos Pais
+                        </span>
+                      )}
+                      <span className="text-slate-400 font-mono text-xs">{occ.date}</span>
+                    </div>
+                  </div>
+
+                  <p className="text-slate-700 leading-relaxed font-medium">{occ.description}</p>
+
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                    <span>Aluno: <strong className="text-slate-900">{occ.studentName}</strong> ({occ.className})</span>
+                    <span>Registrado por: <strong>{occ.registeredBy}</strong></span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 1: REGISTRAR AULA (SUBTAB 3 FIX) */}
+      {showAddLogModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">Registrar Nova Aula Ministrada</h3>
+              <button onClick={() => setShowAddLogModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+
+            <form onSubmit={handleSaveLog} className="space-y-3 text-xs">
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Data da Aula</label>
+                <label className="block font-semibold text-slate-700 mb-1">Data da Aula *</label>
                 <input
                   type="date"
+                  required
                   value={logDate}
                   onChange={(e) => setLogDate(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
-                  required
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none font-bold font-mono"
                 />
               </div>
 
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Tema / Tópico Principal *</label>
+                <label className="block font-semibold text-slate-700 mb-1">Tópico Principal da Aula *</label>
                 <input
                   type="text"
-                  placeholder="Ex: Unit 8 - Conditionals & Vocabulary"
+                  required
+                  placeholder="Ex: Unit 7: Past Simple - Regular Verbs"
                   value={logTopic}
                   onChange={(e) => setLogTopic(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
-                  required
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none font-semibold"
                 />
               </div>
 
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Resumo do Conteúdo Ministrado *</label>
+                <label className="block font-semibold text-slate-700 mb-1">Resumo das Atividades Executadas *</label>
                 <textarea
                   rows={3}
-                  placeholder="Descreva as páginas do livro trabalhadas, atividades orais..."
+                  required
+                  placeholder="Explique o conteúdo ministrado e exercícios realizados..."
                   value={logSummary}
                   onChange={(e) => setLogSummary(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
-                  required
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none"
                 />
               </div>
 
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Lição de Casa (Homework)</label>
+                <label className="block font-semibold text-slate-700 mb-1">Lição de Casa (Homework)</label>
                 <input
                   type="text"
-                  placeholder="Ex: Workbook pág. 40 e 41 exercícios 1 a 3"
+                  placeholder="Ex: Student Book páginas 54 e 55, exercícios 1 a 4"
                   value={logHomework}
                   onChange={(e) => setLogHomework(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none"
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowAddLogModal(false)}
@@ -723,9 +1564,520 @@ export const Professores: React.FC<Props> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold shadow-xs"
+                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-xs"
                 >
-                  Salvar Registro no Diário
+                  Salvar Registro de Aula
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: VISUALIZADOR DE DOCUMENTO DO ALUNO (CORREÇÃO) */}
+      {previewingSubmission && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="font-bold text-base text-slate-900">
+                  📄 Arquivo Enviado pelo Aluno: {previewingSubmission.studentName}
+                </h3>
+                <p className="text-xs text-indigo-600 font-semibold">{previewingSubmission.assignmentTitle}</p>
+              </div>
+              <button onClick={() => setPreviewingSubmission(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+
+            <div className="p-6 bg-slate-900 rounded-2xl text-white space-y-4">
+              <div className="flex items-center justify-between p-3 bg-slate-800 rounded-xl border border-slate-700">
+                <span className="font-bold font-mono text-xs">{previewingSubmission.fileName || 'exercicio_resolvido.pdf'}</span>
+                <span className="px-2 py-0.5 bg-blue-500/30 text-blue-300 rounded text-[10px] font-bold uppercase">
+                  Drive /Exercicios
+                </span>
+              </div>
+
+              <div className="p-4 bg-white/10 rounded-xl border border-white/10 text-xs space-y-2">
+                <span className="font-bold text-indigo-300 block uppercase text-[10px]">Conteúdo da Resposta / Transcrição:</span>
+                <p className="text-slate-200 italic leading-relaxed">
+                  "{previewingSubmission.textContent || 'O estudante enviou o arquivo completo em PDF com a resolução dos exercícios do Módulo. Documento analisado pela ferramenta.'}"
+                </p>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                onClick={() => setPreviewingSubmission(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-semibold text-xs"
+              >
+                Fechar Visualizador
+              </button>
+              <button
+                onClick={() => {
+                  const sub = previewingSubmission;
+                  setPreviewingSubmission(null);
+                  handleOpenGradeModal(sub);
+                }}
+                className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs shadow-xs"
+              >
+                Atribuir Nota Agora
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: AVALIAR SUBMISSÃO DO ALUNO */}
+      {selectedSubmissionToGrade && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="font-bold text-base text-slate-900">Avaliar Exercício do Aluno</h3>
+                <p className="text-xs text-emerald-600 font-semibold">{selectedSubmissionToGrade.studentName}</p>
+              </div>
+              <button onClick={() => setSelectedSubmissionToGrade(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+
+            <form onSubmit={handleSaveSubmissionGrade} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Nota Atribuída (0 a 10) *</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="10"
+                  required
+                  value={gradeInputScore}
+                  onChange={(e) => setGradeInputScore(Number(e.target.value))}
+                  className="w-32 border border-slate-300 rounded-lg p-2 font-bold font-mono text-base outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Parecer / Feedback Pedagógico *</label>
+                <textarea
+                  rows={3}
+                  required
+                  placeholder="Ex: Excelente argumentação e vocabulário! Preste atenção na concordância..."
+                  value={gradeInputFeedback}
+                  onChange={(e) => setGradeInputFeedback(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-amber-900 font-medium">
+                ⚡ <strong>Consolidação Automática:</strong> Ao salvar, a nota deste exercício será somada às anteriores e calculará a média geral de exercícios na ficha do aluno.
+              </div>
+
+              <div className="pt-2 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedSubmissionToGrade(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-xs flex items-center space-x-1.5"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Salvar Avaliação & Devolver Nota</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4: PUBLICAÇÃO DE EXERCÍCIO */}
+      {showAddAssignmentModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">Publicar Exercício / Prova para a Turma</h3>
+              <button onClick={() => setShowAddAssignmentModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+
+            <form onSubmit={handleSaveAssignment} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Turma Destino *</label>
+                  <select
+                    value={asgClassId}
+                    onChange={(e) => setAsgClassId(e.target.value)}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-semibold"
+                  >
+                    {classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Disciplina / Matéria</label>
+                  <select
+                    value={asgSubjectId}
+                    onChange={(e) => setAsgSubjectId(e.target.value)}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-semibold"
+                  >
+                    {classSubjects.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                    <option value="">Módulo Geral / Sem Matéria</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Título do Exercício ou Avaliação *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: Exercício 05: Apresentação de Diálogos & Verbos"
+                  value={asgTitle}
+                  onChange={(e) => setAsgTitle(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Instruções e Enunciado *</label>
+                <textarea
+                  rows={3}
+                  required
+                  placeholder="Explique o que o aluno deve fazer, critérios de pontuação e referências do livro..."
+                  value={asgDesc}
+                  onChange={(e) => setAsgDesc(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2.5"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Data Limite de Entrega *</label>
+                  <input
+                    type="date"
+                    required
+                    value={asgDueDate}
+                    onChange={(e) => setAsgDueDate(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg p-2.5 font-semibold font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Nota Máxima</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={asgMaxScore}
+                    onChange={(e) => setAsgMaxScore(Number(e.target.value))}
+                    className="w-full border border-slate-300 rounded-lg p-2.5 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Material de Apoio (Drive /Exercicios)</label>
+                <input
+                  type="text"
+                  placeholder="Ex: lista_exercicios_modulo.pdf"
+                  value={asgAttachmentName}
+                  onChange={(e) => setAsgAttachmentName(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2.5"
+                />
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
+                <button type="button" onClick={() => setShowAddAssignmentModal(false)} className="px-4 py-2 border border-slate-300 rounded-xl">
+                  Cancelar
+                </button>
+                <button type="submit" className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-xs">
+                  Publicar Exercício
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 5: REGISTRAR OCORRÊNCIA CATEGORIZADA */}
+      {showAddOccModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">Registrar Ocorrência Pedagógica / Disciplinar</h3>
+              <button onClick={() => setShowAddOccModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const student = students.find((s) => s.id === occStudentId);
+                const cls = classes.find((c) => c.id === occClassId);
+                if (!student || !cls || !occTitle || !occDesc) return;
+
+                onAddOccurrence({
+                  studentId: student.id,
+                  studentName: student.name,
+                  classId: cls.id,
+                  className: cls.name,
+                  date: new Date().toISOString().split('T')[0],
+                  category: occCategory,
+                  type: occType,
+                  severity: occSeverity,
+                  title: occTitle,
+                  description: occDesc,
+                  registeredBy: currentUser.name,
+                  notifiedParents: occShowParentsAndHistory,
+                  showInParentsPortalAndHistory: occShowParentsAndHistory,
+                });
+
+                setOccTitle('');
+                setOccDesc('');
+                setShowAddOccModal(false);
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Turma *</label>
+                  <select
+                    value={occClassId}
+                    onChange={(e) => {
+                      setOccClassId(e.target.value);
+                      const matchingStudents = students.filter((s) => s.classId === e.target.value);
+                      if (matchingStudents[0]) setOccStudentId(matchingStudents[0].id);
+                    }}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                  >
+                    {classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Aluno *</label>
+                  <select
+                    value={occStudentId}
+                    onChange={(e) => setOccStudentId(e.target.value)}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                  >
+                    {students.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.className})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Category Selector */}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Categoria da Ocorrência *</label>
+                <select
+                  value={occCategory}
+                  onChange={(e) => setOccCategory(e.target.value as any)}
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900"
+                >
+                  <option value="Pedagógica">📘 Pedagógica (Dificuldades ou Méritos na Aprendizagem)</option>
+                  <option value="Comportamental">🟧 Comportamental (Bons e Maus Comportamentos)</option>
+                  <option value="Disciplinar">📕 Disciplinar (Encaminhada do Professor para a Direção)</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Tipo de Registro *</label>
+                  <select
+                    value={occType}
+                    onChange={(e) => setOccType(e.target.value as any)}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                  >
+                    <option value="Elogio">Elogio / Destaque</option>
+                    <option value="Advertência">Advertência Disciplinar</option>
+                    <option value="Atraso">Atraso Recorrente</option>
+                    <option value="Dificuldade de Aprendizagem">Dificuldade de Aprendizagem</option>
+                    <option value="Atendimento aos Pais">Atendimento aos Pais</option>
+                    <option value="Outro">Outro</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Gravidade</label>
+                  <select
+                    value={occSeverity}
+                    onChange={(e) => setOccSeverity(e.target.value as any)}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                  >
+                    <option value="baixa">Baixa (Informativo)</option>
+                    <option value="média">Média (Atenção)</option>
+                    <option value="alta">Alta (Crítico / Encaminhado)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Título da Ocorrência *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: Excelente participação na atividade prática do módulo"
+                  value={occTitle}
+                  onChange={(e) => setOccTitle(e.target.value)}
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Relato Detalhado dos Fatos *</label>
+                <textarea
+                  required
+                  rows={3}
+                  placeholder="Descreva o ocorrido e orientações fornecidas ao estudante..."
+                  value={occDesc}
+                  onChange={(e) => setOccDesc(e.target.value)}
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              {/* Checkbox for Student History and Parent Portal */}
+              <div className="flex items-center space-x-2 pt-2 bg-indigo-50/70 p-3 rounded-xl border border-indigo-100">
+                <input
+                  type="checkbox"
+                  id="showParentsHistoryCheck"
+                  checked={occShowParentsAndHistory}
+                  onChange={(e) => setOccShowParentsAndHistory(e.target.checked)}
+                  className="rounded text-indigo-600 focus:ring-indigo-500 h-4 w-4 cursor-pointer"
+                />
+                <label htmlFor="showParentsHistoryCheck" className="text-slate-800 font-bold text-xs cursor-pointer">
+                  Exibir no Histórico do Aluno e no Portal dos Pais
+                </label>
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 flex justify-end space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddOccModal(false)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-semibold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold shadow-xs"
+                >
+                  Salvar Ocorrência
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 6: NOVA DISCIPLINA / MÓDULO */}
+      {showAddSubjectModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
+                  <Layers className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base text-slate-900">Cadastrar Nova Disciplina / Módulo</h3>
+                  <p className="text-xs text-slate-500">Adicione uma matéria para a grade do curso</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowAddSubjectModal(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveSubject} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Curso Vinculado</label>
+                <input
+                  type="text"
+                  disabled
+                  value={selectedClass?.courseName || 'Curso Geral'}
+                  className="w-full p-2.5 bg-slate-100 border border-slate-200 rounded-xl font-bold text-slate-700 cursor-not-allowed"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">Nome do Módulo / Disciplina *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ex: Excel Avançado & Fórmulas"
+                    value={subjectName}
+                    onChange={(e) => setSubjectName(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Código / Sigla</label>
+                  <input
+                    type="text"
+                    placeholder="Ex: MOD-EXC"
+                    value={subjectCode}
+                    onChange={(e) => setSubjectCode(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono uppercase font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Carga Horária (Horas/Aula)</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="500"
+                  value={subjectWorkload}
+                  onChange={(e) => setSubjectWorkload(Number(e.target.value))}
+                  className="w-full border border-slate-300 rounded-xl p-2.5 font-mono font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ementa / Descrição do Módulo</label>
+                <textarea
+                  rows={3}
+                  placeholder="Descreva os tópicos do módulo e objetivos pedagógicos..."
+                  value={subjectDesc}
+                  onChange={(e) => setSubjectDesc(e.target.value)}
+                  className="w-full border border-slate-300 rounded-xl p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddSubjectModal(false)}
+                  className="px-4 py-2 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-xl font-semibold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-xs flex items-center space-x-1.5"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Salvar Disciplina</span>
                 </button>
               </div>
             </form>

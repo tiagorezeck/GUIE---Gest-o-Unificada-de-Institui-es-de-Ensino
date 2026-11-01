@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Menu,
   Bell,
@@ -12,6 +12,8 @@ import {
   Check,
   Trash2,
   School,
+  Maximize,
+  Minimize,
 } from 'lucide-react';
 import { UserProfile, NotificationItem } from '../../types';
 import { INITIAL_PROFILES } from '../../services/mockData';
@@ -39,21 +41,48 @@ export const Navbar: React.FC<Props> = ({
 }) => {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  const toggleFullscreen = () => {
+    try {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    } catch (e) {
+      console.warn('Fullscreen not allowed or supported', e);
+    }
+  };
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
   const roleLabelMap: Record<UserProfile['role'], string> = {
     master: 'Administrador Geral',
     secretaria: 'Secretaria Escolar',
+    comercial: 'Consultor Comercial',
+    marketing: 'Gestor de Marketing',
     professor: 'Corpo Docente',
-    aluno: 'Área do Aluno',
+    aluno: 'Portal do Aluno',
+    familia: 'Portal da Família',
   };
 
   const roleBadgeColor: Record<UserProfile['role'], string> = {
     master: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
     secretaria: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+    comercial: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
+    marketing: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
     professor: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
     aluno: 'bg-blue-500/20 text-blue-300 border-blue-500/40',
+    familia: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/40',
   };
 
   return (
@@ -97,6 +126,20 @@ export const Navbar: React.FC<Props> = ({
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>Matrícula Externa</span>
+            </button>
+
+            {/* Expand / Collapse Screen (Icon Only) */}
+            <button
+              onClick={toggleFullscreen}
+              className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition"
+              title={isFullscreen ? 'Recolher tela inteira' : 'Expandir tela inteira'}
+              aria-label={isFullscreen ? 'Recolher tela inteira' : 'Expandir tela inteira'}
+            >
+              {isFullscreen ? (
+                <Minimize className="w-5 h-5 text-indigo-400" />
+              ) : (
+                <Maximize className="w-5 h-5" />
+              )}
             </button>
 
             {/* Notifications Popover */}

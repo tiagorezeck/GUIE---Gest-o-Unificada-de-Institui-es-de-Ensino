@@ -6,9 +6,11 @@ import {
   MapPin,
   Building,
   PlusCircle,
+  Pencil,
   Trash2,
   Save,
   CheckCircle,
+  X,
 } from 'lucide-react';
 
 interface Props {
@@ -16,8 +18,10 @@ interface Props {
   rooms: Room[];
   schoolInfo: SchoolInfo;
   onAddCourse: (course: Omit<Course, 'id'>) => void;
+  onUpdateCourse: (id: string, updates: Partial<Course>) => void;
   onDeleteCourse: (id: string) => void;
   onAddRoom: (room: Omit<Room, 'id'>) => void;
+  onUpdateRoom: (id: string, updates: Partial<Room>) => void;
   onDeleteRoom: (id: string) => void;
   onUpdateSchoolInfo: (info: Partial<SchoolInfo>) => void;
 }
@@ -27,12 +31,14 @@ export const SchoolSettingsTab: React.FC<Props> = ({
   rooms,
   schoolInfo,
   onAddCourse,
+  onUpdateCourse,
   onDeleteCourse,
   onAddRoom,
+  onUpdateRoom,
   onDeleteRoom,
   onUpdateSchoolInfo,
 }) => {
-  // Course form state
+  // Add Course form state
   const [showCourseModal, setShowCourseModal] = useState(false);
   const [courseName, setCourseName] = useState('');
   const [courseLevel, setCourseLevel] = useState('Iniciante');
@@ -41,11 +47,17 @@ export const SchoolSettingsTab: React.FC<Props> = ({
   const [duration, setDuration] = useState(12);
   const [courseDesc, setCourseDesc] = useState('');
 
-  // Room form state
+  // Edit Course modal state
+  const [editingCourse, setEditingCourse] = useState<Course | null>(null);
+
+  // Add Room form state
   const [showRoomModal, setShowRoomModal] = useState(false);
   const [roomName, setRoomName] = useState('');
   const [roomCapacity, setRoomCapacity] = useState(16);
   const [roomEquipment, setRoomEquipment] = useState('');
+
+  // Edit Room modal state
+  const [editingRoom, setEditingRoom] = useState<Room | null>(null);
 
   // School Info local state
   const [infoName, setInfoName] = useState(schoolInfo.name);
@@ -73,6 +85,20 @@ export const SchoolSettingsTab: React.FC<Props> = ({
     setShowCourseModal(false);
   };
 
+  const handleUpdateCourseSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCourse) return;
+    onUpdateCourse(editingCourse.id, {
+      name: editingCourse.name,
+      level: editingCourse.level,
+      monthlyFee: editingCourse.monthlyFee,
+      workloadHours: editingCourse.workloadHours,
+      durationMonths: editingCourse.durationMonths,
+      description: editingCourse.description,
+    });
+    setEditingCourse(null);
+  };
+
   const handleCreateRoom = (e: React.FormEvent) => {
     e.preventDefault();
     onAddRoom({
@@ -83,6 +109,17 @@ export const SchoolSettingsTab: React.FC<Props> = ({
     setRoomName('');
     setRoomEquipment('');
     setShowRoomModal(false);
+  };
+
+  const handleUpdateRoomSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRoom) return;
+    onUpdateRoom(editingRoom.id, {
+      name: editingRoom.name,
+      capacity: editingRoom.capacity,
+      equipment: editingRoom.equipment,
+    });
+    setEditingRoom(null);
   };
 
   const handleSaveSchoolInfo = (e: React.FormEvent) => {
@@ -240,7 +277,7 @@ export const SchoolSettingsTab: React.FC<Props> = ({
 
           <button
             onClick={() => setShowCourseModal(true)}
-            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition"
+            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition shadow-xs"
           >
             <PlusCircle className="w-4 h-4" />
             <span>Adicionar Curso</span>
@@ -251,21 +288,31 @@ export const SchoolSettingsTab: React.FC<Props> = ({
           {courses.map((course) => (
             <div
               key={course.id}
-              className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex flex-col justify-between space-y-3"
+              className="p-4 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white hover:border-indigo-200 transition-all flex flex-col justify-between space-y-3 group"
             >
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <h3 className="font-bold text-sm text-slate-900">{course.name}</h3>
-                  <button
-                    onClick={() => {
-                      if (window.confirm(`Excluir o curso ${course.name}?`)) {
-                        onDeleteCourse(course.id);
-                      }
-                    }}
-                    className="text-slate-400 hover:text-rose-600 p-1"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center space-x-1 shrink-0">
+                    <button
+                      onClick={() => setEditingCourse({ ...course })}
+                      className="text-slate-400 hover:text-indigo-600 p-1.5 rounded-lg hover:bg-indigo-50 transition"
+                      title="Editar Curso"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (window.confirm(`Excluir o curso ${course.name}?`)) {
+                          onDeleteCourse(course.id);
+                        }
+                      }}
+                      className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition"
+                      title="Excluir Curso"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <span className="inline-block mt-1 px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-semibold">
                   {course.level}
@@ -309,7 +356,7 @@ export const SchoolSettingsTab: React.FC<Props> = ({
 
           <button
             onClick={() => setShowRoomModal(true)}
-            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition"
+            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition shadow-xs"
           >
             <PlusCircle className="w-4 h-4" />
             <span>Adicionar Sala</span>
@@ -320,21 +367,31 @@ export const SchoolSettingsTab: React.FC<Props> = ({
           {rooms.map((room) => (
             <div
               key={room.id}
-              className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex flex-col justify-between"
+              className="p-4 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white hover:border-indigo-200 transition-all flex flex-col justify-between"
             >
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <h4 className="font-bold text-slate-900">{room.name}</h4>
-                  <button
-                    onClick={() => {
-                      if (window.confirm(`Excluir a sala ${room.name}?`)) {
-                        onDeleteRoom(room.id);
-                      }
-                    }}
-                    className="text-slate-400 hover:text-rose-600 p-1"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center space-x-1 shrink-0">
+                    <button
+                      onClick={() => setEditingRoom({ ...room })}
+                      className="text-slate-400 hover:text-indigo-600 p-1.5 rounded-lg hover:bg-indigo-50 transition"
+                      title="Editar Sala"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (window.confirm(`Excluir a sala ${room.name}?`)) {
+                          onDeleteRoom(room.id);
+                        }
+                      }}
+                      className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition"
+                      title="Excluir Sala"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <p className="text-indigo-600 font-semibold text-[11px]">
                   Capacidade: {room.capacity} alunos
@@ -442,6 +499,105 @@ export const SchoolSettingsTab: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Edit Course Modal */}
+      {editingCourse && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-in fade-in zoom-in-95">
+            <div className="p-4 bg-indigo-900 text-white flex justify-between items-center">
+              <div className="flex items-center space-x-2">
+                <Pencil className="w-4 h-4 text-indigo-300" />
+                <h3 className="font-bold text-sm">Editar Curso</h3>
+              </div>
+              <button onClick={() => setEditingCourse(null)} className="text-slate-300 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleUpdateCourseSubmit} className="p-6 space-y-4 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Nome do Curso *</label>
+                <input
+                  type="text"
+                  value={editingCourse.name}
+                  onChange={(e) => setEditingCourse({ ...editingCourse, name: e.target.value })}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Nível</label>
+                  <input
+                    type="text"
+                    value={editingCourse.level}
+                    onChange={(e) => setEditingCourse({ ...editingCourse, level: e.target.value })}
+                    className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Mensalidade (R$)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={editingCourse.monthlyFee}
+                    onChange={(e) => setEditingCourse({ ...editingCourse, monthlyFee: Number(e.target.value) })}
+                    className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Carga Horária (h)</label>
+                  <input
+                    type="number"
+                    value={editingCourse.workloadHours}
+                    onChange={(e) => setEditingCourse({ ...editingCourse, workloadHours: Number(e.target.value) })}
+                    className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Duração (Meses)</label>
+                  <input
+                    type="number"
+                    value={editingCourse.durationMonths}
+                    onChange={(e) => setEditingCourse({ ...editingCourse, durationMonths: Number(e.target.value) })}
+                    className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Descrição</label>
+                <textarea
+                  rows={3}
+                  value={editingCourse.description}
+                  onChange={(e) => setEditingCourse({ ...editingCourse, description: e.target.value })}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setEditingCourse(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl hover:bg-slate-50 transition"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold shadow-xs transition"
+                >
+                  Salvar Alterações
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Add Room Modal */}
       {showRoomModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
@@ -498,6 +654,72 @@ export const SchoolSettingsTab: React.FC<Props> = ({
                   className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold shadow-xs"
                 >
                   Salvar Sala
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Room Modal */}
+      {editingRoom && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-in fade-in zoom-in-95">
+            <div className="p-4 bg-indigo-900 text-white flex justify-between items-center">
+              <div className="flex items-center space-x-2">
+                <Pencil className="w-4 h-4 text-indigo-300" />
+                <h3 className="font-bold text-sm">Editar Sala de Aula</h3>
+              </div>
+              <button onClick={() => setEditingRoom(null)} className="text-slate-300 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleUpdateRoomSubmit} className="p-6 space-y-4 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Nome do Espaço / Sala *</label>
+                <input
+                  type="text"
+                  value={editingRoom.name}
+                  onChange={(e) => setEditingRoom({ ...editingRoom, name: e.target.value })}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Capacidade de Alunos *</label>
+                <input
+                  type="number"
+                  value={editingRoom.capacity}
+                  onChange={(e) => setEditingRoom({ ...editingRoom, capacity: Number(e.target.value) })}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Equipamentos Instalados</label>
+                <input
+                  type="text"
+                  value={editingRoom.equipment}
+                  onChange={(e) => setEditingRoom({ ...editingRoom, equipment: e.target.value })}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setEditingRoom(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl hover:bg-slate-50 transition"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold shadow-xs transition"
+                >
+                  Salvar Alterações
                 </button>
               </div>
             </form>

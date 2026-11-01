@@ -1,43 +1,72 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Contract, SchoolInfo } from '../../types';
-import { X, Printer, FileText, CheckCircle } from 'lucide-react';
+import { X, Printer, FileText, CheckCircle, Clock, ShieldCheck, PenTool } from 'lucide-react';
+import { DigitalSignaturePad } from './DigitalSignaturePad';
 
 interface Props {
   contract: Contract | null;
   schoolInfo: SchoolInfo;
   onClose: () => void;
+  onSignContract?: (contractId: string, signatureDataUrl: string, signedByName: string) => void;
 }
 
-export const ContractModal: React.FC<Props> = ({ contract, schoolInfo, onClose }) => {
+export const ContractModal: React.FC<Props> = ({
+  contract,
+  schoolInfo,
+  onClose,
+  onSignContract,
+}) => {
+  const [isSigning, setIsSigning] = useState(false);
+
   if (!contract) return null;
+
+  const isSigned = contract.status === 'Assinado' && !!contract.signatureDataUrl;
 
   const handlePrint = () => {
     window.print();
   };
 
+  const handleConfirmSignature = (signatureDataUrl: string) => {
+    if (onSignContract) {
+      onSignContract(contract.id, signatureDataUrl, contract.studentName);
+    }
+    setIsSigning(false);
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="relative w-full max-w-4xl bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden my-8">
-        {/* Header */}
+      <div className="relative w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-8">
+        {/* Top Modal Header (Hidden on Print) */}
         <div className="no-print flex items-center justify-between px-6 py-4 bg-slate-900 text-white">
           <div className="flex items-center space-x-3">
-            <span className="p-2 bg-indigo-600 rounded-lg">
-              <FileText className="w-5 h-5" />
+            <span className="p-2 bg-indigo-600 rounded-xl">
+              <FileText className="w-5 h-5 text-white" />
             </span>
             <div>
-              <h3 className="font-semibold text-lg">Contrato de Prestação de Serviços Educacionais</h3>
-              <p className="text-xs text-slate-300">
+              <h3 className="font-bold text-base leading-tight">
+                Contrato de Prestação de Serviços Educacionais
+              </h3>
+              <p className="text-xs text-slate-300 font-mono">
                 {contract.contractNumber} • {contract.studentName}
               </p>
             </div>
           </div>
           <div className="flex items-center space-x-2">
+            {!isSigned && !isSigning && onSignContract && (
+              <button
+                onClick={() => setIsSigning(true)}
+                className="px-3.5 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg flex items-center space-x-1.5 transition shadow-xs"
+              >
+                <PenTool className="w-4 h-4" />
+                <span>Assinar Digitalmente</span>
+              </button>
+            )}
             <button
               onClick={handlePrint}
-              className="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg flex items-center space-x-1.5 transition"
+              className="px-3.5 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg flex items-center space-x-1.5 transition"
             >
               <Printer className="w-4 h-4" />
-              <span>Imprimir Contrato</span>
+              <span>Imprimir / Salvar PDF</span>
             </button>
             <button
               onClick={onClose}
@@ -48,27 +77,64 @@ export const ContractModal: React.FC<Props> = ({ contract, schoolInfo, onClose }
           </div>
         </div>
 
-        {/* Contract Legal Document Content */}
-        <div className="printable-area p-8 max-h-[75vh] overflow-y-auto text-slate-800 space-y-6 text-sm leading-relaxed">
+        {/* Status Notification Strip */}
+        <div className="no-print px-8 py-3 bg-slate-100 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center space-x-2">
+            {isSigned ? (
+              <span className="inline-flex items-center gap-1.5 text-emerald-800 font-bold bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200">
+                <CheckCircle className="w-4 h-4 text-emerald-600" />
+                Contrato Assinado Digitalmente
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-amber-800 font-bold bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200">
+                <Clock className="w-4 h-4 text-amber-600" />
+                Aguardando Assinatura do Aluno / Responsável
+              </span>
+            )}
+            {contract.hashValidation && (
+              <span className="font-mono text-[11px] text-slate-500 hidden sm:inline">
+                Hash: {contract.hashValidation.substring(0, 28)}...
+              </span>
+            )}
+          </div>
+
+          <div className="text-slate-500 text-[11px]">
+            Início: <strong>{new Date(contract.startDate).toLocaleDateString('pt-BR')}</strong> • Término: <strong>{new Date(contract.endDate).toLocaleDateString('pt-BR')}</strong>
+          </div>
+        </div>
+
+        {/* Signature Pad In-line Expansion */}
+        {isSigning && (
+          <div className="no-print px-8 pt-4">
+            <DigitalSignaturePad
+              signeeName={contract.studentName}
+              onConfirm={handleConfirmSignature}
+              onCancel={() => setIsSigning(false)}
+            />
+          </div>
+        )}
+
+        {/* Printable Contract Legal Document */}
+        <div className="printable-area p-8 max-h-[70vh] overflow-y-auto text-slate-800 space-y-6 text-xs leading-relaxed">
           {/* Institution Header */}
           <div className="text-center border-b pb-4 border-slate-200 space-y-1">
             <h2 className="text-xl font-bold tracking-tight text-slate-900 uppercase">
               {schoolInfo.name}
             </h2>
             <p className="text-xs text-slate-500">
-              {schoolInfo.razaoSocial} | CNPJ: {schoolInfo.cnpj}
+              {schoolInfo.razaoSocial} • CNPJ: {schoolInfo.cnpj}
             </p>
             <p className="text-xs text-slate-500">
-              {schoolInfo.address} - {schoolInfo.city}/{schoolInfo.state} | Tel: {schoolInfo.phone}
+              {schoolInfo.address} - {schoolInfo.city}/{schoolInfo.state} • Tel: {schoolInfo.phone}
             </p>
-            <h3 className="text-base font-semibold text-slate-800 pt-2 tracking-wide uppercase underline">
+            <h3 className="text-sm font-bold text-slate-800 pt-3 tracking-wide uppercase underline">
               INSTRUMENTO PARTICULAR DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS E CURSOS LIVRES
             </h3>
-            <p className="text-xs font-mono text-slate-600">Número do Registro: {contract.contractNumber}</p>
+            <p className="text-[11px] font-mono text-slate-600">Número do Registro: {contract.contractNumber}</p>
           </div>
 
           {/* Parties */}
-          <div className="space-y-3 bg-slate-50 p-4 rounded-lg border border-slate-200 text-xs">
+          <div className="space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
             <div>
               <span className="font-bold text-slate-900">CONTRATADA: </span>
               <span>
@@ -84,28 +150,28 @@ export const ContractModal: React.FC<Props> = ({ contract, schoolInfo, onClose }
           </div>
 
           {/* Clauses */}
-          <div className="space-y-4 text-xs text-slate-700">
+          <div className="space-y-4 text-slate-700">
             <div>
               <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA PRIMEIRA - DO OBJETO</h4>
               <p>
-                O presente contrato tem por objeto a prestação de serviços educacionais na área de ensino livre e idiomas pela CONTRATADA ao CONTRATANTE, referente ao curso de <strong>{contract.courseName}</strong>, a ser ministrado em conformidade com o cronograma pedagógico da turma <strong>{contract.className}</strong>.
+                O presente contrato tem por objeto a prestação de serviços educacionais na área de ensino livre, capacitação profissional e idiomas pela CONTRATADA ao CONTRATANTE, referente ao curso de <strong>{contract.courseName}</strong>, a ser ministrado em conformidade com o cronograma pedagógico da turma <strong>{contract.className}</strong>.
               </p>
             </div>
 
             <div>
               <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA SEGUNDA - DO VALOR E FORMA DE PAGAMENTO</h4>
               <p>
-                Pelos serviços educacionais prestados, o CONTRATANTE pagará à CONTRATADA o valor total de <strong>R$ {contract.totalAmount.toFixed(2)}</strong>, dividido em <strong>{contract.installments} parcelas mensais e consecutivas</strong> no valor de <strong>R$ {contract.installmentValue.toFixed(2)}</strong> cada uma, com vencimento estipulado no carnê/boleto bancário.
+                Pelos serviços educacionais prestados, o CONTRATANTE pagará à CONTRATADA o valor total de <strong className="font-mono">R$ {contract.totalAmount.toFixed(2)}</strong>, dividido em <strong className="font-mono">{contract.installments} parcelas mensais e consecutivas</strong> no valor de <strong className="font-mono">R$ {contract.installmentValue.toFixed(2)}</strong> cada uma, com vencimento estipulado no carnê/boleto bancário.
               </p>
-              <p className="mt-1">
+              <p className="mt-1 text-slate-600">
                 Parágrafo Único: O não pagamento no prazo implicará em multa moratória de 2% (dois por cento) sobre o valor da parcela acrescida de juros legais de 1% ao mês pro-rata die.
               </p>
             </div>
 
             <div>
-              <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA TERCEIRA - DAS OBRIGAÇÕES PEDAGÓGICAS</h4>
+              <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA TERCEIRA - DAS OBRIGAÇÕES PEDAGÓGICAS E FREQUÊNCIA</h4>
               <p>
-                A CONTRATADA compromete-se a fornecer corpo docente qualificado, instalações adequadas e metodologia de ensino atualizada. O CONTRATANTE compromete-se a manter frequência mínima de 75% (setenta e cinco por cento) das aulas ministradas e cumprir o regulamento disciplinar da instituição.
+                A CONTRATADA compromete-se a fornecer corpo docente qualificado, instalações adequadas e metodologia de ensino atualizada. O CONTRATANTE compromete-se a manter frequência mínima de 75% (setenta e cinco por cento) das aulas ministradas e cumprir o regulamento disciplinar da instituição de ensino.
               </p>
             </div>
 
@@ -117,44 +183,91 @@ export const ContractModal: React.FC<Props> = ({ contract, schoolInfo, onClose }
             </div>
 
             <div>
-              <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA QUINTA - DO FORO</h4>
+              <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA QUINTA - DA VALIDADE DA ASSINATURA ELETRÔNICA</h4>
               <p>
-                Para dirimir eventuais controvérsias oriundas do presente instrumento, as partes elegem o foro da Comarca de {schoolInfo.city} - {schoolInfo.state}, com expressa renúncia a qualquer outro, por mais privilegiado que seja.
+                As partes reconhecem a plena validade jurídica e eficácia probatória do presente instrumento firmado por meio de assinatura eletrônica grafada em tela digital, nos termos da legislação vigente e da Medida Provisória nº 2.200-2/2001 e Lei nº 14.063/2020.
               </p>
             </div>
           </div>
 
           {/* Date and Signatures */}
-          <div className="pt-8 space-y-8">
+          <div className="pt-6 space-y-6">
             <p className="text-right text-xs text-slate-600">
-              {schoolInfo.city} - {schoolInfo.state}, {new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' })}.
+              {schoolInfo.city} - {schoolInfo.state},{' '}
+              {new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' })}.
             </p>
 
             <div className="grid grid-cols-2 gap-8 pt-4">
-              <div className="text-center space-y-1">
+              {/* Escola Signature */}
+              <div className="text-center space-y-1 flex flex-col justify-end">
+                <div className="h-16 flex items-center justify-center">
+                  <div className="text-indigo-900 font-serif italic text-lg opacity-80 select-none">
+                    {schoolInfo.directorName}
+                  </div>
+                </div>
                 <div className="border-t border-slate-400 mx-6 pt-2"></div>
                 <p className="font-bold text-xs text-slate-900">{schoolInfo.directorName}</p>
-                <p className="text-[11px] text-slate-500">Direção Geral - {schoolInfo.name}</p>
+                <p className="text-[11px] text-slate-500">Direção Geral • {schoolInfo.name}</p>
               </div>
 
-              <div className="text-center space-y-1">
+              {/* Student Signature */}
+              <div className="text-center space-y-1 flex flex-col justify-end">
+                <div className="h-16 flex items-center justify-center">
+                  {contract.signatureDataUrl ? (
+                    <img
+                      src={contract.signatureDataUrl}
+                      alt="Assinatura Digital do Aluno"
+                      className="max-h-14 max-w-full object-contain filter contrast-125"
+                    />
+                  ) : (
+                    <div className="text-slate-400 italic text-[11px] border border-dashed border-slate-300 rounded px-3 py-1">
+                      Assinatura Pendente
+                    </div>
+                  )}
+                </div>
                 <div className="border-t border-slate-400 mx-6 pt-2"></div>
                 <p className="font-bold text-xs text-slate-900">{contract.studentName}</p>
                 <p className="text-[11px] text-slate-500">Contratante / Aluno(a)</p>
+                {contract.signedAt && (
+                  <p className="text-[10px] text-emerald-700 font-medium font-mono">
+                    Assinado em: {new Date(contract.signedAt).toLocaleString('pt-BR')}
+                  </p>
+                )}
               </div>
             </div>
+
+            {/* Cryptographic Verification Box */}
+            {contract.hashValidation && (
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
+                <div className="flex items-center space-x-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  <span>Protocolo de Autenticidade Digital:</span>
+                  <strong className="font-mono text-slate-800">{contract.hashValidation}</strong>
+                </div>
+                <span className="font-mono">Certificação LearnUp</span>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Footer */}
+        {/* Footer (Hidden on Print) */}
         <div className="no-print p-4 bg-slate-100 border-t border-slate-200 flex justify-between items-center">
-          <div className="flex items-center space-x-2 text-xs text-emerald-700 font-medium">
-            <CheckCircle className="w-4 h-4" />
-            <span>Status: Contrato {contract.status}</span>
+          <div className="flex items-center space-x-2 text-xs">
+            {isSigned ? (
+              <span className="text-emerald-700 font-bold flex items-center gap-1">
+                <CheckCircle className="w-4 h-4" />
+                Contrato Formalizado e Válido
+              </span>
+            ) : (
+              <span className="text-amber-700 font-medium flex items-center gap-1">
+                <Clock className="w-4 h-4" />
+                Pendente de Assinatura
+              </span>
+            )}
           </div>
           <button
             onClick={onClose}
-            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium rounded-lg transition"
+            className="px-5 py-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-xl transition shadow-xs"
           >
             Fechar
           </button>
