@@ -33,6 +33,7 @@ export interface AuthBootstrapStatus {
 export function hydrateInviteAndGasFromUrl(): {
   inviteCode: string;
   gasLinkedFromUrl: boolean;
+  initialConfigTab?: 'modulos' | 'rbac' | 'dados' | 'acessos';
 } {
   if (typeof window === 'undefined') {
     return { inviteCode: '', gasLinkedFromUrl: false };
@@ -40,6 +41,7 @@ export function hydrateInviteAndGasFromUrl(): {
   const params = new URLSearchParams(window.location.search);
   const inviteCode = (params.get('convite') || params.get('invite') || '').trim().toUpperCase();
   const rawGas = (params.get('gas') || params.get('db') || '').trim();
+  const rawTab = (params.get('aba') || params.get('tab') || '').trim().toLowerCase();
   let gasLinkedFromUrl = false;
 
   if (rawGas) {
@@ -47,10 +49,24 @@ export function hydrateInviteAndGasFromUrl(): {
     if (check.valid) {
       saveDriveConfig({ webappUrl: check.normalizedUrl, autoSync: true });
       gasLinkedFromUrl = true;
+      try {
+        const cleaned = new URL(window.location.href);
+        cleaned.searchParams.delete('gas');
+        cleaned.searchParams.delete('db');
+        window.history.replaceState({}, '', `${cleaned.pathname}${cleaned.search}`);
+      } catch {
+        // ignore
+      }
     }
   }
 
-  return { inviteCode, gasLinkedFromUrl };
+  let initialConfigTab: 'modulos' | 'rbac' | 'dados' | 'acessos' | undefined;
+  if (rawTab === 'dados' || rawTab === 'bd') initialConfigTab = 'dados';
+  else if (rawTab === 'acessos' || rawTab === 'usuarios') initialConfigTab = 'acessos';
+  else if (rawTab === 'rbac') initialConfigTab = 'rbac';
+  else if (rawTab === 'modulos') initialConfigTab = 'modulos';
+
+  return { inviteCode, gasLinkedFromUrl, initialConfigTab };
 }
 
 async function authFetch(

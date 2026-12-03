@@ -1,0 +1,318 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  Link2,
+  MessageSquare,
+  QrCode,
+  Smartphone,
+  ShieldAlert,
+  Terminal,
+} from 'lucide-react';
+import { getEffectiveDriveUrl, getRuntimeServerConfig } from '../../services/driveDatabase';
+
+interface DirectDeviceLinkPanelProps {
+  schoolName: string;
+  appsScriptUrl: string;
+  spreadsheetUrl?: string;
+  driveRootUrl?: string;
+  onNotify: (text: string, type?: 'success' | 'info' | 'error') => void;
+  onOpenInstallPopup?: () => void;
+}
+
+export const DirectDeviceLinkPanel: React.FC<DirectDeviceLinkPanelProps> = ({
+  schoolName,
+  appsScriptUrl,
+  spreadsheetUrl,
+  driveRootUrl,
+  onNotify,
+  onOpenInstallPopup,
+}) => {
+  const runtimeInfo = getRuntimeServerConfig();
+  const effectiveUrl = (appsScriptUrl || getEffectiveDriveUrl() || '').trim();
+
+  const [targetDestination, setTargetDestination] = useState<'app' | 'dados' | 'cadastro'>('app');
+  const [embedGasInLink, setEmbedGasInLink] = useState<boolean>(() => runtimeInfo.source === 'none');
+  const [showQr, setShowQr] = useState(true);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const directUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '/';
+    const base = new URL(window.location.origin);
+    if (targetDestination === 'dados') {
+      base.pathname = '/configuracoes';
+      base.searchParams.set('aba', 'dados');
+    } else if (targetDestination === 'cadastro') {
+      base.pathname = '/cadastro';
+    } else {
+      base.pathname = '/';
+    }
+
+    if (embedGasInLink && effectiveUrl) {
+      base.searchParams.set('gas', effectiveUrl);
+    }
+    return base.toString();
+  }, [targetDestination, embedGasInLink, effectiveUrl]);
+
+  useEffect(() => {
+    let mounted = true;
+    if (!showQr || !directUrl) {
+      setQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(directUrl, {
+      width: 200,
+      margin: 2,
+      color: {
+        dark: '#0f172a',
+        light: '#ffffff',
+      },
+    })
+      .then((dataUrl) => {
+        if (mounted) setQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (mounted) setQrDataUrl('');
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [directUrl, showQr]);
+
+  const copyValue = async (text: string, key: string, successText: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 2200);
+      onNotify(successText, 'success');
+    } catch {
+      onNotify('Selecione e copie o link manualmente no campo exibido.', 'info');
+    }
+  };
+
+  const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(
+    `Acesse o sistema da ${schoolName} diretamente neste dispositivo:\n${directUrl}`
+  )}`;
+
+  const vercelEnvSnippet = [
+    `GAS_WEBAPP_URL="${effectiveUrl || 'https://script.google.com/macros/s/SEU_ID/exec'}"`,
+    `DRIVE_API_SECRET="SUA_CHAVE_SECRETA_DO_APPS_SCRIPT"`,
+  ].join('\n');
+
+  return (
+    <div className="p-6 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+        <div className="flex items-start gap-3">
+          <div className="w-11 h-11 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+            <Smartphone className="w-5 h-5 text-emerald-400" />
+          </div>
+          <div>
+            <h3 className="font-bold text-base text-slate-900 tracking-tight">
+              Link Direto para Abrir em Outros Dispositivos &amp; Celular
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Abra o sistema no celular, tablet ou outro computador já apontando para o mesmo Script, Planilha Sheets e Google Drive.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenInstallPopup && (
+            <button
+              type="button"
+              onClick={onOpenInstallPopup}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition"
+            >
+              Popup de Instalação PWA
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowQr((v) => !v)}
+            className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            <span>{showQr ? 'Ocultar QR Code' : 'Mostrar QR Code'}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className={`${showQr ? 'lg:col-span-8' : 'lg:col-span-12'} space-y-4`}>
+          {/* Destination selector */}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-bold text-slate-500 uppercase tracking-wider text-[11px] mr-1">
+              Destino do Link:
+            </span>
+            {(
+              [
+                { id: 'app', label: 'Abertura Direta do Sistema' },
+                { id: 'cadastro', label: 'Tela de Criar Login (1º Acesso)' },
+                { id: 'dados', label: 'Aba Dados (Configuração Rápida)' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setTargetDestination(opt.id)}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition whitespace-nowrap ${
+                  targetDestination === opt.id
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Direct Link Box */}
+          <div className="space-y-2">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+              Link Direto Multi-Dispositivo
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  readOnly
+                  value={directUrl}
+                  onClick={(e) => (e.target as HTMLInputElement).select()}
+                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-800 focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  copyValue(
+                    directUrl,
+                    'direct',
+                    'Link direto copiado! Abra no celular ou outro computador.'
+                  )
+                }
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
+              >
+                {copiedKey === 'direct' ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedKey === 'direct' ? 'Copiado!' : 'Copiar Link'}</span>
+              </button>
+
+              <a
+                href={whatsappShareUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Enviar WhatsApp</span>
+              </a>
+            </div>
+          </div>
+
+          {/* Toggle & Security Notice */}
+          <div className="flex flex-col gap-2 text-xs text-slate-600">
+            {effectiveUrl ? (
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={embedGasInLink}
+                  onChange={(e) => setEmbedGasInLink(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600"
+                />
+                <span>
+                  Incorporar URL pública <code className="font-mono">/exec</code> do Google Apps Script no link para auto-conectar novos aparelhos instantaneamente
+                </span>
+              </label>
+            ) : (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-2">
+                <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  Cole e teste a URL <code className="font-mono">/exec</code> acima para que o link direto já sincronize automaticamente com seu Google Sheets &amp; Drive em outros aparelhos.
+                </span>
+              </div>
+            )}
+
+            <p className="text-[11px] text-slate-500">
+              Por segurança, o <code className="font-mono">API_SECRET</code> nunca é colocado na URL. Para autenticação automática em qualquer navegador sem precisar do parâmetro <code className="font-mono">?gas=</code>, configure as variáveis abaixo na Vercel:
+            </p>
+          </div>
+
+          {/* Quick External Cloud Links + Vercel Env Helper */}
+          <div className="pt-2 flex flex-wrap items-center gap-2 text-xs">
+            {spreadsheetUrl && (
+              <a
+                href={spreadsheetUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Link Google Sheets</span>
+              </a>
+            )}
+            {driveRootUrl && (
+              <a
+                href={driveRootUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Link Pasta Google Drive</span>
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                copyValue(
+                  vercelEnvSnippet,
+                  'env',
+                  'Variáveis GAS_WEBAPP_URL e DRIVE_API_SECRET copiadas para colar na Vercel!'
+                )
+              }
+              className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {copiedKey === 'env' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+              )}
+              <span>Copiar Env para Vercel</span>
+            </button>
+          </div>
+        </div>
+
+        {/* QR Code Column */}
+        {showQr && (
+          <div className="lg:col-span-4 p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col items-center text-center space-y-2.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Escaneie no Celular
+            </span>
+            {qrDataUrl ? (
+              <img
+                src={qrDataUrl}
+                alt="QR Code do Link Direto para Outros Dispositivos"
+                className="w-40 h-40 rounded-lg border border-slate-200 bg-white p-1.5"
+              />
+            ) : (
+              <div className="w-40 h-40 rounded-lg border border-dashed border-slate-300 bg-white flex items-center justify-center text-xs text-slate-400">
+                Gerando QR...
+              </div>
+            )}
+            <p className="text-[11px] text-slate-500 leading-relaxed max-w-52">
+              Aponte a câmera do celular para abrir o aplicativo e instalar direto na tela inicial.
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -23,6 +23,7 @@ import { FinanceiroPage } from './components/financeiro/FinanceiroPage';
 import { Configuracoes } from './components/configuracoes/Configuracoes';
 import { ColaboradoresRH } from './components/rh/ColaboradoresRH';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
+import { FirstOpenInstallModal } from './components/pwa/FirstOpenInstallModal';
 import { AuthPortal } from './components/auth/AuthPortal';
 import {
   AuthBootstrapStatus,
@@ -98,7 +99,10 @@ export default function App() {
 
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [secretariaInitialTab, setSecretariaInitialTab] = useState(0);
-  const [configInitialTab, setConfigInitialTab] = useState<'modulos' | 'rbac' | 'bd' | 'acessos'>('modulos');
+  const [configInitialTab, setConfigInitialTab] = useState<'modulos' | 'rbac' | 'dados' | 'acessos'>(
+    () => urlInviteInfo.initialConfigTab || 'modulos'
+  );
+  const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
 
   const [activeBillet, setActiveBillet] = useState<Billet | null>(null);
   const [activeContract, setActiveContract] = useState<Contract | null>(null);
@@ -152,6 +156,13 @@ export default function App() {
               userAccounts: sessionRes.userAccounts,
               inviteLinks: sessionRes.inviteLinks,
             });
+          }
+          if (
+            urlInviteInfo.initialConfigTab &&
+            (ROLE_ALLOWED_ROUTES[sessionRes.user.role] || []).includes('/configuracoes')
+          ) {
+            setConfigInitialTab(urlInviteInfo.initialConfigTab);
+            setCurrentRoute('/configuracoes');
           }
         }
       } finally {
@@ -213,25 +224,38 @@ export default function App() {
   if (!sessionUser) {
     const rawPath = typeof window !== 'undefined' ? window.location.pathname : '/';
     return (
-      <AuthPortal
-        schoolInfo={store.schoolInfo}
-        authStatus={authStatus}
-        loadingStatus={authChecking}
-        initialInviteCode={urlInviteInfo.inviteCode}
-        initialMode={rawPath === '/cadastro' ? 'register' : 'login'}
-        gasLinkedFromUrl={urlInviteInfo.gasLinkedFromUrl}
-        onRefreshStatus={refreshAuthStatus}
-        onNavigateExternalEnroll={() => navigate('/estudante/matricula')}
-        onAuthenticated={({ user, userAccounts, inviteLinks }) => {
-          setSessionUser(user);
-          store.setCurrentUser(user);
-          if (userAccounts || inviteLinks) {
-            store.setAuthCollections({ userAccounts, inviteLinks }, true);
-          }
-          const targetRoute = ROLE_DEFAULT_ROUTE[user.role] || '/';
-          navigate(targetRoute);
-        }}
-      />
+      <>
+        <AuthPortal
+          schoolInfo={store.schoolInfo}
+          authStatus={authStatus}
+          loadingStatus={authChecking}
+          initialInviteCode={urlInviteInfo.inviteCode}
+          initialMode={rawPath === '/cadastro' ? 'register' : 'login'}
+          gasLinkedFromUrl={urlInviteInfo.gasLinkedFromUrl}
+          onRefreshStatus={refreshAuthStatus}
+          onNavigateExternalEnroll={() => navigate('/estudante/matricula')}
+          onAuthenticated={({ user, userAccounts, inviteLinks }) => {
+            setSessionUser(user);
+            store.setCurrentUser(user);
+            if (userAccounts || inviteLinks) {
+              store.setAuthCollections({ userAccounts, inviteLinks }, true);
+            }
+            const allowedForUser = ROLE_ALLOWED_ROUTES[user.role] || ['/'];
+            if (urlInviteInfo.initialConfigTab && allowedForUser.includes('/configuracoes')) {
+              setConfigInitialTab(urlInviteInfo.initialConfigTab);
+              navigate('/configuracoes');
+            } else {
+              const targetRoute = ROLE_DEFAULT_ROUTE[user.role] || '/';
+              navigate(targetRoute);
+            }
+          }}
+        />
+        <FirstOpenInstallModal
+          schoolInfo={store.schoolInfo}
+          forceOpen={isInstallModalOpen}
+          onCloseManual={() => setIsInstallModalOpen(false)}
+        />
+      </>
     );
   }
 
@@ -269,10 +293,11 @@ export default function App() {
         }}
         onLogout={handleLogout}
         onOpenAccessManagement={handleOpenAccessManagement}
+        onOpenInstallModal={() => setIsInstallModalOpen(true)}
         onMarkNotificationRead={(id) => store.markNotificationRead(id)}
         onClearNotifications={() => store.clearNotifications()}
         onNavigate={(r) => {
-          if (r === '/configuracoes') setConfigInitialTab('modulos');
+          if (r === '/configuracoes') setConfigInitialTab('dados');
           navigate(r);
         }}
       />
@@ -282,7 +307,7 @@ export default function App() {
       <AreaHeaderBar
         currentRoute={currentRoute}
         onNavigate={(r) => {
-          if (r === '/configuracoes') setConfigInitialTab('modulos');
+          if (r === '/configuracoes') setConfigInitialTab('dados');
           navigate(r);
         }}
         currentUser={store.currentUser}
@@ -293,7 +318,7 @@ export default function App() {
         onClose={() => setIsDrawerOpen(false)}
         currentRoute={currentRoute}
         onNavigate={(r) => {
-          if (r === '/configuracoes') setConfigInitialTab('modulos');
+          if (r === '/configuracoes') setConfigInitialTab('dados');
           navigate(r);
         }}
         currentUser={store.currentUser}
@@ -566,6 +591,7 @@ export default function App() {
             onNavigate={navigate}
             initialTab={configInitialTab}
             sessionRole={sessionUser.role}
+            onOpenInstallPopup={() => setIsInstallModalOpen(true)}
           />
         )}
       </main>
@@ -683,6 +709,11 @@ export default function App() {
           </div>
         </div>
       </footer>
+      <FirstOpenInstallModal
+        schoolInfo={store.schoolInfo}
+        forceOpen={isInstallModalOpen}
+        onCloseManual={() => setIsInstallModalOpen(false)}
+      />
     </div>
   );
 }

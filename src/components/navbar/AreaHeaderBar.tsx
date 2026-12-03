@@ -101,7 +101,7 @@ export const AreaHeaderBar: React.FC<Props> = ({
       label: 'Configurações',
       route: '/configuracoes',
       icon: Settings,
-      badge: 'Módulos & BD',
+      badge: 'Dados & Acessos',
       roles: ['master', 'secretaria', 'comercial', 'marketing'],
       accentColor: 'border-slate-500 text-slate-600',
     },

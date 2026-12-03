@@ -31,6 +31,7 @@ interface Props {
   onResetData: () => void;
   onLogout: () => void;
   onOpenAccessManagement?: () => void;
+  onOpenInstallModal?: () => void;
   onMarkNotificationRead: (id: string) => void;
   onClearNotifications: () => void;
   onNavigate: (route: string) => void;
@@ -46,6 +47,7 @@ export const Navbar: React.FC<Props> = ({
   onResetData,
   onLogout,
   onOpenAccessManagement,
+  onOpenInstallModal,
   onMarkNotificationRead,
   onClearNotifications,
   onNavigate,
@@ -167,8 +169,8 @@ export const Navbar: React.FC<Props> = ({
 
           {/* Right: Quick Links, Notifications, Profile */}
           <div className="flex items-center space-x-2 sm:space-x-4">
-            {/* PWA Install CTA (visible when installable) */}
-            <PWAInstallButton />
+            {/* PWA Install CTA */}
+            <PWAInstallButton onOpenGuide={onOpenInstallModal} />
 
             {/* Direct Link to External Enrollment */}
             <button

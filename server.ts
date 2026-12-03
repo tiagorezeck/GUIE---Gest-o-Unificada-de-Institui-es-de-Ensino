@@ -44,10 +44,19 @@ if (process.env.NODE_ENV !== 'production') {
         if (!cachedNoHmrClient) {
           const transformed = await vite.transformRequest('/@vite/client');
           if (transformed?.code) {
-            cachedNoHmrClient = transformed.code.replace(
-              'transport.connect(createHMRHandler(handleMessage));',
-              '/* HMR WebSocket disabled via DISABLE_HMR=true */'
-            );
+            cachedNoHmrClient = transformed.code
+              .replace(
+                'transport.connect(createHMRHandler(handleMessage));',
+                '/* HMR WebSocket disabled via DISABLE_HMR=true */'
+              )
+              .replaceAll(
+                'else throw new SendBeforeConnectError("send was called before connect");',
+                'else return;'
+              )
+              .replaceAll(
+                'else throw new SendBeforeConnectError("invoke was called before connect");',
+                'else return;'
+              );
           }
         }
         if (cachedNoHmrClient) {

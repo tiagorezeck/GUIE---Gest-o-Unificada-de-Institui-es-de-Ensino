@@ -2,11 +2,16 @@ import React, { useState } from 'react';
 import { Download, Share, X } from 'lucide-react';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 
-export const PWAInstallButton: React.FC = () => {
-  const { canInstallNative, canShowIosHint, install } = usePWAInstall();
+interface PWAInstallButtonProps {
+  onOpenGuide?: () => void;
+}
+
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ onOpenGuide }) => {
+  const { canInstallNative, canShowIosHint, isInstalled, install } = usePWAInstall();
   const [showIosGuide, setShowIosGuide] = useState(false);
 
-  if (!canInstallNative && !canShowIosHint) return null;
+  if (isInstalled) return null;
+  if (!canInstallNative && !canShowIosHint && !onOpenGuide) return null;
 
   return (
     <div className="relative">
@@ -15,6 +20,8 @@ export const PWAInstallButton: React.FC = () => {
         onClick={() => {
           if (canInstallNative) {
             install().catch(() => {});
+          } else if (onOpenGuide) {
+            onOpenGuide();
           } else {
             setShowIosGuide((prev) => !prev);
           }

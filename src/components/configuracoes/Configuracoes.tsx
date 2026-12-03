@@ -76,12 +76,16 @@ import {
   useOfflineStorageStatus,
 } from '../../services/offlineStorage';
 import { UserAccessManagementTab } from './UserAccessManagementTab';
+import { DirectDeviceLinkPanel } from './DirectDeviceLinkPanel';
 import { syncAuthStoreToDrive } from '../../services/authService';
+
+export type ConfigTabId = 'modulos' | 'rbac' | 'dados' | 'acessos';
 
 interface ConfiguracoesProps {
   onNavigate?: (route: string) => void;
-  initialTab?: 'modulos' | 'rbac' | 'bd' | 'acessos';
+  initialTab?: ConfigTabId | 'bd';
   sessionRole?: import('../../types').UserProfile['role'];
+  onOpenInstallPopup?: () => void;
 }
 
 interface ModuleToggle {
@@ -99,21 +103,26 @@ interface RolePermission {
   modules: Record<string, boolean>;
 }
 
+const normalizeConfigTab = (tab?: string): ConfigTabId => {
+  if (tab === 'bd' || tab === 'dados') return 'dados';
+  if (tab === 'rbac' || tab === 'acessos') return tab;
+  return 'modulos';
+};
+
 export const Configuracoes: React.FC<ConfiguracoesProps> = ({
   onNavigate,
   initialTab,
   sessionRole,
+  onOpenInstallPopup,
 }) => {
   const store = useSchoolStore();
-  const [activeTab, setActiveTab] = useState<'modulos' | 'rbac' | 'bd' | 'acessos'>(
-    initialTab || 'modulos'
-  );
+  const [activeTab, setActiveTab] = useState<ConfigTabId>(() => normalizeConfigTab(initialTab));
   const [searchTerm, setSearchTerm] = useState('');
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
 
   React.useEffect(() => {
-    if (initialTab) setActiveTab(initialTab);
+    if (initialTab) setActiveTab(normalizeConfigTab(initialTab));
   }, [initialTab]);
 
   // Google Workspace Engine v2.1-Fast State
@@ -722,15 +731,15 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
           </button>
 
           <button
-            onClick={() => setActiveTab('bd')}
+            onClick={() => setActiveTab('dados')}
             className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition whitespace-nowrap shrink-0 ${
-              activeTab === 'bd'
+              activeTab === 'dados'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
             <Database className="w-4 h-4" />
-            <span>3. Banco de Dados (BD)</span>
+            <span>3. Dados (Script, Sheets, Drive & Local)</span>
           </button>
 
           <button
@@ -939,8 +948,8 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
         </div>
       )}
 
-      {/* TAB 3: BANCO DE DADOS (BD) */}
-      {activeTab === 'bd' && (
+      {/* TAB 3: DADOS (SCRIPT, SHEETS, DRIVE & LOCAL) */}
+      {activeTab === 'dados' && (
         <div className="space-y-6">
           {/* Summary Cards */}
           <div>
@@ -1229,6 +1238,15 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
               </div>
             </div>
           </div>
+
+          <DirectDeviceLinkPanel
+            schoolName={store.schoolInfo.name}
+            appsScriptUrl={appsScriptUrl}
+            spreadsheetUrl={driveConfig.spreadsheetUrl}
+            driveRootUrl={driveConfig.folders?.rootUrl}
+            onNotify={(text, type) => showNotification(text, type || 'info')}
+            onOpenInstallPopup={onOpenInstallPopup}
+          />
 
           {/* ARMAZENAMENTO OFFLINE NO DISPOSITIVO (PC C:\ / CELULAR COFRE OPFS) */}
           <div className="p-6 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-5">
