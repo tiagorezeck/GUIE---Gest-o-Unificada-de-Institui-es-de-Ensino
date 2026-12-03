@@ -30,7 +30,10 @@ import {
   StopCircle,
   PlayCircle,
   RefreshCw,
-  Award
+  Award,
+  ExternalLink,
+  Navigation,
+  XCircle
 } from 'lucide-react';
 import { 
   Colaborador, 
@@ -39,17 +42,25 @@ import {
   ClassItem, 
   CargoRH, 
   PontoPausa,
+  PontoAdjustmentRequest,
   SchoolInfo 
 } from '../../types';
 import { maskCPF, maskPhone, formatCurrencyBRL } from '../../utils/masks';
+import {
+  calculateDistanceMeters,
+  formatDistanceLabel,
+  getCurrentBrowserPosition,
+} from '../../utils/geo';
 import { toast } from 'sonner';
 import { ReciboDocenteModal } from './ReciboDocenteModal';
 import { attachPatchTargetToQueuedMedia, saveMediaOfflineFirst } from '../../services/offlineStorage';
 import { ResolvedImage } from '../shared/ResolvedImage';
+import { DigitalSignaturePad } from '../shared/DigitalSignaturePad';
 
 interface ColaboradoresRHProps {
   colaboradores: Colaborador[];
   pontos: PontoRecord[];
+  pontoAdjustments?: PontoAdjustmentRequest[];
   ocorrenciasRH: OcorrenciaRH[];
   cargosRH?: CargoRH[];
   schoolInfo?: SchoolInfo;
@@ -78,11 +89,25 @@ interface ColaboradoresRHProps {
   onIniciarPausaPonto?: (pontoId: string, tipo: PontoPausa['tipo'], motivo?: string) => void;
   onFinalizarPausaPonto?: (pontoId: string, pausaId: string) => void;
   onFecharPontoColaborador?: (pontoId: string, realEndTime?: string, notes?: string) => void;
+  onUpdateSchoolInfo?: (info: Partial<SchoolInfo>) => void;
+  onReviewPontoAdjustment?: (
+    requestId: string,
+    decision: 'Aprovado' | 'Recusado',
+    reviewerName: string,
+    options?: {
+      reviewNotes?: string;
+      approvedStartTime?: string;
+      approvedEndTime?: string;
+      discountMinutes?: number;
+    }
+  ) => void;
+  onOpenStandalonePonto?: () => void;
 }
 
 export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   colaboradores,
   pontos,
+  pontoAdjustments = [],
   ocorrenciasRH,
   cargosRH = [],
   schoolInfo = {
@@ -113,6 +138,9 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   onIniciarPausaPonto,
   onFinalizarPausaPonto,
   onFecharPontoColaborador,
+  onUpdateSchoolInfo,
+  onReviewPontoAdjustment,
+  onOpenStandalonePonto,
 }) => {
   const [activeTab, setActiveTab] = useState<'colaboradores' | 'pontos' | 'fechamento' | 'ocorrencias' | 'cargos'>('colaboradores');
 
@@ -145,6 +173,9 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   const [status, setStatus] = useState<Colaborador['status']>('Ativo');
   const [avatar, setAvatar] = useState('');
   const [notes, setNotes] = useState('');
+  const [signatureDataUrl, setSignatureDataUrl] = useState('');
+  const [signatureEnabled, setSignatureEnabled] = useState(false);
+  const [showColabSignPad, setShowColabSignPad] = useState(false);
 
   // Câmera ao vivo para foto
   const [showCameraModal, setShowCameraModal] = useState(false);
@@ -201,6 +232,33 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   const [fechamentoMes, setFechamentoMes] = useState<string>(new Date().toISOString().slice(0, 7)); // YYYY-MM
   const [reciboTargetColab, setReciboTargetColab] = useState<Colaborador | null>(null);
 
+  // Configuração da Cerca GPS da Escola (Ponto)
+  const [showGeoConfig, setShowGeoConfig] = useState(false);
+  const [geoEnabled, setGeoEnabled] = useState<boolean>(Boolean(schoolInfo.pontoGeofence?.enabled));
+  const [geoLat, setGeoLat] = useState<string>(
+    schoolInfo.pontoGeofence?.latitude !== undefined ? String(schoolInfo.pontoGeofence.latitude) : ''
+  );
+  const [geoLng, setGeoLng] = useState<string>(
+    schoolInfo.pontoGeofence?.longitude !== undefined ? String(schoolInfo.pontoGeofence.longitude) : ''
+  );
+  const [geoRadius, setGeoRadius] = useState<string>(
+    String(schoolInfo.pontoGeofence?.radiusMeters || 150)
+  );
+  const [geoLabel, setGeoLabel] = useState<string>(
+    schoolInfo.pontoGeofence?.addressLabel || schoolInfo.address || schoolInfo.name
+  );
+  const [capturingSchoolGps, setCapturingSchoolGps] = useState(false);
+
+  useEffect(() => {
+    if (schoolInfo.pontoGeofence) {
+      setGeoEnabled(Boolean(schoolInfo.pontoGeofence.enabled));
+      setGeoLat(String(schoolInfo.pontoGeofence.latitude));
+      setGeoLng(String(schoolInfo.pontoGeofence.longitude));
+      setGeoRadius(String(schoolInfo.pontoGeofence.radiusMeters || 150));
+      setGeoLabel(schoolInfo.pontoGeofence.addressLabel || schoolInfo.address || schoolInfo.name);
+    }
+  }, [schoolInfo.pontoGeofence]);
+
   // Limpeza da câmera ao fechar modal
   useEffect(() => {
     if (!showCameraModal && cameraStream) {
@@ -230,6 +288,9 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     setStatus('Ativo');
     setAvatar('');
     setNotes('');
+    setSignatureDataUrl('');
+    setSignatureEnabled(false);
+    setShowColabSignPad(false);
     setEditingColab(null);
   };
 
@@ -254,6 +315,9 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     setStatus(colab.status);
     setAvatar(colab.avatar || '');
     setNotes(colab.notes || '');
+    setSignatureDataUrl(colab.signatureDataUrl || '');
+    setSignatureEnabled(Boolean(colab.signatureEnabled && colab.signatureDataUrl));
+    setShowColabSignPad(false);
     setShowAddModal(true);
   };
 
@@ -350,6 +414,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
       hireDate,
       status,
       avatar: avatar.trim() || undefined,
+      signatureDataUrl: signatureDataUrl || undefined,
+      signatureEnabled: Boolean(signatureDataUrl && signatureEnabled),
       notes: notes.trim(),
     };
 
@@ -379,42 +445,99 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     resetColabForm();
   };
 
-  // Bater Ponto Presencial com GPS
-  const handleBaterPontoGPS = (colab: Colaborador) => {
-    setIsGettingLocation(true);
-    const toastId = toast.loading(`Obtendo localização GPS para ${colab.name}...`);
+  const handleCaptureSchoolGps = async () => {
+    setCapturingSchoolGps(true);
+    try {
+      const pos = await getCurrentBrowserPosition(10000);
+      setGeoLat(pos.latitude.toFixed(6));
+      setGeoLng(pos.longitude.toFixed(6));
+      setGeoEnabled(true);
+      if (!geoLabel.trim()) setGeoLabel(schoolInfo.address || schoolInfo.name);
+      toast.success('Coordenadas GPS da escola capturadas! Clique em Salvar Localização.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Não foi possível capturar o GPS atual.');
+    } finally {
+      setCapturingSchoolGps(false);
+    }
+  };
 
-    if (!('geolocation' in navigator)) {
-      toast.dismiss(toastId);
-      setIsGettingLocation(false);
-      registrarPontoComGPS(colab, undefined, undefined, 'Sem GPS', 'Local Externo');
+  const handleSaveSchoolGeofence = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateSchoolInfo) return;
+    const lat = Number(String(geoLat).replace(',', '.'));
+    const lng = Number(String(geoLng).replace(',', '.'));
+    const radius = Math.max(20, Number(geoRadius) || 150);
+
+    if (geoEnabled && (!Number.isFinite(lat) || !Number.isFinite(lng) || geoLat.trim() === '' || geoLng.trim() === '')) {
+      toast.error('Informe latitude e longitude válidas ou clique em Usar GPS Atual.');
       return;
     }
 
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setIsGettingLocation(false);
-        toast.dismiss(toastId);
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
-        // Referência da escola: aprox -23.5614, -46.6558 (Paulista)
-        const dist = Math.sqrt(Math.pow(lat - (-23.5614), 2) + Math.pow(lng - (-46.6558), 2));
-        const statusLocal = dist < 0.05 ? 'Escola Confirmada' : 'GPS Registrado';
-        const nomeLocal = statusLocal === 'Escola Confirmada' 
-          ? 'Sede LearnUp - Av. Paulista, 1420' 
-          : `GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
-
-        registrarPontoComGPS(colab, lat, lng, nomeLocal, statusLocal);
+    onUpdateSchoolInfo({
+      pontoGeofence: {
+        enabled: geoEnabled,
+        latitude: Number.isFinite(lat) ? lat : 0,
+        longitude: Number.isFinite(lng) ? lng : 0,
+        radiusMeters: radius,
+        addressLabel: geoLabel.trim() || schoolInfo.address || schoolInfo.name,
+        updatedAt: new Date().toISOString(),
+        updatedBy: currentUser.name,
       },
-      (err) => {
-        setIsGettingLocation(false);
-        toast.dismiss(toastId);
-        console.warn('Geolocation warning', err);
-        toast.warning('Não foi possível obter o GPS preciso. Ponto registrado como presencial.');
-        registrarPontoComGPS(colab, -23.5614, -46.6558, 'Sede LearnUp (Presencial)', 'Escola Confirmada');
-      },
-      { timeout: 8000, enableHighAccuracy: true }
+    });
+    toast.success(
+      geoEnabled
+        ? `Cerca GPS ativada (${radius} m em torno de ${geoLabel || schoolInfo.name})!`
+        : 'Validação estrita por cerca GPS desativada.'
     );
+    setShowGeoConfig(false);
+  };
+
+  // Bater Ponto Presencial com GPS (usando cerca configurada da escola)
+  const handleBaterPontoGPS = async (colab: Colaborador) => {
+    setIsGettingLocation(true);
+    const toastId = toast.loading(`Obtendo localização GPS para ${colab.name}...`);
+    const fence = schoolInfo.pontoGeofence;
+
+    try {
+      const pos = await getCurrentBrowserPosition(9000);
+      toast.dismiss(toastId);
+      setIsGettingLocation(false);
+
+      if (fence?.enabled) {
+        const dist = calculateDistanceMeters(pos.latitude, pos.longitude, fence.latitude, fence.longitude);
+        const maxRadius = fence.radiusMeters || 150;
+        if (dist > maxRadius) {
+          toast.error(
+            `Localização a ${formatDistanceLabel(dist)} da escola (limite: ${maxRadius} m). Solicite ajuste manual pelo gestor.`
+          );
+          return;
+        }
+        registrarPontoComGPS(
+          colab,
+          pos.latitude,
+          pos.longitude,
+          `${fence.addressLabel || schoolInfo.name} (${formatDistanceLabel(dist)})`,
+          'Escola Confirmada'
+        );
+      } else {
+        registrarPontoComGPS(
+          colab,
+          pos.latitude,
+          pos.longitude,
+          `GPS (${pos.latitude.toFixed(4)}, ${pos.longitude.toFixed(4)})`,
+          'GPS Registrado'
+        );
+      }
+    } catch (err: any) {
+      toast.dismiss(toastId);
+      setIsGettingLocation(false);
+      if (fence?.enabled) {
+        toast.error(err?.message || 'GPS obrigatório ativo: habilite a localização ou use Ponto Manual (Gestor).');
+        return;
+      }
+      toast.warning('GPS indisponível. Ponto registrado como presencial.');
+      registrarPontoComGPS(colab, undefined, undefined, schoolInfo.address || 'Sede da Escola', 'Sem Localização');
+    }
   };
 
   const registrarPontoComGPS = (
@@ -465,11 +588,29 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   };
 
   // Encerrar Ponto do Colaborador
-  const handleFecharPontoHoje = (p: PontoRecord) => {
+  const handleFecharPontoHoje = async (p: PontoRecord) => {
     if (!onFecharPontoColaborador) return;
+    const fence = schoolInfo.pontoGeofence;
+    let closeLocNote = '';
+
+    if (fence?.enabled && currentUser.role !== 'master') {
+      try {
+        const pos = await getCurrentBrowserPosition(8000);
+        const dist = calculateDistanceMeters(pos.latitude, pos.longitude, fence.latitude, fence.longitude);
+        if (dist > (fence.radiusMeters || 150)) {
+          toast.error(`Fora da escola (${formatDistanceLabel(dist)}). Use Solicitar Ajuste ao Administrador.`);
+          return;
+        }
+        closeLocNote = ` (GPS ${formatDistanceLabel(dist)})`;
+      } catch (err: any) {
+        toast.error(err?.message || 'Ative o GPS para fechar o ponto ou solicite ajuste ao Administrador.');
+        return;
+      }
+    }
+
     const now = new Date();
     const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    onFecharPontoColaborador(p.id, timeStr, `Expediente encerrado pelo colaborador às ${timeStr}.`);
+    onFecharPontoColaborador(p.id, timeStr, `Expediente encerrado às ${timeStr}${closeLocNote}.`);
     toast.success(`Ponto finalizado com sucesso às ${timeStr}!`);
   };
 
@@ -537,7 +678,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     return colaboradores.filter((c) => {
       const matchSearch =
         c.name.toLowerCase().includes(searchColab.toLowerCase()) ||
-        c.email.toLowerCase().includes(searchColab.toLowerCase()) ||
+        (c.email || '').toLowerCase().includes(searchColab.toLowerCase()) ||
         c.jobTitle.toLowerCase().includes(searchColab.toLowerCase()) ||
         c.cpf.includes(searchColab);
 
@@ -574,25 +715,50 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     });
   }, [colaboradores]);
 
+  const pendingAdjustments = useMemo(
+    () => (pontoAdjustments || []).filter((a) => a.status === 'Pendente'),
+    [pontoAdjustments]
+  );
+
   return (
     <div className="space-y-6">
       {/* Header do Módulo Time */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-6 rounded-3xl text-white shadow-xl relative overflow-hidden">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-4 sm:p-6 rounded-3xl text-white shadow-xl relative overflow-hidden">
         <div className="relative z-10">
           <div className="flex items-center space-x-2 text-cyan-400 font-semibold text-xs uppercase tracking-wider mb-1">
             <UserCheck className="w-4 h-4" />
             <span>Módulo de Gestão de Pessoas</span>
           </div>
-          <h1 className="text-3xl font-black tracking-tight text-white flex items-center gap-2">
+          <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white flex items-center gap-2">
             Time
           </h1>
           <p className="text-slate-300 text-xs mt-1 max-w-2xl leading-relaxed">
-            Gestão de colaboradores, registro de ponto com validação por GPS, controle de pausas, 
-            cargos dinâmicos e fechamento automático com emissão de recibo discriminado para docentes e freelancers.
+            Gestão de colaboradores, registro de ponto com validação por GPS da escola, controle de pausas, 
+            aprovação de ajustes e fechamento com recibo discriminado.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 relative z-10">
+          {onOpenStandalonePonto && (
+            <button
+              type="button"
+              onClick={onOpenStandalonePonto}
+              className="flex items-center space-x-1.5 px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-md"
+            >
+              <Clock className="w-4 h-4" />
+              <span>Abrir Portal do Ponto</span>
+            </button>
+          )}
+          <a
+            href="/ponto?app=ponto"
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center space-x-1.5 px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-bold transition border border-white/20"
+            title="Abrir Portal do Ponto em nova guia para instalar separado"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">App Ponto</span>
+          </a>
           <button
             onClick={() => {
               resetColabForm();
@@ -670,14 +836,19 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         {/* Navigation Tabs Header */}
         <div className="p-4 sm:p-5 border-b border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex flex-wrap gap-2">
+          <div className="flex items-center gap-2 overflow-x-auto subtle-scrollbar pb-1">
             {[
               { id: 'colaboradores', label: 'Equipe & Colaboradores', icon: Users },
               { 
                 id: 'pontos', 
-                label: 'Espelho de Ponto (GPS & Pausas)', 
+                label: 'Espelho de Ponto (GPS & Ajustes)', 
                 icon: Clock, 
-                badge: pontosEmAndamento.length > 0 ? `${pontosEmAndamento.length} abertos` : undefined 
+                badge:
+                  pendingAdjustments.length > 0
+                    ? `${pendingAdjustments.length} pedido(s)`
+                    : pontosEmAndamento.length > 0
+                    ? `${pontosEmAndamento.length} abertos`
+                    : undefined 
               },
               { id: 'fechamento', label: 'Fechamento & Recibos Docentes', icon: FileText, highlight: true },
               { id: 'ocorrencias', label: 'Faltas & Ocorrências', icon: AlertTriangle },
@@ -837,9 +1008,24 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                             <p className="text-xs font-semibold text-slate-600 mt-0.5 line-clamp-1">
                               {colab.jobTitle}
                             </p>
-                            <span className="inline-block mt-1 px-2 py-0.5 bg-slate-100 text-slate-600 text-[10px] font-bold rounded-md">
-                              {colab.department}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                              <span className="inline-block px-2 py-0.5 bg-slate-100 text-slate-600 text-[10px] font-bold rounded-md">
+                                {colab.department}
+                              </span>
+                              {(colab.role === 'comercial' || colab.signatureDataUrl) && (
+                                <span
+                                  className={`inline-block px-2 py-0.5 text-[10px] font-bold rounded-md ${
+                                    colab.signatureEnabled && colab.signatureDataUrl
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {colab.signatureEnabled && colab.signatureDataUrl
+                                    ? 'Habilitado p/ Contratos'
+                                    : 'Assinatura Pendente'}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
 
@@ -942,9 +1128,212 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
           </div>
         )}
 
-        {/* TAB 2: ESPELHO DE PONTO & AUDITORIA DE AULAS */}
+        {/* TAB 2: ESPELHO DE PONTO, CERCA GPS DA ESCOLA & PEDIDOS DE AJUSTE */}
         {activeTab === 'pontos' && (
-          <div className="p-5 space-y-4">
+          <div className="p-4 sm:p-5 space-y-5">
+            {/* Localização da Escola (Geofence Config) */}
+            <div className="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                    <Navigation className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-xs sm:text-sm text-slate-900">
+                      Localização da Escola para Ponto Eletrônico (GPS)
+                    </h3>
+                    <p className="text-[11px] text-slate-600">
+                      {schoolInfo.pontoGeofence?.enabled
+                        ? `Ativa • Raio de ${schoolInfo.pontoGeofence.radiusMeters} m em ${schoolInfo.pontoGeofence.addressLabel || schoolInfo.address} (${schoolInfo.pontoGeofence.latitude.toFixed(5)}, ${schoolInfo.pontoGeofence.longitude.toFixed(5)})`
+                        : 'Defina as coordenadas da escola para impedir que pontos sejam abertos ou fechados fora do local.'}
+                    </p>
+                  </div>
+                </div>
+
+                {onUpdateSchoolInfo && (
+                  <button
+                    type="button"
+                    onClick={() => setShowGeoConfig((prev) => !prev)}
+                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition"
+                  >
+                    {showGeoConfig ? 'Ocultar Mapa/GPS' : 'Configurar Local da Escola'}
+                  </button>
+                )}
+              </div>
+
+              {showGeoConfig && onUpdateSchoolInfo && (
+                <form
+                  onSubmit={handleSaveSchoolGeofence}
+                  className="bg-white rounded-2xl border border-indigo-100 p-4 space-y-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={geoEnabled}
+                        onChange={(e) => setGeoEnabled(e.target.checked)}
+                        className="rounded text-indigo-600 h-4 w-4"
+                      />
+                      <span>Exigir que o colaborador esteja dentro do raio da escola ao abrir/fechar ponto</span>
+                    </label>
+
+                    <button
+                      type="button"
+                      disabled={capturingSchoolGps}
+                      onClick={handleCaptureSchoolGps}
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg font-bold flex items-center gap-1.5"
+                    >
+                      <MapPin className="w-3.5 h-3.5" />
+                      <span>{capturingSchoolGps ? 'Obtendo GPS...' : 'Usar Minha Localização Atual como Escola'}</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Latitude</label>
+                      <input
+                        type="text"
+                        value={geoLat}
+                        onChange={(e) => setGeoLat(e.target.value)}
+                        placeholder="-23.561400"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Longitude</label>
+                      <input
+                        type="text"
+                        value={geoLng}
+                        onChange={(e) => setGeoLng(e.target.value)}
+                        placeholder="-46.655800"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Raio Permitido (metros)</label>
+                      <input
+                        type="number"
+                        min={20}
+                        max={5000}
+                        value={geoRadius}
+                        onChange={(e) => setGeoRadius(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Nome / Endereço da Sede</label>
+                      <input
+                        type="text"
+                        value={geoLabel}
+                        onChange={(e) => setGeoLabel(e.target.value)}
+                        placeholder="Sede da Escola"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowGeoConfig(false)}
+                      className="px-3.5 py-2 border border-slate-300 rounded-xl font-semibold text-slate-700"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold"
+                    >
+                      Salvar Localização da Escola
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+
+            {/* Solicitações de Ajuste Enviadas pela Equipe */}
+            {pontoAdjustments.length > 0 && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold text-xs sm:text-sm text-amber-950 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600" />
+                    <span>
+                      Solicitações de Ajuste de Ponto ({pendingAdjustments.length} pendente(s))
+                    </span>
+                  </h3>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  {pontoAdjustments.slice(0, 12).map((adj) => (
+                    <div
+                      key={adj.id}
+                      className="bg-white rounded-xl border border-amber-200/80 p-3.5 space-y-2 shadow-2xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-slate-900">{adj.colaboradorNome}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {new Date(adj.date + 'T00:00:00').toLocaleDateString('pt-BR')} •{' '}
+                            <strong className="uppercase">{adj.requestType}</strong> ({adj.requestedStartTime || '--:--'}
+                            {adj.requestedEndTime ? ` às ${adj.requestedEndTime}` : ''})
+                          </p>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            adj.status === 'Aprovado'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : adj.status === 'Recusado'
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {adj.status}
+                        </span>
+                      </div>
+
+                      <p className="text-slate-700 leading-snug">{adj.reason}</p>
+                      {adj.locationNote && (
+                        <p className="text-[11px] font-mono text-slate-400">{adj.locationNote}</p>
+                      )}
+
+                      {adj.status === 'Pendente' && onReviewPontoAdjustment && (
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onReviewPontoAdjustment(adj.id, 'Recusado', currentUser.name, {
+                                reviewNotes: 'Ajuste não autorizado pela administração.',
+                              });
+                              toast.info(`Solicitação de ${adj.colaboradorNome} recusada.`);
+                            }}
+                            className="px-3 py-1.5 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg font-bold flex items-center gap-1"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>Recusar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onReviewPontoAdjustment(adj.id, 'Aprovado', currentUser.name, {
+                                approvedStartTime: adj.requestedStartTime,
+                                approvedEndTime: adj.requestedEndTime,
+                                reviewNotes: 'Aprovado e aplicado ao espelho de ponto.',
+                              });
+                              toast.success(`Ponto de ${adj.colaboradorNome} ajustado e aprovado!`);
+                            }}
+                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold flex items-center gap-1"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Aprovar & Aplicar Ponto</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Filtros de Ponto */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <select
@@ -1673,6 +2062,79 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                     <option value="Desligado">Desligado</option>
                   </select>
                 </div>
+              </div>
+
+              {/* Assinatura Digital & Habilitação em Contratos */}
+              <div className="p-3.5 bg-indigo-50/50 rounded-2xl border border-indigo-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-slate-900">Assinatura Digital &amp; Habilitação Contratual</p>
+                    <p className="text-[11px] text-slate-500">
+                      Vendedores e gestores com assinatura salva ficam habilitados para assinar contratos da escola.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        signatureDataUrl && signatureEnabled
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {signatureDataUrl && signatureEnabled ? 'Habilitado' : 'Não habilitado'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowColabSignPad((v) => !v)}
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold"
+                    >
+                      {signatureDataUrl ? 'Alterar Assinatura' : 'Cadastrar Assinatura'}
+                    </button>
+                  </div>
+                </div>
+
+                {signatureDataUrl && !showColabSignPad && (
+                  <div className="p-2.5 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-3">
+                    <img src={signatureDataUrl} alt="Assinatura do colaborador" className="h-12 object-contain" />
+                    <div className="flex items-center gap-3">
+                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={signatureEnabled}
+                          onChange={(e) => setSignatureEnabled(e.target.checked)}
+                          className="w-3.5 h-3.5 rounded text-indigo-600"
+                        />
+                        <span>Habilitado</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSignatureDataUrl('');
+                          setSignatureEnabled(false);
+                        }}
+                        className="text-[11px] font-semibold text-rose-600 hover:underline"
+                      >
+                        Remover
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {showColabSignPad && (
+                  <DigitalSignaturePad
+                    compact
+                    signeeName={name || 'Colaborador'}
+                    title="Assinatura do Colaborador / Vendedor"
+                    confirmLabel="Confirmar & Habilitar"
+                    onCancel={() => setShowColabSignPad(false)}
+                    onConfirm={(url) => {
+                      setSignatureDataUrl(url);
+                      setSignatureEnabled(true);
+                      setShowColabSignPad(false);
+                      toast.success('Assinatura capturada! Clique em Salvar para habilitar.');
+                    }}
+                  />
+                )}
               </div>
 
               <div>

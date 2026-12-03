@@ -173,7 +173,7 @@ export const Comercial: React.FC<Props> = ({
     const matchesSearch =
       lead.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       lead.phone.includes(searchTerm) ||
-      lead.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (lead.email || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
       (lead.childName && lead.childName.toLowerCase().includes(searchTerm.toLowerCase()));
     const matchesCourse = courseFilter === 'todos' || lead.courseOfInterest === courseFilter;
     return matchesSearch && matchesCourse;
@@ -278,7 +278,7 @@ export const Comercial: React.FC<Props> = ({
   const stages: LeadStage[] = ['novo', 'contato', 'visita', 'proposta', 'matriculado', 'perdido'];
 
   return (
-    <div className={`w-full ${activeView === 'funil' ? 'h-full flex flex-col overflow-hidden space-y-2.5' : 'space-y-6 overflow-y-auto h-full pb-8'}`}>
+    <div className={`w-full ${activeView === 'funil' ? 'lg:h-full flex flex-col lg:overflow-hidden space-y-2.5' : 'space-y-6 lg:overflow-y-auto lg:h-full pb-8'}`}>
       {/* Top Header Toolbar */}
       {activeView === 'funil' ? (
         /* Compact 1-line Top Bar for Zero-Scroll Kanban View */
@@ -355,7 +355,7 @@ export const Comercial: React.FC<Props> = ({
             </select>
 
             {/* Search */}
-            <div className="relative w-44 sm:w-52">
+            <div className="relative flex-1 min-w-[140px] sm:flex-none sm:w-44 md:w-52">
               <Search className="w-3 h-3 absolute left-2.5 top-2 text-slate-400" />
               <input
                 type="text"
@@ -379,7 +379,7 @@ export const Comercial: React.FC<Props> = ({
       ) : (
         /* Expanded Header for List and Goals views */
         <>
-          <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 rounded-2xl p-6 text-white shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+          <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 rounded-2xl p-4 sm:p-6 text-white shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
             <div>
               <div className="flex items-center space-x-2">
                 <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/30 text-indigo-300 border border-indigo-400/30 uppercase tracking-wider">
@@ -480,7 +480,7 @@ export const Comercial: React.FC<Props> = ({
 
           {/* Filter Bar for List and Goals views */}
           <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
-            <div className="flex items-center space-x-2 border-b md:border-b-0 pb-2 md:pb-0 w-full md:w-auto">
+            <div className="flex items-center space-x-2 border-b md:border-b-0 pb-2 md:pb-0 w-full md:w-auto overflow-x-auto subtle-scrollbar">
               {[
                 { id: 'funil', label: 'Funil Kanban', icon: TrendingUp },
                 { id: 'tabela', label: 'Contatos', icon: Users },
@@ -536,7 +536,7 @@ export const Comercial: React.FC<Props> = ({
 
       {/* VIEW: KANBAN FUNNEL (TELA ÚNICA SEM ROLAGEM GERAL) */}
       {activeView === 'funil' && (
-        <div className="flex-1 min-h-0 h-full w-full overflow-hidden">
+        <div className="flex-1 min-h-0 lg:h-full w-full lg:overflow-hidden">
           <CRMKanban
             leads={filteredLeads}
             classes={classes}
@@ -558,8 +558,8 @@ export const Comercial: React.FC<Props> = ({
         <div className="space-y-4">
           {/* Sub-Aba Switcher: Clientes vs Leads */}
           <div className="bg-white rounded-2xl border border-slate-200 p-3 shadow-2xs flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <div className="flex items-center space-x-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+            <div className="flex items-center gap-2 max-w-full overflow-x-auto subtle-scrollbar">
+              <div className="flex items-center space-x-1 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
                 <button
                   type="button"
                   onClick={() => setContatosSubTab('clientes')}
@@ -650,8 +650,8 @@ export const Comercial: React.FC<Props> = ({
 
               {/* Table of Clientes */}
               <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs text-slate-600">
+                <div className="overflow-x-auto subtle-scrollbar">
+                  <table className="w-full min-w-[760px] text-left text-xs text-slate-600">
                     <thead className="bg-slate-50 text-[10px] font-bold text-slate-500 uppercase border-b border-slate-200">
                       <tr>
                         <th className="p-3.5">Aluno / Matrícula</th>
@@ -865,8 +865,8 @@ export const Comercial: React.FC<Props> = ({
 
               {/* Table of Leads */}
               <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs text-slate-600">
+                <div className="overflow-x-auto subtle-scrollbar">
+                  <table className="w-full min-w-[760px] text-left text-xs text-slate-600">
                     <thead className="bg-slate-50 text-[10px] font-bold text-slate-500 uppercase border-b border-slate-200">
                       <tr>
                         <th className="p-3.5">Lead / Responsável</th>

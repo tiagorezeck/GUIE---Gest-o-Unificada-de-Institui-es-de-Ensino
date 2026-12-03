@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useSchoolStore } from './services/store';
 import { Navbar } from './components/navbar/Navbar';
-import { AreaHeaderBar } from './components/navbar/AreaHeaderBar';
 import { Drawer } from './components/navbar/Drawer';
 import { Home } from './components/home/Home';
 import { Secretaria } from './components/secretaria/Secretaria';
@@ -15,6 +14,9 @@ import { PortalFamilia } from './components/portais/PortalFamilia';
 import { BilletModal } from './components/shared/BilletModal';
 import { ContractModal } from './components/shared/ContractModal';
 import { ContractViewModal } from './components/contratos/ContractViewModal';
+import { GuieSignModal } from './components/contratos/GuieSignModal';
+import { MobileSignPage } from './components/contratos/MobileSignPage';
+import { VerifySignaturePage } from './components/contratos/VerifySignaturePage';
 import { StudentDetailsModal } from './components/shared/StudentDetailsModal';
 import { StudentDeclarationModal } from './components/shared/StudentDeclarationModal';
 import { EditStudentModal } from './components/shared/EditStudentModal';
@@ -22,6 +24,7 @@ import { WhatsAppNotificationModal } from './components/shared/WhatsAppNotificat
 import { FinanceiroPage } from './components/financeiro/FinanceiroPage';
 import { Configuracoes } from './components/configuracoes/Configuracoes';
 import { ColaboradoresRH } from './components/rh/ColaboradoresRH';
+import { PontoEletronicoPortal } from './components/rh/PontoEletronicoPortal';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 import { FirstOpenInstallModal } from './components/pwa/FirstOpenInstallModal';
 import { AuthPortal } from './components/auth/AuthPortal';
@@ -32,6 +35,12 @@ import {
   hydrateInviteAndGasFromUrl,
   logoutSession,
 } from './services/authService';
+import {
+  applyDynamicPortalManifest,
+  getPortalAppMeta,
+  PortalAppKey,
+  resolvePortalAppFromLocation,
+} from './utils/portalApps';
 import { Student, Billet, Contract, UserProfile } from './types';
 
 const ROLE_DEFAULT_ROUTE: Record<UserProfile['role'], string> = {
@@ -54,14 +63,15 @@ const ROLE_ALLOWED_ROUTES: Record<UserProfile['role'], string[]> = {
     '/adm',
     '/financeiro',
     '/rh',
+    '/ponto',
     '/aluno',
     '/familia',
     '/configuracoes',
   ],
-  secretaria: ['/', '/secretaria', '/rh', '/configuracoes'],
-  comercial: ['/', '/comercial', '/configuracoes'],
-  marketing: ['/', '/marketing', '/configuracoes'],
-  professor: ['/', '/professores'],
+  secretaria: ['/', '/secretaria', '/rh', '/ponto', '/configuracoes'],
+  comercial: ['/', '/comercial', '/ponto', '/configuracoes'],
+  marketing: ['/', '/marketing', '/ponto', '/configuracoes'],
+  professor: ['/', '/professores', '/ponto'],
   aluno: ['/', '/aluno'],
   familia: ['/', '/aluno', '/familia'],
 };
@@ -69,6 +79,7 @@ const ROLE_ALLOWED_ROUTES: Record<UserProfile['role'], string[]> = {
 export default function App() {
   const store = useSchoolStore();
 
+  const [activePortalApp] = useState<PortalAppKey>(() => resolvePortalAppFromLocation());
   const [currentRoute, setCurrentRoute] = useState<string>(() => {
     const path = window.location.pathname;
     if (
@@ -80,6 +91,7 @@ export default function App() {
         '/adm',
         '/financeiro',
         '/rh',
+        '/ponto',
         '/estudante/matricula',
         '/aluno',
         '/familia',
@@ -99,13 +111,14 @@ export default function App() {
 
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [secretariaInitialTab, setSecretariaInitialTab] = useState(0);
-  const [configInitialTab, setConfigInitialTab] = useState<'modulos' | 'rbac' | 'dados' | 'acessos'>(
+  const [configInitialTab, setConfigInitialTab] = useState<'modulos' | 'rbac' | 'dados' | 'acessos' | 'escola'>(
     () => urlInviteInfo.initialConfigTab || 'modulos'
   );
   const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
 
   const [activeBillet, setActiveBillet] = useState<Billet | null>(null);
   const [activeContract, setActiveContract] = useState<Contract | null>(null);
+  const [guieSignContract, setGuieSignContract] = useState<Contract | null>(null);
   const [selectedStudentForDetails, setSelectedStudentForDetails] = useState<Student | null>(null);
   const [selectedStudentForDeclaration, setSelectedStudentForDeclaration] = useState<Student | null>(null);
   const [selectedStudentForEdit, setSelectedStudentForEdit] = useState<Student | null>(null);
@@ -163,6 +176,11 @@ export default function App() {
           ) {
             setConfigInitialTab(urlInviteInfo.initialConfigTab);
             setCurrentRoute('/configuracoes');
+          } else if (activePortalApp !== 'sistema') {
+            const portalMeta = getPortalAppMeta(activePortalApp);
+            if ((ROLE_ALLOWED_ROUTES[sessionRes.user.role] || []).includes(portalMeta.route)) {
+              setCurrentRoute(portalMeta.route);
+            }
           }
         }
       } finally {
@@ -173,6 +191,23 @@ export default function App() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    const routeAppMap: Record<string, PortalAppKey> = {
+      '/ponto': 'ponto',
+      '/aluno': 'aluno',
+      '/familia': 'familia',
+      '/professores': 'professor',
+      '/comercial': 'comercial',
+      '/marketing': 'marketing',
+      '/adm': 'financeiro',
+      '/financeiro': 'financeiro',
+    };
+    const key: PortalAppKey = sessionUser
+      ? routeAppMap[currentRoute] || activePortalApp || 'sistema'
+      : activePortalApp || 'sistema';
+    applyDynamicPortalManifest(key, store.schoolInfo.name);
+  }, [activePortalApp, currentRoute, sessionUser, store.schoolInfo.name]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -208,6 +243,31 @@ export default function App() {
     navigate('/');
   };
 
+  const searchParams =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
+  const signTokenFromUrl = searchParams.get('signToken') || '';
+  const verifyCodeFromUrl = searchParams.get('verifySign') || '';
+
+  if (signTokenFromUrl) {
+    return <MobileSignPage token={signTokenFromUrl} />;
+  }
+
+  if (verifyCodeFromUrl || currentRoute === '/verificar-assinatura') {
+    return (
+      <VerifySignaturePage
+        initialCode={verifyCodeFromUrl}
+        onBackToSystem={() => {
+          try {
+            window.history.replaceState({}, '', '/');
+          } catch {
+            // ignore
+          }
+          navigate('/');
+        }}
+      />
+    );
+  }
+
   const isExternalPortal = currentRoute === '/estudante/matricula';
 
   if (isExternalPortal) {
@@ -231,6 +291,7 @@ export default function App() {
           loadingStatus={authChecking}
           initialInviteCode={urlInviteInfo.inviteCode}
           initialMode={rawPath === '/cadastro' ? 'register' : 'login'}
+          activePortalApp={activePortalApp}
           gasLinkedFromUrl={urlInviteInfo.gasLinkedFromUrl}
           onRefreshStatus={refreshAuthStatus}
           onNavigateExternalEnroll={() => navigate('/estudante/matricula')}
@@ -241,9 +302,12 @@ export default function App() {
               store.setAuthCollections({ userAccounts, inviteLinks }, true);
             }
             const allowedForUser = ROLE_ALLOWED_ROUTES[user.role] || ['/'];
+            const portalMeta = getPortalAppMeta(activePortalApp);
             if (urlInviteInfo.initialConfigTab && allowedForUser.includes('/configuracoes')) {
               setConfigInitialTab(urlInviteInfo.initialConfigTab);
               navigate('/configuracoes');
+            } else if (activePortalApp !== 'sistema' && allowedForUser.includes(portalMeta.route)) {
+              navigate(portalMeta.route);
             } else {
               const targetRoute = ROLE_DEFAULT_ROUTE[user.role] || '/';
               navigate(targetRoute);
@@ -264,7 +328,16 @@ export default function App() {
   const currentStudent =
     store.currentUser.role === 'aluno'
       ? store.students.find((s) => s.id === store.currentUser.studentId) ||
-        store.students.find((s) => s.email.toLowerCase() === store.currentUser.email.toLowerCase()) ||
+        store.students.find(
+          (s) =>
+            Boolean(store.currentUser.email) &&
+            (s.email || '').toLowerCase() === store.currentUser.email.toLowerCase()
+        ) ||
+        store.students.find(
+          (s) =>
+            (s.name || '').trim().toLowerCase() ===
+            (store.currentUser.name || '').trim().toLowerCase()
+        ) ||
         store.students[0]
       : store.students[0];
 
@@ -275,7 +348,7 @@ export default function App() {
         sessionRole={sessionUser.role}
         pendingUsersCount={pendingUsersCount}
         notifications={store.notifications}
-        onOpenDrawer={() => setIsDrawerOpen(true)}
+        onOpenDrawer={() => setIsDrawerOpen((prev) => !prev)}
         onSwitchUser={(user) => {
           if (sessionUser.role !== 'master') return;
           store.setCurrentUser(user);
@@ -302,19 +375,9 @@ export default function App() {
         }}
       />
 
-      <OfflineIndicator />
-
-      <AreaHeaderBar
-        currentRoute={currentRoute}
-        onNavigate={(r) => {
-          if (r === '/configuracoes') setConfigInitialTab('dados');
-          navigate(r);
-        }}
-        currentUser={store.currentUser}
-      />
-
       <Drawer
         isOpen={isDrawerOpen}
+        onOpen={() => setIsDrawerOpen(true)}
         onClose={() => setIsDrawerOpen(false)}
         currentRoute={currentRoute}
         onNavigate={(r) => {
@@ -323,15 +386,19 @@ export default function App() {
         }}
         currentUser={store.currentUser}
         schoolInfo={store.schoolInfo}
+        pendingUsersCount={pendingUsersCount}
       />
 
-      <main
-        className={`flex-1 w-full mx-auto ${
-          currentRoute === '/comercial'
-            ? 'max-w-[1920px] px-3 sm:px-4 py-2 flex flex-col h-[calc(100vh-65px)] overflow-hidden'
-            : 'max-w-7xl p-4 sm:p-6 lg:p-8'
-        }`}
-      >
+      <div className="flex-1 flex flex-col pl-14 md:pl-16 min-w-0 overflow-x-hidden">
+        <OfflineIndicator />
+
+        <main
+          className={`flex-1 w-full mx-auto min-w-0 ${
+            currentRoute === '/comercial'
+              ? 'max-w-[1920px] px-2.5 sm:px-4 py-2 flex flex-col lg:h-[calc(100vh-65px)] lg:overflow-hidden'
+              : 'max-w-none p-2.5 sm:p-4 lg:p-6'
+          }`}
+        >
         {currentRoute === '/' && (
           <Home
             students={store.students}
@@ -546,6 +613,7 @@ export default function App() {
           <ColaboradoresRH
             colaboradores={store.colaboradores}
             pontos={store.pontos}
+            pontoAdjustments={store.pontoAdjustments}
             ocorrenciasRH={store.ocorrenciasRH}
             cargosRH={store.cargosRH}
             schoolInfo={store.schoolInfo}
@@ -565,6 +633,32 @@ export default function App() {
             onIniciarPausaPonto={(pId, tipo, mot) => store.iniciarPausaPonto(pId, tipo, mot)}
             onFinalizarPausaPonto={(pId, pausaId) => store.finalizarPausaPonto(pId, pausaId)}
             onFecharPontoColaborador={(pId, end, notes) => store.fecharPontoColaborador(pId, end, notes)}
+            onUpdateSchoolInfo={(info) => store.updateSchoolInfo(info)}
+            onReviewPontoAdjustment={(reqId, decision, rev, opts) =>
+              store.reviewPontoAdjustment(reqId, decision, rev, opts)
+            }
+            onOpenStandalonePonto={() => navigate('/ponto')}
+          />
+        )}
+
+        {currentRoute === '/ponto' && (
+          <PontoEletronicoPortal
+            currentUser={store.currentUser}
+            colaboradores={store.colaboradores}
+            pontos={store.pontos}
+            pontoAdjustments={store.pontoAdjustments}
+            schoolInfo={store.schoolInfo}
+            onRegistrarPonto={(p) => store.registrarPontoManual(p)}
+            onFecharPonto={(pId, end, notes) => store.fecharPontoColaborador(pId, end, notes)}
+            onIniciarPausa={(pId, tipo, mot) => store.iniciarPausaPonto(pId, tipo, mot)}
+            onFinalizarPausa={(pId, pausaId) => store.finalizarPausaPonto(pId, pausaId)}
+            onSubmitPontoAdjustment={(req) => store.submitPontoAdjustment(req)}
+            onOpenInstallModal={() => setIsInstallModalOpen(true)}
+            onOpenAdminRH={
+              ['master', 'secretaria'].includes(store.currentUser.role)
+                ? () => navigate('/rh')
+                : undefined
+            }
           />
         )}
 
@@ -608,10 +702,21 @@ export default function App() {
 
       {activeContract && (
         <ContractViewModal
-          contract={activeContract}
+          contract={store.contracts.find((c) => c.id === activeContract.id) || activeContract}
           schoolInfo={store.schoolInfo}
           representatives={store.schoolRepresentatives || []}
+          currentUserRole={store.currentUser.role}
+          guieSignAudits={store.guieSignAudits || []}
           onClose={() => setActiveContract(null)}
+          onOpenGuieSign={(ct) => {
+            setActiveContract(null);
+            setGuieSignContract(ct);
+          }}
+          onCreateNewVersion={(id) => {
+            const next = store.createNewContractVersion(id, store.currentUser.name);
+            if (next) setActiveContract(next);
+          }}
+          onUpdateEmailLogs={(id, logs) => store.updateGuieSignEmailLogs(id, logs)}
           onSignClient={(id, sig, name) => {
             store.signContractClient(id, sig, name);
             setActiveContract((prev) =>
@@ -639,6 +744,29 @@ export default function App() {
                   }
                 : prev
             );
+          }}
+        />
+      )}
+
+      {guieSignContract && (
+        <GuieSignModal
+          contract={guieSignContract}
+          student={store.students.find((s) => s.id === guieSignContract.studentId)}
+          schoolInfo={store.schoolInfo}
+          representatives={store.schoolRepresentatives || []}
+          defaultWitnesses={store.defaultWitnesses || []}
+          onCompleted={(cId, record, sigUrl, extra) => {
+            const updated = store.completeGuieSignContract(cId, record, sigUrl, extra);
+            if (updated) {
+              setActiveContract(updated);
+            }
+          }}
+          onSaveAudit={(entry) => store.saveGuieSignAudit(entry)}
+          onUpdateEmailLogs={(cId, logs) => store.updateGuieSignEmailLogs(cId, logs)}
+          onClose={() => {
+            const latest = store.contracts.find((c) => c.id === guieSignContract.id);
+            setGuieSignContract(null);
+            if (latest) setActiveContract(latest);
           }}
         />
       )}
@@ -692,23 +820,24 @@ export default function App() {
         />
       )}
 
-      <footer className="no-print bg-white border-t border-slate-200 py-4 px-6 text-center text-xs text-slate-500">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
-          <p>
-            <strong>{store.schoolInfo.name}</strong> • CNPJ {store.schoolInfo.cnpj}
-          </p>
-          <div className="flex items-center space-x-4">
-            <button
-              onClick={() => navigate('/estudante/matricula')}
-              className="text-indigo-600 hover:text-indigo-800 font-medium"
-            >
-              Portal de Matrícula Externa
-            </button>
-            <span>•</span>
-            <span className="text-slate-400">GUIE & Sistema Escolar Integrados</span>
+        <footer className="no-print bg-white border-t border-slate-200 py-4 px-4 sm:px-6 text-center text-xs text-slate-500">
+          <div className="w-full flex flex-wrap items-center justify-between gap-2">
+            <p>
+              <strong>{store.schoolInfo.name}</strong> • CNPJ {store.schoolInfo.cnpj}
+            </p>
+            <div className="flex items-center space-x-4">
+              <button
+                onClick={() => navigate('/estudante/matricula')}
+                className="text-indigo-600 hover:text-indigo-800 font-medium"
+              >
+                Portal de Matrícula Externa
+              </button>
+              <span>•</span>
+              <span className="text-slate-400">GUIE &amp; Sistema Escolar Integrados</span>
+            </div>
           </div>
-        </div>
-      </footer>
+        </footer>
+      </div>
       <FirstOpenInstallModal
         schoolInfo={store.schoolInfo}
         forceOpen={isInstallModalOpen}

@@ -99,12 +99,12 @@ export const PortalFamilia: React.FC<Props> = ({
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
       {/* Family Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-6 sm:p-8 rounded-3xl shadow-xl border border-slate-800 flex flex-wrap items-center justify-between gap-6">
-        <div className="flex items-center space-x-4">
+      <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-4 sm:p-8 rounded-3xl shadow-xl border border-slate-800 flex flex-wrap items-center justify-between gap-4 sm:gap-6">
+        <div className="flex items-center space-x-3 sm:space-x-4">
           <img
             src={parentUser.avatar}
             alt={parentUser.name}
-            className="w-16 h-16 rounded-full object-cover border-2 border-indigo-400 shadow-md"
+            className="w-14 h-14 sm:w-16 sm:h-16 rounded-full object-cover border-2 border-indigo-400 shadow-md shrink-0"
           />
           <div>
             <div className="flex items-center space-x-2">
@@ -112,7 +112,7 @@ export const PortalFamilia: React.FC<Props> = ({
                 Portal da Família / Responsável
               </span>
             </div>
-            <h1 className="text-2xl font-bold tracking-tight mt-1">{parentUser.name}</h1>
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight mt-1">{parentUser.name}</h1>
             <p className="text-xs text-slate-300 mt-0.5">
               Acompanhamento integrado de {children.length} aluno(s) matriculado(s).
             </p>
@@ -147,7 +147,7 @@ export const PortalFamilia: React.FC<Props> = ({
 
       {/* Selected Child Quick Card */}
       {currentChild && (
-        <div className="bg-white p-6 rounded-2xl shadow-xs border border-slate-200 flex flex-wrap items-center justify-between gap-4">
+        <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-xs border border-slate-200 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center space-x-4">
             <img
               src={
@@ -178,8 +178,8 @@ export const PortalFamilia: React.FC<Props> = ({
       )}
 
       {/* Navigation Tabs */}
-      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-x-auto">
-        <div className="flex border-b border-slate-200 min-w-max text-xs font-semibold">
+      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-x-auto subtle-scrollbar md:overflow-visible">
+        <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap text-xs font-semibold">
           {[
             { id: 'academico', label: `Boletim de ${currentChild?.name.split(' ')[0]}`, icon: GraduationCap },
             { id: 'tarefas', label: `Tarefas & Exercícios (${childAssignments.length})`, icon: BookOpen },
@@ -194,7 +194,7 @@ export const PortalFamilia: React.FC<Props> = ({
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as any)}
-                className={`py-3.5 px-5 flex items-center space-x-2 border-b-2 transition ${
+                className={`py-3 sm:py-3.5 px-3.5 sm:px-5 flex items-center space-x-2 border-b-2 transition whitespace-nowrap ${
                   isActive
                     ? 'border-indigo-600 text-indigo-600 bg-indigo-50/40'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -242,10 +242,11 @@ export const PortalFamilia: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
               <h3 className="font-bold text-sm text-slate-900">Boletim Escolar Detalhado</h3>
               <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
-                <table className="w-full text-left">
+                <div className="overflow-x-auto subtle-scrollbar">
+                <table className="w-full text-left min-w-[580px]">
                   <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
                     <tr>
                       <th className="p-3">Curso / Turma</th>
@@ -283,6 +284,7 @@ export const PortalFamilia: React.FC<Props> = ({
                     )}
                   </tbody>
                 </table>
+                </div>
               </div>
 
               {/* Ocorrências Pedagógicas, Comportamentais e Disciplinares para os Pais */}
@@ -340,7 +342,7 @@ export const PortalFamilia: React.FC<Props> = ({
 
         {/* TAREFAS DOS FILHOS */}
         {activeTab === 'tarefas' && (
-          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
@@ -427,10 +429,11 @@ export const PortalFamilia: React.FC<Props> = ({
 
         {/* FINANCEIRO */}
         {activeTab === 'financeiro' && (
-          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
             <h3 className="font-bold text-sm text-slate-900">Carnê de Mensalidades da Família</h3>
             <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
-              <table className="w-full text-left">
+              <div className="overflow-x-auto subtle-scrollbar">
+              <table className="w-full text-left min-w-[540px]">
                 <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
                   <tr>
                     <th className="p-3">Aluno(a)</th>
@@ -473,13 +476,14 @@ export const PortalFamilia: React.FC<Props> = ({
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
         )}
 
         {/* CONTRATOS DA FAMÍLIA */}
         {activeTab === 'contratos' && (
-          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
@@ -566,7 +570,7 @@ export const PortalFamilia: React.FC<Props> = ({
 
         {/* DOCUMENTOS & PEDIDOS */}
         {activeTab === 'documentos' && (
-          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-6">
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
               <div>
                 <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
@@ -587,7 +591,8 @@ export const PortalFamilia: React.FC<Props> = ({
             </div>
 
             <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
-              <table className="w-full text-left">
+              <div className="overflow-x-auto subtle-scrollbar">
+              <table className="w-full text-left min-w-[540px]">
                 <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
                   <tr>
                     <th className="p-3">Aluno(a)</th>
@@ -643,6 +648,7 @@ export const PortalFamilia: React.FC<Props> = ({
                   )}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
         )}

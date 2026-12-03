@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Course, ClassItem, Student, PreEnrollment, SchoolInfo, ContractTemplate, SchoolRepresentative, Contract } from '../../../types';
 import { maskCPF, maskRG, maskPhone, maskCEP } from '../../../utils/masks';
 import { StudentPhotoModal } from '../../estudante/StudentPhotoModal';
 import { DigitalSignaturePad } from '../../shared/DigitalSignaturePad';
-import { formatBRL, formatDateBRL } from '../../../utils/contractEngine';
+import { formatBRL, buildDataReplacementMap, renderContractFromTemplate } from '../../../utils/contractEngine';
+import { INITIAL_CONTRACT_TEMPLATES, INITIAL_SCHOOL_INFO } from '../../../services/mockData';
 import {
   User,
   MapPin,
@@ -64,6 +65,7 @@ export const AddStudentTab: React.FC<Props> = ({
   const [rg, setRg] = useState('');
   const [birthDate, setBirthDate] = useState('2005-01-01');
   const [gender, setGender] = useState<'Masculino' | 'Feminino' | 'Outro'>('Feminino');
+  const [profession, setProfession] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
 
@@ -85,10 +87,16 @@ export const AddStudentTab: React.FC<Props> = ({
   const [parentEmail, setParentEmail] = useState('');
   const [isSelfResponsible, setIsSelfResponsible] = useState(false);
 
-  // Step 4: Enrollment
+  // Step 4: Enrollment & Ficha de Matrícula Conditions
   const [selectedCourseId, setSelectedCourseId] = useState(courses[0]?.id || '');
   const [selectedClassId, setSelectedClassId] = useState('');
   const [dueDay, setDueDay] = useState(10);
+  const [enrollmentFee, setEnrollmentFee] = useState(150);
+  const [paymentMethod, setPaymentMethod] = useState('PIX');
+  const [entryPaymentDate, setEntryPaymentDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [workbooksCount, setWorkbooksCount] = useState(4);
+  const [materialPaymentMethod, setMaterialPaymentMethod] = useState('Isento');
+  const [materialInstallments, setMaterialInstallments] = useState(0);
   const [notes, setNotes] = useState('');
 
   // Step 5: Contract & Signatures
@@ -124,6 +132,127 @@ export const AddStudentTab: React.FC<Props> = ({
 
   const defaultRep = representatives.find((r) => r.isDefault) || representatives[0];
   const repName = defaultRep?.name || schoolInfo?.directorName || 'Diretoria Escolar';
+  const activeTemplate = useMemo(
+    () => contractTemplates.find((t) => t.isDefault) || contractTemplates[0] || INITIAL_CONTRACT_TEMPLATES[0],
+    [contractTemplates]
+  );
+  const effectiveSchoolInfo = schoolInfo || INITIAL_SCHOOL_INFO;
+
+  const { renderedContractHtml, contractStartDate, contractEndDate, contractTotalAmount } = useMemo(() => {
+    const startIso = new Date().toISOString().split('T')[0];
+    const endIso = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().split('T')[0];
+    const monthly = currentCourse?.monthlyFee || 0;
+    const totalAmt = monthly * 12 + (enrollmentFee || 0);
+    const targetClass = chosenClass || classes[0];
+
+    const draftStudent: Student = {
+      id: 'draft-student',
+      name: name || 'Aluno(a) em Cadastro',
+      cpf: cpf || '000.000.000-00',
+      rg: rg || '',
+      birthDate,
+      gender,
+      profession: profession || 'Estudante',
+      email,
+      phone,
+      address: {
+        street,
+        number,
+        complement,
+        neighborhood,
+        city,
+        state,
+        zip,
+      },
+      parent: {
+        name: parentName || name || 'Contratante',
+        cpf: parentCpf || cpf || '000.000.000-00',
+        relationship,
+        phone: parentPhone || phone,
+        email: parentEmail || email,
+        isFinancialResponsible: !isSelfResponsible && !!parentName,
+      },
+      classId: targetClass?.id || '',
+      className: targetClass?.name || 'Turma Regular',
+      courseId: currentCourse?.id || '',
+      courseName: currentCourse?.name || 'Curso Regular',
+      enrollmentDate: startIso,
+      monthlyFee: monthly,
+      dueDay,
+      status: 'Ativo',
+      documents: [],
+      academicHistory: [],
+    };
+
+    const dataMap = {
+      schoolInfo: effectiveSchoolInfo,
+      student: draftStudent,
+      classItem: targetClass,
+      course: currentCourse,
+      contractNumber,
+      totalAmount: totalAmt,
+      enrollmentFee,
+      installments: 12,
+      installmentValue: monthly,
+      dueDay,
+      startDate: startIso,
+      endDate: endIso,
+      sellerName: 'Secretaria / Atendimento Presencial',
+      representative: defaultRep,
+      studentProfession: profession || 'Estudante',
+      paymentMethod,
+      entryPaymentDate,
+      administrativeFee: 0,
+      punctualityDiscountPercent: 10,
+      workbooksCount,
+      materialPaymentMethod,
+      materialInstallments,
+    };
+
+    const replacementMap = buildDataReplacementMap(dataMap);
+    return {
+      renderedContractHtml: renderContractFromTemplate(activeTemplate, replacementMap, dataMap),
+      contractStartDate: startIso,
+      contractEndDate: endIso,
+      contractTotalAmount: totalAmt,
+    };
+  }, [
+    effectiveSchoolInfo,
+    activeTemplate,
+    chosenClass,
+    classes,
+    currentCourse,
+    contractNumber,
+    name,
+    cpf,
+    rg,
+    birthDate,
+    gender,
+    profession,
+    email,
+    phone,
+    street,
+    number,
+    complement,
+    neighborhood,
+    city,
+    state,
+    zip,
+    parentName,
+    parentCpf,
+    relationship,
+    parentPhone,
+    parentEmail,
+    isSelfResponsible,
+    dueDay,
+    enrollmentFee,
+    paymentMethod,
+    entryPaymentDate,
+    workbooksCount,
+    materialPaymentMethod,
+    materialInstallments,
+    defaultRep,
+  ]);
 
   // Handle self responsible
   const handleToggleSelfResponsible = (checked: boolean) => {
@@ -175,6 +304,7 @@ export const AddStudentTab: React.FC<Props> = ({
       rg: rg || '00.000.000-0',
       birthDate,
       gender,
+      profession: profession || undefined,
       email,
       phone,
       photoUrl: photoUrl || undefined,
@@ -193,13 +323,13 @@ export const AddStudentTab: React.FC<Props> = ({
         relationship,
         phone: parentPhone || phone,
         email: parentEmail || email,
-        isFinancialResponsible: true,
+        isFinancialResponsible: !isSelfResponsible && !!parentName,
       },
       classId: targetClass.id,
       className: targetClass.name,
       courseId: currentCourse.id,
       courseName: currentCourse.name,
-      enrollmentDate: new Date().toISOString().split('T')[0],
+      enrollmentDate: contractStartDate,
       monthlyFee: currentCourse.monthlyFee,
       dueDay,
       status: 'Ativo',
@@ -209,7 +339,7 @@ export const AddStudentTab: React.FC<Props> = ({
           id: 'doc-' + Date.now(),
           name: `Contrato de Prestação de Serviços Educacionais (#${contractNumber})`,
           type: 'Digital',
-          uploadDate: new Date().toISOString().split('T')[0],
+          uploadDate: contractStartDate,
           status: 'Entregue',
         },
       ],
@@ -224,26 +354,40 @@ export const AddStudentTab: React.FC<Props> = ({
         studentId: student.id,
         studentName: student.name,
         studentCpf: student.cpf,
-        responsibleName: parentName || student.name,
-        responsibleCpf: parentCpf || student.cpf,
+        responsibleName: !isSelfResponsible && parentName ? parentName : undefined,
+        responsibleCpf: !isSelfResponsible && parentCpf ? parentCpf : undefined,
         courseName: currentCourse.name,
         className: targetClass.name,
         sellerName: 'Secretaria / Atendimento Presencial',
         schoolRepresentativeName: repName,
-        totalAmount: currentCourse.monthlyFee * 12,
-        enrollmentFee: 150,
+        totalAmount: contractTotalAmount,
+        enrollmentFee,
         installments: 12,
         installmentValue: currentCourse.monthlyFee,
         dueDay,
-        startDate: new Date().toISOString().split('T')[0],
-        endDate: new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().split('T')[0],
+        studentProfession: profession || 'Estudante',
+        paymentMethod,
+        entryPaymentDate,
+        administrativeFee: 0,
+        punctualityDiscountPercent: 10,
+        workbooksCount,
+        materialPaymentMethod,
+        materialInstallments,
+        startDate: contractStartDate,
+        endDate: contractEndDate,
         status: isSigned ? 'Assinado' : 'Pendente',
+        templateId: activeTemplate.id,
+        templateVersion: activeTemplate.version,
+        renderedText: renderedContractHtml,
+        hashValidation: `SHA256:${Math.random().toString(36).substring(2, 15)}${Math.random().toString(36).substring(2, 15)}`,
         signatureDataUrl: signatureDataUrl || undefined,
         signedByName: parentName || student.name,
         signedAt: signatureDataUrl ? new Date().toISOString() : undefined,
         schoolSignatureDataUrl: schoolSignatureDataUrl || undefined,
         schoolSignedByName: repName,
         schoolSignedAt: schoolSignatureDataUrl ? new Date().toISOString() : undefined,
+        createdAt: new Date().toISOString(),
+        createdBy: 'Secretaria / Matrícula',
       };
 
       onSaveContract(contractData);
@@ -258,7 +402,7 @@ export const AddStudentTab: React.FC<Props> = ({
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="w-full space-y-6">
       {/* Banner if converting pre-enrollment */}
       {initialPreEnrollment && (
         <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between animate-in fade-in">
@@ -296,7 +440,7 @@ export const AddStudentTab: React.FC<Props> = ({
         </p>
 
         {/* Stepper Progress (5 Steps) */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-6">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 mt-5">
           {[
             { num: 1, label: '1. Pessoais & Foto', icon: User },
             { num: 2, label: '2. Endereço', icon: MapPin },
@@ -500,16 +644,26 @@ export const AddStudentTab: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <label className="block font-medium text-slate-700 mb-1">E-mail *</label>
+                <label className="block font-medium text-slate-700 mb-1">Profissão (Ficha de Matrícula)</label>
+                <input
+                  type="text"
+                  placeholder="Ex: Estudante, Auxiliar Administrativo..."
+                  value={profession}
+                  onChange={(e) => setProfession(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">E-mail</label>
                 <input
                   type="email"
                   placeholder="aluno@email.com"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
-                  required
                 />
               </div>
 
@@ -805,10 +959,10 @@ export const AddStudentTab: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-indigo-50/60 p-4 rounded-xl border border-indigo-100">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-indigo-50/60 p-4 rounded-xl border border-indigo-100">
               <div>
                 <span className="text-slate-500 block mb-1">Mensalidade Fixada:</span>
-                <span className="text-xl font-bold text-indigo-900">
+                <span className="text-xl font-bold text-indigo-900 tabular-nums">
                   R$ {currentCourse ? currentCourse.monthlyFee.toFixed(2) : '0.00'} / mês
                 </span>
                 <p className="text-[11px] text-slate-500 mt-1">
@@ -830,6 +984,82 @@ export const AddStudentTab: React.FC<Props> = ({
                   <option value={15}>Dia 15 de cada mês</option>
                   <option value={20}>Dia 20 de cada mês</option>
                 </select>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Taxa de Matrícula / Entrada (R$)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={enrollmentFee}
+                  onChange={(e) => setEnrollmentFee(Number(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono font-bold tabular-nums outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Forma de Pagamento</label>
+                <select
+                  value={paymentMethod}
+                  onChange={(e) => setPaymentMethod(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="PIX">PIX</option>
+                  <option value="Boleto">Boleto</option>
+                  <option value="Cartão de Crédito">Cartão de Crédito</option>
+                  <option value="Dinheiro">Dinheiro</option>
+                  <option value="Cheque">Cheque</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Data Pgto Entrada</label>
+                <input
+                  type="date"
+                  value={entryPaymentDate}
+                  onChange={(e) => setEntryPaymentDate(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Qtd. Apostilas</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={workbooksCount}
+                  onChange={(e) => setWorkbooksCount(Number(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono font-bold tabular-nums outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Pgto Material</label>
+                <select
+                  value={materialPaymentMethod}
+                  onChange={(e) => setMaterialPaymentMethod(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="Isento">Isento</option>
+                  <option value="PIX">PIX</option>
+                  <option value="Cartão">Cartão</option>
+                  <option value="Boleto">Boleto</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Parcelas Material</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={materialInstallments}
+                  onChange={(e) => setMaterialInstallments(Number(e.target.value))}
+                  className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono font-bold tabular-nums outline-none focus:ring-2 focus:ring-indigo-500"
+                />
               </div>
             </div>
 
@@ -904,38 +1134,23 @@ export const AddStudentTab: React.FC<Props> = ({
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px] uppercase font-semibold">Condição Comercial</span>
-                <span className="font-bold text-emerald-700 block text-sm">
+                <span className="font-bold text-emerald-700 block text-sm tabular-nums">
                   12x de {formatBRL(currentCourse.monthlyFee)}
                 </span>
-                <span className="text-[10px] text-slate-500">Venc. dia {dueDay} • Total {formatBRL(currentCourse.monthlyFee * 12)}</span>
+                <span className="text-[10px] text-slate-500 tabular-nums">
+                  Venc. dia {dueDay} • {paymentMethod} • Total {formatBRL(contractTotalAmount)}
+                </span>
               </div>
             </div>
 
-            {/* Document Preview Box */}
-            <div className="border border-slate-200 rounded-xl p-5 bg-white max-h-72 overflow-y-auto space-y-3 shadow-inner text-slate-700 text-xs leading-relaxed">
-              <div className="text-center pb-3 border-b border-slate-100">
-                <h4 className="font-bold text-slate-900 uppercase tracking-wide">
-                  INSTRUMENTO PARTICULAR DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS
-                </h4>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Contrato de Matrícula • Vigência Anual 2026/2027
-                </p>
-              </div>
-
-              <p>
-                <strong>CONTRATADA:</strong> {schoolInfo?.razaoSocial || schoolInfo?.name || 'Escola de Idiomas & Tecnologia'}, inscrita no CNPJ sob o nº {schoolInfo?.cnpj || '00.000.000/0001-00'}, com sede em {schoolInfo?.address || 'Av. Paulista, 1000'}.
-              </p>
-              <p>
-                <strong>CONTRATANTE:</strong> {parentName || name}, portador(a) do CPF nº {parentCpf || cpf}, residente em {street}, nº {number}, {neighborhood}, {city}/{state}, CEP {zip}.
-              </p>
-              <p>
-                <strong>ALUNO BENEFICIÁRIO:</strong> {name}, nascido em {formatDateBRL(birthDate)}, inscrito no CPF nº {cpf}.
-              </p>
-
-              <div className="pt-2 border-t border-slate-100 space-y-2">
-                <p><strong>CLÁUSULA 1ª - DO OBJETO:</strong> O presente contrato tem por objeto a prestação de serviços educacionais presenciais no curso <strong>{currentCourse.name}</strong>, com carga horária de {currentCourse.workloadHours} horas.</p>
-                <p><strong>CLÁUSULA 2ª - DO VALOR E FORMA DE PAGAMENTO:</strong> Pela prestação dos serviços contratados, o CONTRATANTE pagará o valor total de <strong>{formatBRL(currentCourse.monthlyFee * 12)}</strong>, divididos em 12 (doze) parcelas mensais e consecutivas de <strong>{formatBRL(currentCourse.monthlyFee)}</strong>, com vencimento todo dia <strong>{dueDay}</strong> de cada mês.</p>
-                <p><strong>CLÁUSULA 3ª - DA FREQUÊNCIA E CERTIFICAÇÃO:</strong> A certificação de conclusão do curso está condicionada à frequência mínima de 75% das aulas letivas e aproveitamento escolar satisfatório.</p>
+            {/* Document Preview Box (Official Ficha de Matrícula + All 12 Clauses) */}
+            <div className="border border-slate-300 rounded-xl p-5 bg-white max-h-[420px] overflow-y-auto shadow-inner text-slate-800 text-xs leading-relaxed">
+              <div dangerouslySetInnerHTML={{ __html: renderedContractHtml }} />
+              <div className="mt-4 pt-3 border-t border-slate-200 flex flex-wrap justify-between gap-2 text-[10px] font-semibold text-slate-600">
+                <span><strong>Vistos:</strong> Contratante / Responsável legal __________</span>
+                <span>Contratada: ________</span>
+                <span>Testemunhas: ________</span>
+                <span>Orientadora: ______</span>
               </div>
             </div>
 

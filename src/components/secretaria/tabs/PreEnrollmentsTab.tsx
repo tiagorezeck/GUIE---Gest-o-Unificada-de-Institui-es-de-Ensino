@@ -37,7 +37,7 @@ export const PreEnrollmentsTab: React.FC<Props> = ({
   const filtered = preEnrollments.filter(
     (p) =>
       p.studentName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (p.email || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
       p.courseName.toLowerCase().includes(searchTerm.toLowerCase())
   );
 

@@ -540,7 +540,8 @@ export function DailySalesGoalsView() {
 
         {/* Tabela de Vendedores */}
         <div className="border border-slate-200 rounded-2xl overflow-hidden text-xs">
-          <table className="w-full text-left">
+          <div className="overflow-x-auto subtle-scrollbar">
+            <table className="w-full min-w-[720px] text-left">
             <thead className="bg-slate-50 text-slate-600 text-[11px] uppercase font-bold tracking-wider border-b border-slate-200">
               <tr>
                 <th className="p-3.5">Consultor / Vendedor</th>
@@ -645,7 +646,8 @@ export function DailySalesGoalsView() {
                 );
               })}
             </tbody>
-          </table>
+            </table>
+          </div>
         </div>
       </div>
 

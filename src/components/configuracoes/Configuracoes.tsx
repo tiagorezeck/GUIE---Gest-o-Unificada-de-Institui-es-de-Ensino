@@ -77,9 +77,10 @@ import {
 } from '../../services/offlineStorage';
 import { UserAccessManagementTab } from './UserAccessManagementTab';
 import { DirectDeviceLinkPanel } from './DirectDeviceLinkPanel';
+import { SchoolSettingsTab } from './SchoolSettingsTab';
 import { syncAuthStoreToDrive } from '../../services/authService';
 
-export type ConfigTabId = 'modulos' | 'rbac' | 'dados' | 'acessos';
+export type ConfigTabId = 'modulos' | 'rbac' | 'dados' | 'acessos' | 'escola';
 
 interface ConfiguracoesProps {
   onNavigate?: (route: string) => void;
@@ -105,7 +106,7 @@ interface RolePermission {
 
 const normalizeConfigTab = (tab?: string): ConfigTabId => {
   if (tab === 'bd' || tab === 'dados') return 'dados';
-  if (tab === 'rbac' || tab === 'acessos') return tab;
+  if (tab === 'rbac' || tab === 'acessos' || tab === 'escola') return tab;
   return 'modulos';
 };
 
@@ -702,7 +703,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
 
       {/* Main Tabs Navigation */}
       <div className="bg-white rounded-2xl border border-slate-200 p-2 shadow-2xs flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center space-x-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 w-full">
           <button
             onClick={() => setActiveTab('modulos')}
             className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition ${
@@ -759,6 +760,18 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                 </span>
               )}
             </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('escola')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition whitespace-nowrap shrink-0 ${
+              activeTab === 'escola'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <School className="w-4 h-4" />
+            <span>5. Escola, Assinaturas &amp; Testemunhas</span>
           </button>
         </div>
 
@@ -1772,6 +1785,11 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
           onUpdateAuthCollections={(payload) => store.setAuthCollections(payload, true)}
           onNotify={(text, type) => showNotification(text, type || 'info')}
         />
+      )}
+
+      {/* TAB 5: CADASTRO DA ESCOLA, ASSINATURAS E TESTEMUNHAS */}
+      {activeTab === 'escola' && (
+        <SchoolSettingsTab onNotify={(text, type) => showNotification(text, type || 'info')} />
       )}
 
       {/* Reset Confirmation Modal */}

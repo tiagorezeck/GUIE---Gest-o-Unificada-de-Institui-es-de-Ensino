@@ -146,8 +146,8 @@ export const Secretaria: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-x-auto">
-        <div className="flex border-b border-slate-200 min-w-max">
+      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-x-auto md:overflow-visible">
+        <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap">
           {tabs.map((tab, idx) => {
             const Icon = tab.icon;
             const isActive = activeTab === idx;
@@ -155,7 +155,7 @@ export const Secretaria: React.FC<Props> = ({
               <button
                 key={tab.label}
                 onClick={() => setActiveTab(idx)}
-                className={`py-3.5 px-5 flex items-center space-x-2 text-xs font-semibold border-b-2 transition relative whitespace-nowrap ${
+                className={`py-3 px-3.5 lg:px-4 flex items-center space-x-2 text-xs font-semibold border-b-2 transition relative whitespace-nowrap ${
                   isActive
                     ? 'border-indigo-600 text-indigo-600 bg-indigo-50/40'
                     : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'

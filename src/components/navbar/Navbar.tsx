@@ -16,6 +16,7 @@ import {
   Minimize,
   LogOut,
   UserCheck,
+  Clock,
 } from 'lucide-react';
 import { UserProfile, NotificationItem } from '../../types';
 import { INITIAL_PROFILES } from '../../services/mockData';
@@ -137,14 +138,17 @@ export const Navbar: React.FC<Props> = ({
 
   return (
     <header className="sticky top-0 z-40 bg-slate-900 border-b border-slate-800 text-white shadow-md">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div className="w-full px-2.5 sm:px-4">
         <div className="flex items-center justify-between h-16">
           {/* Left: Hamburger & Brand */}
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-2.5">
             <button
+              type="button"
+              data-sidebar-toggle="true"
               onClick={onOpenDrawer}
               className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 focus:outline-none transition"
-              title="Abrir Menu de Navegação"
+              title="Abrir / Recolher Menu Lateral"
+              aria-label="Abrir / Recolher Menu Lateral"
             >
               <Menu className="w-6 h-6" />
             </button>
@@ -171,6 +175,32 @@ export const Navbar: React.FC<Props> = ({
           <div className="flex items-center space-x-2 sm:space-x-4">
             {/* PWA Install CTA */}
             <PWAInstallButton onOpenGuide={onOpenInstallModal} />
+
+            {/* Portal do Ponto Eletrônico (Notebook & Mobile shortcut + standalone tab) */}
+            {['master', 'secretaria', 'comercial', 'marketing', 'professor'].includes(
+              currentUser.role
+            ) && (
+              <div className="flex items-center bg-emerald-950/70 border border-emerald-700/40 rounded-lg overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/ponto')}
+                  className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:text-white hover:bg-emerald-900/60 transition"
+                  title="Abrir Portal do Time (Ponto Eletrônico)"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Ponto</span>
+                </button>
+                <a
+                  href="/ponto?app=ponto"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-2 py-1.5 text-emerald-400 hover:text-white hover:bg-emerald-900/60 border-l border-emerald-800/60 transition"
+                  title="Abrir App do Ponto em janela separada"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            )}
 
             {/* Direct Link to External Enrollment */}
             <button
@@ -230,7 +260,7 @@ export const Navbar: React.FC<Props> = ({
                     )}
                   </div>
 
-                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 text-xs">
+                  <div className="max-h-72 overflow-y-auto subtle-scrollbar divide-y divide-slate-100 text-xs">
                     {notifications.length === 0 ? (
                       <div className="p-6 text-center text-slate-400">
                         Nenhuma notificação no momento.
@@ -300,7 +330,9 @@ export const Navbar: React.FC<Props> = ({
                 <div className="absolute right-0 mt-2 w-72 bg-white text-slate-800 rounded-xl shadow-2xl border border-slate-200 overflow-hidden z-50 animate-in fade-in slide-in-from-top-2">
                   <div className="p-4 bg-slate-900 text-white">
                     <p className="font-semibold text-sm">{currentUser.name}</p>
-                    <p className="text-xs text-slate-400">{currentUser.email}</p>
+                    <p className="text-xs text-slate-400">
+                      {currentUser.email || 'Login por nome (sem e-mail)'}
+                    </p>
                     <span
                       className={`inline-block text-[10px] px-2 py-0.5 rounded mt-2 border ${
                         roleBadgeColor[currentUser.role]
@@ -338,7 +370,7 @@ export const Navbar: React.FC<Props> = ({
                         <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1.5">
                           Simular Visão de Área (Admin)
                         </span>
-                        <div className="space-y-1 max-h-44 overflow-y-auto">
+                        <div className="space-y-1 max-h-44 overflow-y-auto subtle-scrollbar">
                           {INITIAL_PROFILES.map((profile) => (
                             <button
                               key={profile.id}

@@ -2,9 +2,6 @@ import React, { useState, useMemo, type ComponentType } from 'react';
 import { useSchoolStore } from '../../services/store';
 import {
   BarChart3,
-  TrendingUp,
-  TrendingDown,
-  Wallet,
   PieChart,
   FileText,
   ArrowLeftRight,
@@ -14,8 +11,9 @@ import {
   Target,
   DollarSign,
   Activity,
-  Clock,
-  Sparkles,
+  Landmark,
+  ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
 import { CashFlowTab } from './CashFlowTab';
 import { BalancoPatrimonialTab } from './BalancoPatrimonialTab';
@@ -23,7 +21,18 @@ import { DRETab } from './DRETab';
 import { ManagementDRE } from './ManagementDRE';
 import { DailySalesGoalsView } from './DailySalesGoalsView';
 import { PeriodFilter, getDateRange, type PeriodoPreset } from './PeriodFilter';
-import { PieChart as RechartsPie, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
+import {
+  PieChart as RechartsPie,
+  Pie,
+  Cell,
+  ResponsiveContainer,
+  Tooltip,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+} from 'recharts';
 
 import { CaixaVendasView } from './CaixaVendasView';
 
@@ -127,6 +136,44 @@ export function FinanceiroPage({ externalDates, onBackToDashboard }: Props) {
     { name: 'Material Didático & Apostilas', value: produtividadeMetrics.totalPecas, color: '#3b82f6' },
   ].filter((item) => item.value > 0);
 
+  const resumoExtra = useMemo(() => {
+    const accounts = store.financialAccounts || [];
+    const liquidezTotal = accounts
+      .filter((a) => a.type !== 'cartao_credito')
+      .reduce((s, a) => s + (a.saldo ?? a.initialBalance ?? 0), 0);
+
+    const catMap: Record<string, { categoria: string; valor: number }> = {};
+    (store.transactions || [])
+      .filter((t) => t.type === 'despesa' && (t.date || '') >= inicio && (t.date || '') <= fim)
+      .forEach((t) => {
+        const key = t.category || 'Outros';
+        if (!catMap[key]) catMap[key] = { categoria: key, valor: 0 };
+        catMap[key].valor += t.amount || 0;
+      });
+
+    const overdueBillets = (store.billets || []).filter((b) => b.status === 'Vencido');
+    const openBillets = (store.billets || []).filter((b) => b.status === 'Aberto');
+    const signedContracts = (store.contracts || []).filter((c) => c.status === 'Assinado');
+    const pendingContracts = (store.contracts || []).filter((c) => c.status === 'Pendente');
+
+    return {
+      accounts,
+      liquidezTotal,
+      despesasPorCategoria: Object.values(catMap).sort((a, b) => b.valor - a.valor),
+      overdueAmount: overdueBillets.reduce((s, b) => s + b.amount, 0),
+      overdueCount: overdueBillets.length,
+      openAmount: openBillets.reduce((s, b) => s + b.amount, 0),
+      openCount: openBillets.length,
+      signedContractsCount: signedContracts.length,
+      pendingContractsCount: pendingContracts.length,
+      receitaVsDespesaChart: [
+        { nome: 'Faturamento', valor: produtividadeMetrics.totalFaturado },
+        { nome: 'Despesas', valor: produtividadeMetrics.totalDespesas },
+        { nome: 'Resultado', valor: Math.max(0, produtividadeMetrics.resultadoOperacional) },
+      ],
+    };
+  }, [store.financialAccounts, store.transactions, store.billets, store.contracts, inicio, fim, produtividadeMetrics]);
+
   const tabs: { key: Tab; label: string; icon: ComponentType<{ className?: string }> }[] = [
     { key: 'caixa_vendas', label: 'Caixa & Vendas (PDV)', icon: DollarSign },
     { key: 'resumo', label: 'Resumo de Produtividade', icon: PieChart },
@@ -173,7 +220,7 @@ export function FinanceiroPage({ externalDates, onBackToDashboard }: Props) {
       </div>
 
       {/* Navegação por Abas */}
-      <div className="flex gap-1.5 bg-slate-100 rounded-2xl p-1.5 overflow-x-auto border border-slate-200">
+      <div className="flex gap-1.5 bg-slate-100 rounded-2xl p-1.5 overflow-x-auto subtle-scrollbar md:overflow-visible md:flex-wrap border border-slate-200">
         {tabs.map((t) => (
           <button
             key={t.key}
@@ -353,6 +400,85 @@ export function FinanceiroPage({ externalDates, onBackToDashboard }: Props) {
                 <div className="flex items-center gap-1.5">
                   <div className="w-2.5 h-2.5 rounded-full bg-blue-600" />
                   <span>Material</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Liquidez, Despesas, Inadimplência & Contratos */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xs space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                  <Landmark className="w-4 h-4 text-indigo-600" />
+                  Liquidez &amp; Contas
+                </h3>
+                <span className="font-mono font-bold text-sm text-emerald-700 tabular-nums">
+                  R$ {resumoExtra.liquidezTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden text-xs">
+                {resumoExtra.accounts.map((acc) => (
+                  <div key={acc.id} className="px-3.5 py-2.5 flex items-center justify-between bg-white">
+                    <span className="font-semibold text-slate-700 truncate">{acc.name || acc.label || acc.nome}</span>
+                    <span className={`font-mono font-bold tabular-nums ${(acc.saldo ?? 0) >= 0 ? 'text-slate-900' : 'text-rose-600'}`}>
+                      R$ {(acc.saldo ?? acc.initialBalance ?? 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xs space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-sm text-slate-900">Receita vs Despesa no Período</h3>
+                <span className="font-mono text-xs text-slate-500 tabular-nums">
+                  Desp: R$ {produtividadeMetrics.totalDespesas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+              <div className="h-44 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={resumoExtra.receitaVsDespesaChart}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                    <XAxis dataKey="nome" tick={{ fontSize: 11, fill: '#475569' }} />
+                    <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
+                    <Tooltip
+                      formatter={(val: any) =>
+                        `R$ ${Number(val).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+                      }
+                    />
+                    <Bar dataKey="valor" fill="#4f46e5" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xs space-y-4 text-xs">
+              <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600" />
+                Inadimplência &amp; Carteira Contratual
+              </h3>
+              <div className="space-y-2.5">
+                <div className="p-3 bg-rose-50/70 border border-rose-200 rounded-xl flex items-center justify-between">
+                  <span className="font-semibold text-rose-900">Boletos Vencidos ({resumoExtra.overdueCount})</span>
+                  <span className="font-mono font-bold text-rose-700 tabular-nums">
+                    R$ {resumoExtra.overdueAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+                <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl flex items-center justify-between">
+                  <span className="font-semibold text-amber-900">A Vencer ({resumoExtra.openCount})</span>
+                  <span className="font-mono font-bold text-amber-700 tabular-nums">
+                    R$ {resumoExtra.openAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
+                  <span className="font-semibold text-slate-700 flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                    Contratos Assinados / Pendentes
+                  </span>
+                  <span className="font-mono font-bold text-slate-900 tabular-nums">
+                    {resumoExtra.signedContractsCount} / {resumoExtra.pendingContractsCount}
+                  </span>
                 </div>
               </div>
             </div>

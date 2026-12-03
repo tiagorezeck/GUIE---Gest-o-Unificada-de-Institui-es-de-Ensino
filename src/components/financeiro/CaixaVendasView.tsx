@@ -41,6 +41,7 @@ import {
   Wrench,
   GraduationCap,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Billet, Transaction, Student } from '../../types';
 import { CarlosLaunchModal } from './CarlosLaunchModal';
 
@@ -373,7 +374,7 @@ export function CaixaVendasView() {
     if (formaPagamento === 'pix') {
       setShowPixModal(true);
     } else {
-      alert(`Venda concluída com sucesso! Valor total: R$ ${totalFinal.toFixed(2)}`);
+      toast.success(`Venda concluída com sucesso! Valor total: R$ ${totalFinal.toFixed(2)}`);
     }
 
     setCarrinho([]);
@@ -415,7 +416,7 @@ export function CaixaVendasView() {
         </div>
 
         {/* 4 Action Sub-Tabs: Vendas, Lançar Conta, Boletos, Lançamentos */}
-        <div className="flex items-center bg-slate-100/80 p-1 rounded-2xl border border-slate-200 space-x-1 overflow-x-auto">
+        <div className="flex items-center bg-slate-100/80 p-1 rounded-2xl border border-slate-200 space-x-1 overflow-x-auto subtle-scrollbar max-w-full">
           <button
             onClick={() => setTab('pdv')}
             className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap ${
@@ -555,7 +556,7 @@ export function CaixaVendasView() {
 
           {/* Sub-Filters Toolbar */}
           <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+            <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl max-w-full">
               <button
                 onClick={() => setFiltroTipoContas('pagar')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center space-x-1.5 ${
@@ -593,8 +594,8 @@ export function CaixaVendasView() {
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="relative w-56 sm:w-64">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <div className="relative flex-1 min-w-[180px] sm:w-64">
                 <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
                 <input
                   type="text"
@@ -627,7 +628,8 @@ export function CaixaVendasView() {
 
           {/* Table Contas */}
           <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-2xs text-xs">
-            <table className="w-full text-left">
+            <div className="overflow-x-auto subtle-scrollbar">
+              <table className="w-full min-w-[680px] text-left">
               <thead className="bg-slate-50 text-slate-500 text-[10px] uppercase font-bold border-b border-slate-200">
                 <tr>
                   <th className="p-3">VENCIMENTO</th>
@@ -690,7 +692,8 @@ export function CaixaVendasView() {
                   ))
                 )}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -808,7 +811,7 @@ export function CaixaVendasView() {
           {/* Sub-Filters Toolbar */}
           <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+              <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl max-w-full">
                 <button
                   onClick={() => setFiltroTipoFluxo('tudo')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
@@ -855,7 +858,7 @@ export function CaixaVendasView() {
               </div>
 
               {/* Time Period Pills */}
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1 max-w-full">
                 {[
                   { id: 'tudo', label: 'Fluxo Contínuo (Tudo)' },
                   { id: 'hoje', label: 'Hoje' },
@@ -905,7 +908,8 @@ export function CaixaVendasView() {
 
           {/* Table Lançamentos */}
           <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-2xs text-xs">
-            <table className="w-full text-left">
+            <div className="overflow-x-auto subtle-scrollbar">
+              <table className="w-full min-w-[700px] text-left">
               <thead className="bg-slate-50 text-slate-500 text-[10px] uppercase font-bold border-b border-slate-200">
                 <tr>
                   <th className="p-3">DATA & HORA</th>
@@ -988,7 +992,8 @@ export function CaixaVendasView() {
                   ))
                 )}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -1045,7 +1050,7 @@ export function CaixaVendasView() {
 
           {/* Sub-Filters Toolbar */}
           <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+            <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl max-w-full">
               <button
                 onClick={() => setFiltroStatusBoletos('abertos')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center space-x-1.5 ${
@@ -1094,7 +1099,7 @@ export function CaixaVendasView() {
               </button>
             </div>
 
-            <div className="relative w-64">
+            <div className="relative w-full sm:w-64">
               <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
               <input
                 type="text"
@@ -1108,7 +1113,8 @@ export function CaixaVendasView() {
 
           {/* Table Boletos */}
           <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-2xs text-xs">
-            <table className="w-full text-left">
+            <div className="overflow-x-auto subtle-scrollbar">
+              <table className="w-full min-w-[720px] text-left">
               <thead className="bg-slate-50 text-slate-500 text-[10px] uppercase font-bold border-b border-slate-200">
                 <tr>
                   <th className="p-3">BOLETO / SACADO</th>
@@ -1210,7 +1216,8 @@ export function CaixaVendasView() {
                   })
                 )}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -1486,18 +1493,16 @@ export function CaixaVendasView() {
                 >
                   Cancelar
                 </button>
-                <button
-                  onClick={() => {
-                    const cleanPhone = (collectionTarget as any).phone?.replace(/\D/g, '') || '';
-                    const url = `https://wa.me/55${cleanPhone}?text=${encodeURIComponent(collectionNote)}`;
-                    window.open(url, '_blank');
-                    setCollectionTarget(null);
-                  }}
+                <a
+                  href={`https://wa.me/55${(collectionTarget as any).phone?.replace(/\D/g, '') || ''}?text=${encodeURIComponent(collectionNote)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => setCollectionTarget(null)}
                   className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs flex items-center space-x-1.5"
                 >
                   <MessageSquare className="w-4 h-4" />
                   <span>Enviar via WhatsApp</span>
-                </button>
+                </a>
               </div>
             </div>
           </div>

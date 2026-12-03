@@ -1,3 +1,4 @@
+import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 import { InviteLinkRecord, UserAccount, UserProfile } from '../types';
 import { getEffectiveDriveUrl, saveDriveConfig, validateGasUrlClient } from './driveDatabase';
 
@@ -18,6 +19,7 @@ export function clearAuthBearerToken(): void {
 export interface AuthBootstrapStatus {
   hasAdmin: boolean;
   requiresAdminPasscode: boolean;
+  allowDevQuickLogin?: boolean;
   totalAccounts: number;
   driveConnected: boolean;
   driveSource: string;
@@ -28,6 +30,15 @@ export interface AuthBootstrapStatus {
     allowRoleSelection: boolean;
     requiresApproval: boolean;
   } | null;
+  quickLoginAccount?: {
+    id: string;
+    name: string;
+    email: string;
+    role: UserProfile['role'];
+    avatar: string;
+  } | null;
+  hasAnyPasskey?: boolean;
+  quickAccountHasPasskey?: boolean;
 }
 
 export function hydrateInviteAndGasFromUrl(): {
@@ -164,7 +175,7 @@ export async function fetchCurrentSession(refresh = false): Promise<{
 
 export async function setupInitialAdmin(payload: {
   name: string;
-  email: string;
+  email?: string;
   phone?: string;
   password: string;
   passcode?: string;
@@ -185,7 +196,7 @@ export async function setupInitialAdmin(payload: {
 
 export async function registerFirstAccess(payload: {
   name: string;
-  email: string;
+  email?: string;
   phone?: string;
   password: string;
   requestedRole: UserProfile['role'];
@@ -203,11 +214,16 @@ export async function registerFirstAccess(payload: {
   }>;
 }
 
-export async function loginWithPassword(email: string, password: string) {
+export async function loginWithPassword(
+  identifier: string,
+  password: string,
+  rememberDevice = true
+) {
   const res = await authFetch('POST', {
     action: 'login',
-    email,
+    identifier,
     password,
+    rememberDevice,
   });
   if (res?.token) setAuthBearerToken(res.token);
   return res as {
@@ -216,6 +232,149 @@ export async function loginWithPassword(email: string, password: string) {
     userAccounts?: UserAccount[];
     inviteLinks?: InviteLinkRecord[];
   };
+}
+
+export interface PasskeySummary {
+  id: string;
+  label: string;
+  deviceType?: string;
+  createdAt: string;
+}
+
+export function isWebAuthnSupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.PublicKeyCredential !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.credentials)
+  );
+}
+
+export async function listMyPasskeys(): Promise<PasskeySummary[]> {
+  const res = await authFetch('POST', { action: 'list_my_passkeys' });
+  return Array.isArray(res.passkeys) ? res.passkeys : [];
+}
+
+export async function registerDeviceBiometrics(label?: string): Promise<{
+  passkeys: PasskeySummary[];
+  message: string;
+}> {
+  if (!isWebAuthnSupported()) {
+    throw new Error(
+      'Biometria/WebAuthn não está disponível neste navegador ou janela incorporada. Abra o aplicativo instalado diretamente no navegador.'
+    );
+  }
+  const optRes = await authFetch('POST', { action: 'passkey_register_options' });
+  let attResp;
+  try {
+    attResp = await startRegistration({ optionsJSON: optRes.options });
+  } catch (err: any) {
+    if (err?.name === 'NotAllowedError') {
+      throw new Error('Operação biométrica cancelada ou bloqueada pelo navegador.');
+    }
+    if (err?.name === 'SecurityError' || /cross-origin|iframe/i.test(err?.message || '')) {
+      throw new Error(
+        'Para ativar a biometria, abra o link do portal direto no navegador ou pelo aplicativo instalado na tela inicial.'
+      );
+    }
+    throw new Error(err?.message || 'Não foi possível ler a biometria deste dispositivo.');
+  }
+
+  const verifyRes = await authFetch('POST', {
+    action: 'passkey_register_verify',
+    challengeToken: optRes.challengeToken,
+    response: attResp,
+    label,
+  });
+
+  return {
+    passkeys: Array.isArray(verifyRes.passkeys) ? verifyRes.passkeys : [],
+    message: verifyRes.message || 'Biometria ativada neste aparelho!',
+  };
+}
+
+export async function deleteMyPasskey(passkeyId: string): Promise<PasskeySummary[]> {
+  const res = await authFetch('POST', {
+    action: 'delete_my_passkey',
+    passkeyId,
+  });
+  return Array.isArray(res.passkeys) ? res.passkeys : [];
+}
+
+export async function loginWithBiometrics(identifier?: string) {
+  if (!isWebAuthnSupported()) {
+    throw new Error(
+      'Login por biometria indisponível nesta janela. Abra o app instalado ou entre com nome e senha.'
+    );
+  }
+  const optRes = await authFetch('POST', {
+    action: 'passkey_login_options',
+    ...(identifier?.trim() ? { identifier: identifier.trim() } : {}),
+  });
+
+  let asseResp;
+  try {
+    asseResp = await startAuthentication({ optionsJSON: optRes.options });
+  } catch (err: any) {
+    if (err?.name === 'NotAllowedError') {
+      throw new Error('Leitura biométrica cancelada pelo usuário.');
+    }
+    if (err?.name === 'SecurityError' || /cross-origin|iframe/i.test(err?.message || '')) {
+      throw new Error(
+        'Para usar biometria do celular, abra o link direto no navegador ou no app instalado.'
+      );
+    }
+    throw new Error(err?.message || 'Falha ao autenticar via biometria.');
+  }
+
+  const verifyRes = await authFetch('POST', {
+    action: 'passkey_login_verify',
+    challengeToken: optRes.challengeToken,
+    response: asseResp,
+  });
+
+  if (verifyRes?.token) setAuthBearerToken(verifyRes.token);
+  return verifyRes as {
+    authenticated: boolean;
+    user: UserProfile;
+    userAccounts?: UserAccount[];
+    inviteLinks?: InviteLinkRecord[];
+  };
+}
+
+export async function quickLoginDevice() {
+  const res = await authFetch('POST', {
+    action: 'quick_login',
+  });
+  if (res?.token) setAuthBearerToken(res.token);
+  return res as {
+    authenticated: boolean;
+    user: UserProfile;
+    userAccounts?: UserAccount[];
+    inviteLinks?: InviteLinkRecord[];
+  };
+}
+
+export async function devQuickEnter(role: UserProfile['role'] = 'master') {
+  const res = await authFetch('POST', {
+    action: 'dev_quick_enter',
+    role,
+  });
+  if (res?.token) setAuthBearerToken(res.token);
+  return res as {
+    authenticated: boolean;
+    user: UserProfile;
+    userAccounts?: UserAccount[];
+    inviteLinks?: InviteLinkRecord[];
+  };
+}
+
+export async function forgetTrustedDevice() {
+  clearAuthBearerToken();
+  return authFetch('POST', { action: 'forget_device' }) as Promise<{
+    status: string;
+    message: string;
+  }>;
 }
 
 export async function logoutSession() {

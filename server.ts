@@ -9,6 +9,8 @@ import runtimeConfigHandler from './api/runtime-config';
 import serverConfigHandler from './api/server-config';
 import healthHandler from './api/health';
 import authHandler from './api/auth';
+import manifestHandler from './api/manifest';
+import guieSignHandler from './api/guie-sign';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,10 +24,12 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // Rotas API unificadas com as Serverless Functions da Vercel
 app.all('/api/auth', (req, res) => authHandler(req, res));
+app.all('/api/manifest', (req, res) => manifestHandler(req, res));
 app.all('/api/drive-proxy', (req, res) => driveProxyHandler(req, res));
 app.all('/api/runtime-config', (req, res) => runtimeConfigHandler(req, res));
 app.all('/api/server-config', (req, res) => serverConfigHandler(req, res));
 app.all('/api/health', (req, res) => healthHandler(req, res));
+app.all('/api/guie-sign', (req, res) => guieSignHandler(req, res));
 
 // Dev / Prod static server routing
 if (process.env.NODE_ENV !== 'production') {

@@ -16,6 +16,7 @@ import {
   useOfflineStorageStatus,
 } from '../../services/offlineStorage';
 import { SchoolInfo } from '../../types';
+import { PortalAppsInstallerSection } from './PortalAppsInstallerSection';
 
 const INSTALL_POPUP_SEEN_KEY = 'learnup_install_popup_seen_v1';
 
@@ -110,24 +111,24 @@ export const FirstOpenInstallModal: React.FC<FirstOpenInstallModalProps> = ({
       aria-modal="true"
       aria-labelledby="install-modal-title"
     >
-      <div className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden text-slate-800">
+      <div className="w-full max-w-2xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden text-slate-800 max-h-[92vh] flex flex-col">
         {/* Header */}
-        <div className="p-5 sm:p-6 bg-slate-900 text-white flex items-start justify-between gap-4 border-b border-slate-800">
+        <div className="p-4 sm:p-5 bg-slate-900 text-white flex items-start justify-between gap-4 border-b border-slate-800 shrink-0">
           <div className="flex items-center gap-3.5 min-w-0">
-            <div className="w-12 h-12 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0 overflow-hidden">
+            <div className="w-11 h-11 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0 overflow-hidden">
               <img
                 src="/icon.svg"
                 alt={schoolInfo.name || 'LearnUp'}
                 referrerPolicy="no-referrer"
-                className="w-9 h-9 object-contain"
+                className="w-8 h-8 object-contain"
               />
             </div>
             <div className="min-w-0">
               <h2 id="install-modal-title" className="text-base sm:text-lg font-bold text-white leading-tight">
-                Instalar Aplicativo — {schoolInfo.name || 'Sistema Escolar'}
+                Instalar Aplicativos — {schoolInfo.name || 'Sistema Escolar'}
               </h2>
               <p className="text-xs text-slate-300 mt-0.5">
-                Use no computador ou celular mesmo sem internet, com envio automático para Sheets &amp; Drive.
+                Instale o sistema completo ou portais separados no celular/PC com banco único sincronizado.
               </p>
             </div>
           </div>
@@ -143,8 +144,8 @@ export const FirstOpenInstallModal: React.FC<FirstOpenInstallModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-5 sm:p-6 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+        <div className="p-4 sm:p-6 space-y-4 overflow-y-auto subtle-scrollbar flex-1">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
               <div className="flex items-center gap-1.5 font-bold text-slate-900">
                 <MonitorSmartphone className="w-4 h-4 text-indigo-600 shrink-0" />
@@ -168,7 +169,7 @@ export const FirstOpenInstallModal: React.FC<FirstOpenInstallModalProps> = ({
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
               <div className="flex items-center gap-1.5 font-bold text-slate-900">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Google Nuvem</span>
+                <span>Banco Único</span>
               </div>
               <p className="text-slate-600 leading-relaxed">
                 Espelhamento completo em Script, Planilha Sheets e Drive.
@@ -176,27 +177,29 @@ export const FirstOpenInstallModal: React.FC<FirstOpenInstallModalProps> = ({
             </div>
           </div>
 
+          <PortalAppsInstallerSection schoolInfo={schoolInfo} />
+
           {/* Platform-specific Install Guidance */}
           {canInstallNative ? (
-            <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3">
+            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="text-xs text-emerald-950">
                 <p className="font-bold">Pronto para instalar neste dispositivo</p>
                 <p className="text-emerald-800 mt-0.5">
-                  Clique no botão abaixo para instalar o aplicativo oficial agora mesmo.
+                  Clique no botão ao lado para instalar o app selecionado agora mesmo.
                 </p>
               </div>
               <button
                 type="button"
                 disabled={installing}
                 onClick={handleNativeInstall}
-                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition disabled:opacity-50"
+                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition disabled:opacity-50"
               >
                 <Download className="w-4 h-4" />
                 <span>{installing ? 'Instalando...' : 'Instalar Agora'}</span>
               </button>
             </div>
           ) : canShowIosHint || isIos ? (
-            <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-950 space-y-1.5">
+            <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-950 space-y-1.5">
               <p className="font-bold flex items-center gap-1.5">
                 <Share className="w-4 h-4 text-indigo-600" />
                 <span>Como instalar no iPhone ou iPad (Safari):</span>
@@ -211,10 +214,10 @@ export const FirstOpenInstallModal: React.FC<FirstOpenInstallModalProps> = ({
               </ol>
             </div>
           ) : (
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1.5">
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
               <p className="font-bold text-slate-900">Como instalar no Chrome, Edge ou Android:</p>
               <p className="leading-relaxed">
-                Clique no ícone de <strong>Instalar</strong> na barra de endereço do navegador (ou abra o menu <strong>⋮ &gt; Instalar aplicativo / Salvar e compartilhar</strong>). Caso esteja em janela incorporada, abra o link direto em uma aba do navegador.
+                Selecione o portal desejado acima, clique em <strong>Abrir Link do App</strong> e toque no ícone de <strong>Instalar</strong> na barra de endereço (ou <strong>⋮ &gt; Instalar aplicativo</strong>).
               </p>
             </div>
           )}

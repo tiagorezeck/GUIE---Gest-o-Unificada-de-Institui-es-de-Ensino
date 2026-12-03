@@ -40,6 +40,7 @@ export interface Student {
   rg: string;
   birthDate: string;
   gender: 'Masculino' | 'Feminino' | 'Outro';
+  profession?: string;
   email: string;
   phone: string;
   address: Address;
@@ -315,6 +316,104 @@ export interface SchoolRepresentative {
   signatureDataUrl?: string;
 }
 
+export interface DefaultWitness {
+  id: string;
+  name: string;
+  cpf: string;
+  rg?: string;
+  signatureDataUrl?: string;
+  isDefault: boolean;
+  createdAt?: string;
+}
+
+export type GuieSignEmailStatus =
+  | 'Aguardando envio'
+  | 'Enviando'
+  | 'Aceito pelo servidor'
+  | 'Entregue'
+  | 'Falha no envio'
+  | 'Rejeitado';
+
+export interface GuieSignEmailLog {
+  id: string;
+  recipientType: 'contratante' | 'escola';
+  recipientName: string;
+  recipientEmail: string;
+  subject: string;
+  status: GuieSignEmailStatus;
+  attempts: number;
+  lastAttemptAt?: string;
+  serverMessageId?: string;
+  serverResponse?: string;
+  errorMessage?: string;
+  deliveryConfirmedAt?: string;
+}
+
+export interface GuieSignOtpLog {
+  channel: 'email' | 'whatsapp' | 'admin_presencial';
+  destinationMasked?: string;
+  sentAt?: string;
+  validatedAt?: string;
+  valid: boolean;
+  methodNote?: string;
+}
+
+export interface GuieSignContractRecord {
+  operationId: string;
+  verificationCode: string;
+  certificateNumber: string;
+  method: 'tablet' | 'qrcode';
+  version: number;
+  consentText: string;
+  consentAccepted: boolean;
+  consentAt: string;
+  photoDataUrl?: string;
+  photoCapturedAt?: string;
+  photoAuthorizationText?: string;
+  photoFailureReason?: string;
+  signatureCapturedAt: string;
+  signerName: string;
+  signerCpf: string;
+  signerPhone?: string;
+  signerEmail?: string;
+  signerIp: string;
+  signerDevice: string;
+  otpValidation?: GuieSignOtpLog;
+  finalPdfHash: string;
+  finalPdfBase64?: string;
+  certificatePdfBase64?: string;
+  emailLogs: GuieSignEmailLog[];
+  completedAt: string;
+}
+
+export interface GuieSignAuditEntry {
+  id: string;
+  operationId: string;
+  contractId: string;
+  contractNumber: string;
+  documentVersion: number;
+  signerName: string;
+  signerCpf: string;
+  method: 'tablet' | 'qrcode';
+  status: 'iniciado' | 'cancelado' | 'falha' | 'concluido';
+  stepReached: string;
+  failureOrCancelReason?: string;
+  consentAt?: string;
+  otpValidatedAt?: string;
+  photoCapturedAt?: string;
+  photoDataUrl?: string;
+  signatureCapturedAt?: string;
+  signatureDataUrl?: string;
+  signerIp: string;
+  signerDevice: string;
+  finalPdfHash?: string;
+  verificationCode?: string;
+  certificateNumber?: string;
+  emailLogs?: GuieSignEmailLog[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Contract {
   id: string;
   contractNumber: string;
@@ -326,17 +425,28 @@ export interface Contract {
   courseName: string;
   className: string;
   sellerName?: string;
+  sellerSignatureDataUrl?: string;
   schoolRepresentativeName?: string;
   totalAmount: number;
   enrollmentFee?: number;
   installments: number;
   installmentValue: number;
   dueDay?: number;
+  studentProfession?: string;
+  paymentMethod?: string;
+  entryPaymentDate?: string;
+  administrativeFee?: number;
+  punctualityDiscountPercent?: number;
+  workbooksCount?: number;
+  materialPaymentMethod?: string;
+  materialInstallments?: number;
   startDate: string;
   endDate: string;
   status: 'Assinado' | 'Pendente' | 'Cancelado' | 'Rascunho';
   templateId?: string;
   templateVersion?: number;
+  documentVersion?: number;
+  isLockedSigned?: boolean;
   renderedText?: string;
   signatureDataUrl?: string; // Client signature
   signedAt?: string;
@@ -344,6 +454,15 @@ export interface Contract {
   schoolSignatureDataUrl?: string; // School representative signature
   schoolSignedAt?: string;
   schoolSignedByName?: string;
+  selectedWitnessIds?: string[];
+  witnessSnapshots?: Array<{
+    id: string;
+    name: string;
+    cpf: string;
+    rg?: string;
+    signatureDataUrl?: string;
+  }>;
+  guieSign?: GuieSignContractRecord;
   hashValidation?: string;
   notes?: string;
   createdAt?: string;
@@ -490,6 +609,16 @@ export interface InviteLinkRecord {
   usageCount: number;
 }
 
+export interface PontoGeofenceConfig {
+  enabled: boolean;
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+  addressLabel?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface SchoolInfo {
   name: string;
   cnpj: string;
@@ -502,6 +631,7 @@ export interface SchoolInfo {
   directorName: string;
   pedagogicalCoordinator: string;
   logoUrl?: string;
+  pontoGeofence?: PontoGeofenceConfig;
 }
 
 export type LeadStage =
@@ -714,6 +844,8 @@ export interface Colaborador {
   paymentDay?: '5º dia útil' | '01' | '05' | '10' | '15' | '30';
   pixKey?: string;
   bankInfo?: string;
+  signatureDataUrl?: string;
+  signatureEnabled?: boolean;
   notes?: string;
 }
 
@@ -756,4 +888,27 @@ export interface OcorrenciaRH {
   status: 'Pendente' | 'Aprovado' | 'Recusado';
   registeredBy: string;
 }
+
+export interface PontoAdjustmentRequest {
+  id: string;
+  pontoId?: string;
+  colaboradorId: string;
+  colaboradorNome: string;
+  userId?: string;
+  date: string;
+  requestType: 'abertura' | 'fechamento' | 'correcao';
+  requestedStartTime?: string;
+  requestedEndTime?: string;
+  reason: string;
+  locationNote?: string;
+  latitude?: number;
+  longitude?: number;
+  distanceMeters?: number;
+  status: 'Pendente' | 'Aprovado' | 'Recusado';
+  createdAt: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNotes?: string;
+}
+
 

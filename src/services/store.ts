@@ -40,8 +40,13 @@ import {
   OcorrenciaRH,
   CargoRH,
   PontoPausa,
+  PontoAdjustmentRequest,
   UserAccount,
   InviteLinkRecord,
+  DefaultWitness,
+  GuieSignAuditEntry,
+  GuieSignContractRecord,
+  GuieSignEmailLog,
 } from '../types';
 import {
   INITIAL_ATTENDANCE,
@@ -81,6 +86,7 @@ import {
   INITIAL_CARGOS_RH,
   INITIAL_PONTOS,
   INITIAL_OCORRENCIAS_RH,
+  INITIAL_DEFAULT_WITNESSES,
 } from './mockData';
 import {
   fetchFromGoogleDrive,
@@ -96,6 +102,8 @@ import {
   registerOfflineSyncBridge,
   scheduleDatabaseSnapshotMirror,
 } from './offlineStorage';
+import { buildDataReplacementMap, renderContractFromTemplate } from '../utils/contractEngine';
+import { generateRandomWitnesses } from '../utils/witnessUtils';
 
 const PREFIX = 'sistema_escolar_v2_';
 
@@ -131,10 +139,13 @@ const PERSISTED_COLLECTIONS = [
   'contractTemplates',
   'contractTemplateVersions',
   'schoolRepresentatives',
+  'defaultWitnesses',
+  'guieSignAudits',
   'events',
   'colaboradores',
   'cargosRH',
   'pontos',
+  'pontoAdjustments',
   'ocorrenciasRH',
   'userAccounts',
   'inviteLinks',
@@ -210,17 +221,201 @@ function scheduleCloudAutoSync() {
   }, 350);
 }
 
+function migrateContractTemplatesIfNeeded(
+  templates: ContractTemplate[],
+  versions: ContractTemplateVersion[]
+): { templates: ContractTemplate[]; versions: ContractTemplateVersion[]; changed: boolean } {
+  const officialDefault = INITIAL_CONTRACT_TEMPLATES[0];
+  const officialVersion = INITIAL_CONTRACT_TEMPLATE_VERSIONS[0];
+  const list = Array.isArray(templates) ? [...templates] : [];
+  const verList = Array.isArray(versions) ? [...versions] : [];
+
+  const padraoIdx = list.findIndex((t) => t.id === 'tmpl-padrao');
+  if (padraoIdx >= 0) {
+    const existing = list[padraoIdx];
+    const isUntouchedLegacyV1 =
+      (existing.version || 1) === 1 &&
+      Array.isArray(existing.clauses) &&
+      existing.clauses.length === 6 &&
+      existing.clauses[0]?.id === 'cls-1' &&
+      existing.clauses[0]?.title === 'CLÁUSULA PRIMEIRA - DO OBJETO CONTRATUAL';
+
+    if (isUntouchedLegacyV1) {
+      list[padraoIdx] = officialDefault;
+      if (!verList.some((v) => v.id === officialVersion.id)) {
+        verList.unshift(officialVersion);
+      }
+      return { templates: list, versions: verList, changed: true };
+    }
+
+    const hasOfficialAlready = list.some(
+      (t) =>
+        t.id === 'tmpl-oficial-ficha' ||
+        (t.clauses?.length === 12 && t.clauses[0]?.title === 'DO OBJETO' && t.clauses[11]?.title === 'DO FORO')
+    );
+    if (!hasOfficialAlready) {
+      list.push({
+        ...officialDefault,
+        id: 'tmpl-oficial-ficha',
+        isDefault: false,
+      });
+      return { templates: list, versions: verList, changed: true };
+    }
+  } else if (list.length === 0) {
+    return { templates: INITIAL_CONTRACT_TEMPLATES, versions: INITIAL_CONTRACT_TEMPLATE_VERSIONS, changed: true };
+  }
+
+  return { templates: list, versions: verList, changed: false };
+}
+
+function hydrateSeedContractsIfNeeded(
+  contracts: Contract[],
+  deps: {
+    templates: ContractTemplate[];
+    students: Student[];
+    classes: ClassItem[];
+    courses: Course[];
+    schoolInfo: SchoolInfo;
+    schoolRepresentatives: SchoolRepresentative[];
+    defaultWitnesses: DefaultWitness[];
+  }
+): { contracts: Contract[]; changed: boolean } {
+  if (!Array.isArray(contracts) || contracts.length === 0) {
+    return { contracts: contracts || [], changed: false };
+  }
+  const officialTemplate =
+    deps.templates.find((t) => t.id === 'tmpl-padrao') ||
+    deps.templates.find((t) => t.isDefault) ||
+    deps.templates[0] ||
+    INITIAL_CONTRACT_TEMPLATES[0];
+
+  if (!officialTemplate) {
+    return { contracts, changed: false };
+  }
+
+  let changed = false;
+  const defaultRep = deps.schoolRepresentatives.find((r) => r.isDefault) || deps.schoolRepresentatives[0];
+  const defaultWits = deps.defaultWitnesses.filter((w) => w.isDefault).slice(0, 2);
+  const fallbackWits = defaultWits.length >= 2 ? defaultWits : deps.defaultWitnesses.slice(0, 2);
+
+  const hydrated = contracts.map((c) => {
+    const needsRender = !c.renderedText || !c.renderedText.includes('data-ficha-matricula="true"');
+    if (!needsRender) return c;
+
+    const student =
+      deps.students.find((s) => s.id === c.studentId) ||
+      ({
+        id: c.studentId,
+        name: c.studentName,
+        cpf: c.studentCpf,
+        email: '',
+        phone: '',
+        courseName: c.courseName,
+        className: c.className,
+        enrollmentDate: c.startDate,
+        monthlyFee: c.installmentValue,
+        dueDay: c.dueDay || 10,
+        status: 'Ativo',
+        academicHistory: [],
+      } as unknown as Student);
+
+    const cls = deps.classes.find((cl) => cl.name === c.className || cl.id === student.classId);
+    const course = deps.courses.find((cr) => cr.name === c.courseName || cr.id === cls?.courseId);
+    const dataMap = {
+      schoolInfo: deps.schoolInfo,
+      student,
+      classItem: cls,
+      course,
+      contractNumber: c.contractNumber,
+      totalAmount: c.totalAmount,
+      enrollmentFee: c.enrollmentFee ?? 0,
+      installments: c.installments,
+      installmentValue: c.installmentValue,
+      dueDay: c.dueDay || student.dueDay || 10,
+      startDate: c.startDate,
+      endDate: c.endDate,
+      sellerName: c.sellerName || 'Fabiana Mendes (Comercial)',
+      representative: defaultRep,
+      studentProfession: c.studentProfession || student.profession || 'Estudante',
+      paymentMethod: c.paymentMethod || 'PIX / Boleto',
+      entryPaymentDate: c.entryPaymentDate || c.startDate,
+      administrativeFee: c.administrativeFee ?? 0,
+      punctualityDiscountPercent: c.punctualityDiscountPercent ?? 10,
+      workbooksCount: c.workbooksCount ?? 4,
+      materialPaymentMethod: c.materialPaymentMethod || 'Isento',
+      materialInstallments: c.materialInstallments ?? 0,
+    };
+    const repMap = buildDataReplacementMap(dataMap);
+    const renderedText = renderContractFromTemplate(officialTemplate, repMap, dataMap);
+    changed = true;
+
+    return {
+      ...c,
+      templateId: c.templateId || officialTemplate.id,
+      templateVersion: c.templateVersion || officialTemplate.version || 2,
+      documentVersion: c.documentVersion || 1,
+      schoolRepresentativeName: c.schoolRepresentativeName || defaultRep?.name || deps.schoolInfo.directorName,
+      schoolSignatureDataUrl:
+        c.status === 'Assinado' && !c.schoolSignatureDataUrl ? defaultRep?.signatureDataUrl : c.schoolSignatureDataUrl,
+      schoolSignedByName:
+        c.status === 'Assinado' && !c.schoolSignedByName ? defaultRep?.name : c.schoolSignedByName,
+      schoolSignedAt: c.status === 'Assinado' && !c.schoolSignedAt ? c.signedAt : c.schoolSignedAt,
+      witnessSnapshots:
+        c.witnessSnapshots && c.witnessSnapshots.length > 0
+          ? c.witnessSnapshots
+          : fallbackWits.map((w) => ({
+              id: w.id,
+              name: w.name,
+              cpf: w.cpf,
+              rg: w.rg,
+              signatureDataUrl: w.signatureDataUrl,
+            })),
+      selectedWitnessIds:
+        c.selectedWitnessIds && c.selectedWitnessIds.length > 0
+          ? c.selectedWitnessIds
+          : fallbackWits.map((w) => w.id),
+      renderedText,
+    };
+  });
+
+  return { contracts: hydrated, changed };
+}
+
+const initialTemplatesMigration = migrateContractTemplatesIfNeeded(
+  getStored<import('../types').ContractTemplate[]>('contractTemplates', INITIAL_CONTRACT_TEMPLATES),
+  getStored<import('../types').ContractTemplateVersion[]>('contractTemplateVersions', INITIAL_CONTRACT_TEMPLATE_VERSIONS)
+);
+
+const initialSchoolInfo = getStored<SchoolInfo>('schoolInfo', INITIAL_SCHOOL_INFO);
+const initialCourses = getStored<Course[]>('courses', INITIAL_COURSES);
+const initialClasses = getStored<ClassItem[]>('classes', INITIAL_CLASSES);
+const initialStudents = getStored<Student[]>('students', INITIAL_STUDENTS);
+const initialReps = getStored<import('../types').SchoolRepresentative[]>('schoolRepresentatives', INITIAL_REPRESENTATIVES);
+const initialWitnesses = getStored<DefaultWitness[]>('defaultWitnesses', INITIAL_DEFAULT_WITNESSES);
+const initialContractsHydration = hydrateSeedContractsIfNeeded(
+  getStored<Contract[]>('contracts', INITIAL_CONTRACTS),
+  {
+    templates: initialTemplatesMigration.templates,
+    students: initialStudents,
+    classes: initialClasses,
+    courses: initialCourses,
+    schoolInfo: initialSchoolInfo,
+    schoolRepresentatives: initialReps,
+    defaultWitnesses: initialWitnesses,
+  }
+);
+
 let state = {
-  schoolInfo: getStored<SchoolInfo>('schoolInfo', INITIAL_SCHOOL_INFO),
-  courses: getStored<Course[]>('courses', INITIAL_COURSES),
+  schoolInfo: initialSchoolInfo,
+  courses: initialCourses,
   teachers: getStored<Teacher[]>('teachers', INITIAL_TEACHERS),
   rooms: getStored<Room[]>('rooms', INITIAL_ROOMS),
-  classes: getStored<ClassItem[]>('classes', INITIAL_CLASSES),
-  students: getStored<Student[]>('students', INITIAL_STUDENTS),
+  classes: initialClasses,
+  students: initialStudents,
   preEnrollments: getStored<PreEnrollment[]>('preEnrollments', INITIAL_PRE_ENROLLMENTS),
   billets: getStored<Billet[]>('billets', INITIAL_BILLETS),
   transactions: getStored<Transaction[]>('transactions', INITIAL_TRANSACTIONS),
-  contracts: getStored<Contract[]>('contracts', INITIAL_CONTRACTS),
+  contracts: initialContractsHydration.contracts,
   attendance: getStored<AttendanceRecord[]>('attendance', INITIAL_ATTENDANCE),
   grades: getStored<GradeRecord[]>('grades', INITIAL_GRADES),
   lessonLogs: getStored<LessonLog[]>('lessonLogs', INITIAL_LESSON_LOGS),
@@ -240,17 +435,28 @@ let state = {
   financialAccounts: getStored<FinancialAccount[]>('financialAccounts', INITIAL_FINANCIAL_ACCOUNTS),
   planoContas: getStored<PlanoContaItem[]>('planoContas', INITIAL_PLANO_CONTAS),
   metasFinanceiras: getStored<MetaFinanceira[]>('metasFinanceiras', INITIAL_METAS_FINANCEIRAS),
-  contractTemplates: getStored<import('../types').ContractTemplate[]>('contractTemplates', INITIAL_CONTRACT_TEMPLATES),
-  contractTemplateVersions: getStored<import('../types').ContractTemplateVersion[]>('contractTemplateVersions', INITIAL_CONTRACT_TEMPLATE_VERSIONS),
-  schoolRepresentatives: getStored<import('../types').SchoolRepresentative[]>('schoolRepresentatives', INITIAL_REPRESENTATIVES),
+  contractTemplates: initialTemplatesMigration.templates,
+  contractTemplateVersions: initialTemplatesMigration.versions,
+  schoolRepresentatives: initialReps,
+  defaultWitnesses: initialWitnesses,
+  guieSignAudits: getStored<GuieSignAuditEntry[]>('guieSignAudits', []),
   events: getStored<SchoolCalendarEvent[]>('events', INITIAL_CALENDAR_EVENTS),
   colaboradores: getStored<Colaborador[]>('colaboradores', INITIAL_COLABORADORES),
   cargosRH: getStored<CargoRH[]>('cargosRH', INITIAL_CARGOS_RH),
   pontos: getStored<PontoRecord[]>('pontos', INITIAL_PONTOS),
+  pontoAdjustments: getStored<PontoAdjustmentRequest[]>('pontoAdjustments', []),
   ocorrenciasRH: getStored<OcorrenciaRH[]>('ocorrenciasRH', INITIAL_OCORRENCIAS_RH),
   userAccounts: getStored<UserAccount[]>('userAccounts', []),
   inviteLinks: getStored<InviteLinkRecord[]>('inviteLinks', []),
 };
+
+if (initialTemplatesMigration.changed) {
+  setStored('contractTemplates', state.contractTemplates, true);
+  setStored('contractTemplateVersions', state.contractTemplateVersions, true);
+}
+if (initialContractsHydration.changed) {
+  setStored('contracts', state.contracts, true);
+}
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
@@ -305,14 +511,27 @@ export const SchoolStore = {
       contractTemplates: INITIAL_CONTRACT_TEMPLATES,
       contractTemplateVersions: INITIAL_CONTRACT_TEMPLATE_VERSIONS,
       schoolRepresentatives: INITIAL_REPRESENTATIVES,
+      defaultWitnesses: INITIAL_DEFAULT_WITNESSES,
+      guieSignAudits: [],
       events: INITIAL_CALENDAR_EVENTS,
       colaboradores: INITIAL_COLABORADORES,
       cargosRH: INITIAL_CARGOS_RH,
       pontos: INITIAL_PONTOS,
+      pontoAdjustments: [],
       ocorrenciasRH: INITIAL_OCORRENCIAS_RH,
       userAccounts: state.userAccounts || [],
       inviteLinks: state.inviteLinks || [],
     };
+    const rehydrated = hydrateSeedContractsIfNeeded(state.contracts, {
+      templates: state.contractTemplates,
+      students: state.students,
+      classes: state.classes,
+      courses: state.courses,
+      schoolInfo: state.schoolInfo,
+      schoolRepresentatives: state.schoolRepresentatives,
+      defaultWitnesses: state.defaultWitnesses,
+    });
+    state.contracts = rehydrated.contracts;
 
     Object.keys(state).forEach((k) => {
       setStored(k, (state as any)[k], true);
@@ -359,6 +578,29 @@ export const SchoolStore = {
             appliedCount++;
           }
         }
+      }
+      const migratedAfterSnapshot = migrateContractTemplatesIfNeeded(
+        state.contractTemplates,
+        state.contractTemplateVersions
+      );
+      if (migratedAfterSnapshot.changed) {
+        state.contractTemplates = migratedAfterSnapshot.templates;
+        state.contractTemplateVersions = migratedAfterSnapshot.versions;
+        setStored('contractTemplates', state.contractTemplates, true);
+        setStored('contractTemplateVersions', state.contractTemplateVersions, true);
+      }
+      const hydratedContractsAfterSnapshot = hydrateSeedContractsIfNeeded(state.contracts, {
+        templates: state.contractTemplates,
+        students: state.students,
+        classes: state.classes,
+        courses: state.courses,
+        schoolInfo: state.schoolInfo,
+        schoolRepresentatives: state.schoolRepresentatives,
+        defaultWitnesses: state.defaultWitnesses || INITIAL_DEFAULT_WITNESSES,
+      });
+      if (hydratedContractsAfterSnapshot.changed) {
+        state.contracts = hydratedContractsAfterSnapshot.contracts;
+        setStored('contracts', state.contracts, true);
       }
       if (appliedCount > 0) {
         notify();
@@ -1476,6 +1718,11 @@ export const SchoolStore = {
   saveSchoolRepresentative(rep: SchoolRepresentative) {
     const existing = [...(state.schoolRepresentatives || [])];
     const idx = existing.findIndex((r) => r.id === rep.id);
+    if (rep.isDefault) {
+      for (let i = 0; i < existing.length; i++) {
+        existing[i] = { ...existing[i], isDefault: existing[i].id === rep.id };
+      }
+    }
     if (idx >= 0) {
       existing[idx] = rep;
     } else {
@@ -1486,16 +1733,216 @@ export const SchoolStore = {
     notify();
   },
 
+  deleteSchoolRepresentative(id: string) {
+    state.schoolRepresentatives = (state.schoolRepresentatives || []).filter((r) => r.id !== id);
+    setStored('schoolRepresentatives', state.schoolRepresentatives);
+    notify();
+  },
+
+  saveDefaultWitness(witness: DefaultWitness) {
+    const existing = [...(state.defaultWitnesses || [])];
+    const idx = existing.findIndex((w) => w.id === witness.id);
+    if (idx >= 0) {
+      existing[idx] = witness;
+    } else {
+      existing.push({ ...witness, createdAt: witness.createdAt || new Date().toISOString() });
+    }
+    state.defaultWitnesses = existing;
+    setStored('defaultWitnesses', existing);
+    notify();
+  },
+
+  deleteDefaultWitness(id: string) {
+    state.defaultWitnesses = (state.defaultWitnesses || []).filter((w) => w.id !== id);
+    setStored('defaultWitnesses', state.defaultWitnesses);
+    notify();
+  },
+
+  randomizeDefaultWitnesses(): DefaultWitness[] {
+    const generated = generateRandomWitnesses(2);
+    const preservedNonDefault = (state.defaultWitnesses || []).filter((w) => !w.isDefault);
+    state.defaultWitnesses = [...generated, ...preservedNonDefault];
+    setStored('defaultWitnesses', state.defaultWitnesses);
+    notify();
+    return generated;
+  },
+
   saveContract(contract: Contract) {
     const existing = [...(state.contracts || [])];
     const idx = existing.findIndex((c) => c.id === contract.id);
     if (idx >= 0) {
-      existing[idx] = contract;
+      const current = existing[idx];
+      if (current.isLockedSigned) {
+        // Documento assinado via GUIE SIGN é imutável: apenas logs de e-mail podem ser atualizados
+        const nextWithEmailsOnly: Contract = {
+          ...current,
+          guieSign: contract.guieSign
+            ? {
+                ...(current.guieSign || contract.guieSign),
+                emailLogs: contract.guieSign.emailLogs,
+              }
+            : current.guieSign,
+        };
+        const coreChanged =
+          current.renderedText !== contract.renderedText ||
+          current.totalAmount !== contract.totalAmount ||
+          current.studentName !== contract.studentName ||
+          current.signatureDataUrl !== contract.signatureDataUrl;
+        if (coreChanged) {
+          throw new Error('Contrato já assinado e bloqueado contra edição. Crie uma nova versão para alterar.');
+        }
+        existing[idx] = nextWithEmailsOnly;
+      } else {
+        existing[idx] = contract;
+      }
     } else {
-      existing.unshift(contract);
+      existing.unshift({ ...contract, documentVersion: contract.documentVersion || 1 });
     }
     state.contracts = existing;
     setStored('contracts', existing);
+    notify();
+  },
+
+  createNewContractVersion(contractId: string, createdBy = 'Administração'): Contract | undefined {
+    const current = (state.contracts || []).find((c) => c.id === contractId);
+    if (!current) return undefined;
+    const nextVersion = (current.documentVersion || 1) + 1;
+    const baseNumber = current.contractNumber.replace(/-V\d+$/i, '');
+    const cloned: Contract = {
+      ...current,
+      id: `ct-${Date.now()}-v${nextVersion}`,
+      contractNumber: `${baseNumber}-V${nextVersion}`,
+      documentVersion: nextVersion,
+      status: 'Pendente',
+      isLockedSigned: false,
+      signatureDataUrl: undefined,
+      signedAt: undefined,
+      signedByName: undefined,
+      schoolSignatureDataUrl: undefined,
+      schoolSignedAt: undefined,
+      schoolSignedByName: undefined,
+      guieSign: undefined,
+      hashValidation: undefined,
+      createdAt: new Date().toISOString(),
+      createdBy,
+      notes: `Nova versão (V${nextVersion}) gerada a partir de ${current.contractNumber}.`,
+    };
+    state.contracts = [cloned, ...(state.contracts || [])];
+    setStored('contracts', state.contracts);
+    this.addNotification({
+      title: 'Nova Versão do Contrato Gerada',
+      message: `${cloned.contractNumber} criado para nova assinatura sem alterar o documento anterior.`,
+      type: 'info',
+      link: '/financeiro',
+    });
+    notify();
+    return cloned;
+  },
+
+  completeGuieSignContract(
+    contractId: string,
+    record: GuieSignContractRecord,
+    signatureDataUrl: string,
+    options?: {
+      sellerSignatureDataUrl?: string;
+      schoolSignatureDataUrl?: string;
+      schoolSignedByName?: string;
+      witnessSnapshots?: Contract['witnessSnapshots'];
+    }
+  ): Contract | undefined {
+    const existing = [...(state.contracts || [])];
+    const idx = existing.findIndex((c) => c.id === contractId);
+    if (idx < 0) return undefined;
+
+    const current = existing[idx];
+    if (current.isLockedSigned) {
+      throw new Error('Este contrato já foi assinado de forma definitiva.');
+    }
+
+    const updated: Contract = {
+      ...current,
+      status: 'Assinado',
+      isLockedSigned: true,
+      documentVersion: record.version || current.documentVersion || 1,
+      signatureDataUrl,
+      signedAt: record.completedAt,
+      signedByName: record.signerName,
+      sellerSignatureDataUrl: options?.sellerSignatureDataUrl || current.sellerSignatureDataUrl,
+      schoolSignatureDataUrl: options?.schoolSignatureDataUrl || current.schoolSignatureDataUrl,
+      schoolSignedByName: options?.schoolSignedByName || current.schoolSignedByName,
+      schoolSignedAt:
+        options?.schoolSignatureDataUrl && !current.schoolSignedAt ? record.completedAt : current.schoolSignedAt,
+      witnessSnapshots: options?.witnessSnapshots || current.witnessSnapshots,
+      hashValidation: `SHA256:${record.finalPdfHash}`,
+      guieSign: record,
+    };
+
+    existing[idx] = updated;
+    state.contracts = existing;
+    setStored('contracts', existing);
+
+    this.addNotification({
+      title: 'Contrato Assinado via GUIE SIGN',
+      message: `${updated.contractNumber} (${record.signerName}) autenticado com código ${record.verificationCode}.`,
+      type: 'success',
+      link: '/adm',
+    });
+    notify();
+    return updated;
+  },
+
+  updateGuieSignEmailLogs(contractId: string, emailLogs: GuieSignEmailLog[]) {
+    const existing = [...(state.contracts || [])];
+    const idx = existing.findIndex((c) => c.id === contractId);
+    if (idx >= 0 && existing[idx].guieSign) {
+      existing[idx] = {
+        ...existing[idx],
+        guieSign: {
+          ...existing[idx].guieSign!,
+          emailLogs,
+        },
+      };
+      state.contracts = existing;
+      setStored('contracts', existing);
+    }
+
+    const audits = [...(state.guieSignAudits || [])];
+    const operationId = existing[idx]?.guieSign?.operationId;
+    if (operationId) {
+      const aIdx = audits.findIndex((a) => a.operationId === operationId);
+      if (aIdx >= 0) {
+        audits[aIdx] = {
+          ...audits[aIdx],
+          emailLogs,
+          updatedAt: new Date().toISOString(),
+        };
+        state.guieSignAudits = audits;
+        setStored('guieSignAudits', audits);
+      }
+    }
+    notify();
+  },
+
+  saveGuieSignAudit(entry: GuieSignAuditEntry) {
+    const audits = [...(state.guieSignAudits || [])];
+    const idx = audits.findIndex((a) => a.operationId === entry.operationId || a.id === entry.id);
+    if (idx >= 0) {
+      const prev = audits[idx];
+      if (prev.status === 'concluido') {
+        // Histórico concluído é imutável; permite apenas atualizar logs de disparo de e-mail
+        audits[idx] = {
+          ...prev,
+          emailLogs: entry.emailLogs || prev.emailLogs,
+          updatedAt: new Date().toISOString(),
+        };
+      } else {
+        audits[idx] = { ...prev, ...entry, updatedAt: new Date().toISOString() };
+      }
+    } else {
+      audits.unshift(entry);
+    }
+    state.guieSignAudits = audits;
+    setStored('guieSignAudits', audits);
     notify();
   },
 
@@ -1504,6 +1951,7 @@ export const SchoolStore = {
     const idx = existing.findIndex((c) => c.id === contractId);
     if (idx >= 0) {
       const target = existing[idx];
+      if (target.isLockedSigned) return;
       const isSchoolSigned = !!target.schoolSignatureDataUrl;
       const updated: Contract = {
         ...target,
@@ -1543,6 +1991,9 @@ export const SchoolStore = {
     const existing = [...(state.contracts || [])];
     const idx = existing.findIndex((c) => c.id === contractId);
     if (idx >= 0) {
+      if (existing[idx].isLockedSigned) {
+        throw new Error('Contrato já autenticado pelo GUIE SIGN. Gere uma nova versão para substituí-lo.');
+      }
       existing[idx] = {
         ...existing[idx],
         status: 'Cancelado',
@@ -1869,6 +2320,132 @@ export const SchoolStore = {
     }
     return undefined;
   },
+
+  submitPontoAdjustment(
+    req: Omit<PontoAdjustmentRequest, 'id' | 'status' | 'createdAt'>
+  ): PontoAdjustmentRequest {
+    const newReq: PontoAdjustmentRequest = {
+      ...req,
+      id: `padj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      status: 'Pendente',
+      createdAt: new Date().toISOString(),
+    };
+    state.pontoAdjustments = [newReq, ...(state.pontoAdjustments || [])];
+    setStored('pontoAdjustments', state.pontoAdjustments);
+    this.addNotification({
+      title: 'Solicitação de Ajuste de Ponto',
+      message: `${req.colaboradorNome} solicitou ajuste de ${req.requestType} (${req.date}): "${req.reason}"`,
+      type: 'warning',
+      link: '/rh',
+    });
+    notify();
+    return newReq;
+  },
+
+  reviewPontoAdjustment(
+    requestId: string,
+    decision: 'Aprovado' | 'Recusado',
+    reviewerName: string,
+    options?: {
+      reviewNotes?: string;
+      approvedStartTime?: string;
+      approvedEndTime?: string;
+      discountMinutes?: number;
+    }
+  ): PontoAdjustmentRequest | undefined {
+    const list = [...(state.pontoAdjustments || [])];
+    const idx = list.findIndex((item) => item.id === requestId);
+    if (idx < 0) return undefined;
+
+    const current = list[idx];
+    const nowIso = new Date().toISOString();
+    const updatedReq: PontoAdjustmentRequest = {
+      ...current,
+      status: decision,
+      reviewedBy: reviewerName,
+      reviewedAt: nowIso,
+      reviewNotes: options?.reviewNotes,
+    };
+    list[idx] = updatedReq;
+    state.pontoAdjustments = list;
+    setStored('pontoAdjustments', list);
+
+    if (decision === 'Aprovado') {
+      const start = options?.approvedStartTime || current.requestedStartTime || '08:00';
+      const end = options?.approvedEndTime || current.requestedEndTime || '';
+      const existingPontos = [...(state.pontos || [])];
+      const targetIdx = current.pontoId
+        ? existingPontos.findIndex((p) => p.id === current.pontoId)
+        : existingPontos.findIndex(
+            (p) =>
+              p.colaboradorId === current.colaboradorId &&
+              p.date === current.date
+          );
+
+      const calcDuration = (s: string, e: string, disc = 0) => {
+        if (!s || !e) return 0;
+        const [sH, sM] = s.split(':').map(Number);
+        const [eH, eM] = e.split(':').map(Number);
+        return Math.max(0, eH * 60 + eM - (sH * 60 + sM) - disc);
+      };
+
+      if (targetIdx >= 0) {
+        const target = existingPontos[targetIdx];
+        const finalStart = options?.approvedStartTime || current.requestedStartTime || target.startTime;
+        const finalEnd = end || target.realEndTime || target.expectedEndTime || finalStart;
+        const disc = options?.discountMinutes ?? target.discountMinutes ?? 0;
+        existingPontos[targetIdx] = {
+          ...target,
+          startTime: finalStart,
+          realEndTime: finalEnd,
+          durationMinutes: calcDuration(finalStart, finalEnd, disc),
+          discountMinutes: disc,
+          status: 'ajustado_gestor',
+          adjustedBy: reviewerName,
+          adjustedAt: nowIso,
+          notes: `${target.notes ? target.notes + ' | ' : ''}Ajuste aprovado (${current.reason})${
+            options?.reviewNotes ? `: ${options.reviewNotes}` : ''
+          }`,
+        };
+      } else {
+        const finalEnd = end || undefined;
+        const disc = options?.discountMinutes || 0;
+        const newPonto: PontoRecord = {
+          id: `ponto-adj-${Date.now()}`,
+          colaboradorId: current.colaboradorId,
+          colaboradorNome: current.colaboradorNome,
+          date: current.date,
+          tipo: 'manual',
+          startTime: start,
+          expectedEndTime: finalEnd || '18:00',
+          realEndTime: finalEnd,
+          durationMinutes: finalEnd ? calcDuration(start, finalEnd, disc) : 0,
+          status: 'ajustado_gestor',
+          discountMinutes: disc,
+          adjustedBy: reviewerName,
+          adjustedAt: nowIso,
+          latitude: current.latitude,
+          longitude: current.longitude,
+          locationName: current.locationNote || 'Ajuste autorizado pelo Administrador',
+          locationStatus: 'Escola Confirmada',
+          notes: `Registro criado por solicitação aprovada: ${current.reason}`,
+        };
+        existingPontos.unshift(newPonto);
+      }
+      state.pontos = existingPontos;
+      setStored('pontos', existingPontos);
+    }
+
+    this.addNotification({
+      title: `Ajuste de Ponto ${decision}`,
+      message: `Solicitação de ${current.colaboradorNome} (${current.date}) foi marcada como ${decision} por ${reviewerName}.`,
+      type: decision === 'Aprovado' ? 'success' : 'info',
+      link: '/ponto',
+    });
+
+    notify();
+    return updatedReq;
+  },
 };
 
 if (typeof window !== 'undefined') {
@@ -1955,7 +2532,27 @@ export function useSchoolStore() {
     deletePlanoConta: (codigo: string) => SchoolStore.deletePlanoConta(codigo),
     saveContractTemplate: (template: ContractTemplate, summary?: string) => SchoolStore.saveContractTemplate(template, summary),
     saveSchoolRepresentative: (rep: SchoolRepresentative) => SchoolStore.saveSchoolRepresentative(rep),
+    deleteSchoolRepresentative: (id: string) => SchoolStore.deleteSchoolRepresentative(id),
+    saveDefaultWitness: (w: DefaultWitness) => SchoolStore.saveDefaultWitness(w),
+    deleteDefaultWitness: (id: string) => SchoolStore.deleteDefaultWitness(id),
+    randomizeDefaultWitnesses: () => SchoolStore.randomizeDefaultWitnesses(),
     saveContract: (contract: Contract) => SchoolStore.saveContract(contract),
+    createNewContractVersion: (contractId: string, createdBy?: string) =>
+      SchoolStore.createNewContractVersion(contractId, createdBy),
+    completeGuieSignContract: (
+      contractId: string,
+      record: GuieSignContractRecord,
+      signatureDataUrl: string,
+      options?: {
+        sellerSignatureDataUrl?: string;
+        schoolSignatureDataUrl?: string;
+        schoolSignedByName?: string;
+        witnessSnapshots?: Contract['witnessSnapshots'];
+      }
+    ) => SchoolStore.completeGuieSignContract(contractId, record, signatureDataUrl, options),
+    updateGuieSignEmailLogs: (contractId: string, emailLogs: GuieSignEmailLog[]) =>
+      SchoolStore.updateGuieSignEmailLogs(contractId, emailLogs),
+    saveGuieSignAudit: (entry: GuieSignAuditEntry) => SchoolStore.saveGuieSignAudit(entry),
     signContractClient: (contractId: string, sig: string, name: string) => SchoolStore.signContractClient(contractId, sig, name),
     signContractSchool: (contractId: string, sig: string, name: string) => SchoolStore.signContractSchool(contractId, sig, name),
     cancelContract: (contractId: string) => SchoolStore.cancelContract(contractId),
@@ -1997,6 +2594,19 @@ export function useSchoolStore() {
     iniciarPausaPonto: (pontoId: string, tipo: PontoPausa['tipo'], motivo?: string) => SchoolStore.iniciarPausaPonto(pontoId, tipo, motivo),
     finalizarPausaPonto: (pontoId: string, pausaId: string) => SchoolStore.finalizarPausaPonto(pontoId, pausaId),
     fecharPontoColaborador: (pontoId: string, realEndTime?: string, notes?: string) => SchoolStore.fecharPontoColaborador(pontoId, realEndTime, notes),
+    submitPontoAdjustment: (req: Omit<PontoAdjustmentRequest, 'id' | 'status' | 'createdAt'>) =>
+      SchoolStore.submitPontoAdjustment(req),
+    reviewPontoAdjustment: (
+      requestId: string,
+      decision: 'Aprovado' | 'Recusado',
+      reviewerName: string,
+      options?: {
+        reviewNotes?: string;
+        approvedStartTime?: string;
+        approvedEndTime?: string;
+        discountMinutes?: number;
+      }
+    ) => SchoolStore.reviewPontoAdjustment(requestId, decision, reviewerName, options),
     cloudState: SchoolStore.getCloudState(),
     bootstrapFromCloud: () => SchoolStore.bootstrapFromCloud(),
     pushToCloud: (options?: { silent?: boolean }) => SchoolStore.pushToCloud(options),

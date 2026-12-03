@@ -166,12 +166,20 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
       const autoStudent =
         chosenRole === 'aluno'
           ? selectedStudentMap[user.id] ||
-            students.find((s) => s.email.toLowerCase() === user.email.toLowerCase())?.id
+            students.find(
+              (s) =>
+                (user.email && (s.email || '').toLowerCase() === user.email.toLowerCase()) ||
+                (s.name || '').trim().toLowerCase() === (user.name || '').trim().toLowerCase()
+            )?.id
           : undefined;
       const autoTeacher =
         chosenRole === 'professor'
           ? selectedTeacherMap[user.id] ||
-            teachers.find((t) => t.email.toLowerCase() === user.email.toLowerCase())?.id
+            teachers.find(
+              (t) =>
+                (user.email && (t.email || '').toLowerCase() === user.email.toLowerCase()) ||
+                (t.name || '').trim().toLowerCase() === (user.name || '').trim().toLowerCase()
+            )?.id
           : undefined;
 
       const res = await reviewUserAccess({
@@ -230,7 +238,7 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
     const q = searchTerm.toLowerCase();
     return (
       u.name.toLowerCase().includes(q) ||
-      u.email.toLowerCase().includes(q) ||
+      (u.email || '').toLowerCase().includes(q) ||
       ROLE_LABELS[u.role].toLowerCase().includes(q)
     );
   });
@@ -316,7 +324,9 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-sm text-slate-900">{acc.name}</span>
-                      <span className="text-xs font-mono text-slate-500">{acc.email}</span>
+                      <span className="text-xs font-mono text-slate-500">
+                        {acc.email || 'Sem e-mail (login por nome)'}
+                      </span>
                       {acc.phone && (
                         <span className="text-xs font-mono tabular-nums text-slate-500">
                           • {acc.phone}
@@ -367,7 +377,9 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
                         value={
                           selectedStudentMap[acc.id] ||
                           students.find(
-                            (s) => s.email.toLowerCase() === acc.email.toLowerCase()
+                            (s) =>
+                              (acc.email && (s.email || '').toLowerCase() === acc.email.toLowerCase()) ||
+                              (s.name || '').trim().toLowerCase() === (acc.name || '').trim().toLowerCase()
                           )?.id ||
                           ''
                         }
@@ -393,7 +405,9 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
                         value={
                           selectedTeacherMap[acc.id] ||
                           teachers.find(
-                            (t) => t.email.toLowerCase() === acc.email.toLowerCase()
+                            (t) =>
+                              (acc.email && (t.email || '').toLowerCase() === acc.email.toLowerCase()) ||
+                              (t.name || '').trim().toLowerCase() === (acc.name || '').trim().toLowerCase()
                           )?.id ||
                           ''
                         }
@@ -704,7 +718,9 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
                 <tr key={acc.id} className="hover:bg-slate-50/70">
                   <td className="py-2.5 px-4">
                     <p className="font-semibold text-slate-900">{acc.name}</p>
-                    <p className="font-mono text-[11px] text-slate-500">{acc.email}</p>
+                    <p className="font-mono text-[11px] text-slate-500">
+                      {acc.email || 'Sem e-mail (login por nome)'}
+                    </p>
                   </td>
                   <td className="py-2.5 px-4">
                     <select

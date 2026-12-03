@@ -63,7 +63,7 @@ export const AddClassTab: React.FC<Props> = ({
   };
 
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
+    <div className="w-full space-y-6">
       <div className="bg-white p-6 rounded-2xl shadow-xs border border-slate-200">
         <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
           <BookOpen className="w-5 h-5 text-indigo-600" />

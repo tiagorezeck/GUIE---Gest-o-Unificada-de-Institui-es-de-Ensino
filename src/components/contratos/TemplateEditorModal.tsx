@@ -374,7 +374,7 @@ export const TemplateEditorModal: React.FC<Props> = ({
 
                   {/* Category Filter */}
                   <div className="flex flex-wrap gap-1 border-b border-indigo-100 pb-2">
-                    {['todos', 'empresa', 'contratante', 'aluno', 'curso', 'contrato', 'turma', 'vendedor'].map((cat) => (
+                    {['todos', 'empresa', 'contratante', 'aluno', 'curso', 'contrato', 'turma', 'material', 'vendedor'].map((cat) => (
                       <button
                         key={cat}
                         onClick={() => setSelectedCategory(cat)}
@@ -435,43 +435,74 @@ export const TemplateEditorModal: React.FC<Props> = ({
 
           {/* TAB 2: PRÉVIA A4 DO DOCUMENTO */}
           {activeTab === 'preview' && (
-            <div className="bg-slate-100 p-8 rounded-3xl border border-slate-300 flex justify-center">
-              <div className="w-full max-w-3xl bg-white shadow-xl rounded-xl p-10 space-y-6 text-slate-800 text-xs leading-relaxed border border-slate-200">
-                <div className="text-center border-b pb-4 border-slate-200 space-y-1">
-                  <h2 className="text-lg font-bold tracking-tight text-slate-900 uppercase">
-                    {"{{empresa.nome}}"}
-                  </h2>
-                  <p className="text-xs text-slate-500">CNPJ: {"{{empresa.cnpj}}"}</p>
-                  <h3 className="text-sm font-bold text-slate-800 pt-2 tracking-wide uppercase underline">
+            <div className="bg-slate-100 p-6 sm:p-8 rounded-3xl border border-slate-300 flex justify-center">
+              <div className="w-full max-w-3xl bg-white shadow-xl rounded-xl p-8 space-y-4 text-slate-800 text-xs leading-relaxed border border-slate-200">
+                <div className="border border-slate-400 text-[11px] text-slate-900">
+                  <div className="text-center font-extrabold uppercase tracking-wide py-1.5 px-3 border-b border-slate-400 bg-slate-100 text-xs">
                     {title}
-                  </h3>
-                  <p className="text-[11px] font-mono text-slate-500">Registro nº: {"{{contrato.numero}}"}</p>
+                  </div>
+                  <div className="p-2.5 border-b border-slate-400 flex flex-wrap justify-between gap-2 text-[10.5px]">
+                    <div>
+                      <div className="font-bold">{"{{empresa.fantasia}}"}</div>
+                      <div>{"{{empresa.nome}}"} • CNPJ: {"{{empresa.cnpj}}"}</div>
+                      <div>{"{{empresa.endereco}}"} — {"{{empresa.telefone}}"}</div>
+                    </div>
+                    <div className="font-mono text-right">
+                      <div>Contrato Matrícula: {"{{contrato.numero}}"}</div>
+                      <div>Data: {"{{contrato.data_emissao}}"}</div>
+                    </div>
+                  </div>
+                  <div className="text-center font-extrabold uppercase py-1 border-b border-slate-400 bg-slate-100">
+                    FICHA DE MATRÍCULA
+                  </div>
+                  <div className="p-2.5 border-b border-slate-400 space-y-0.5">
+                    <div>Aluno: {"{{aluno.nome}}"} • Nascimento: {"{{aluno.data_nascimento}}"}</div>
+                    <div>Profissão: {"{{aluno.profissao}}"} • CPF: {"{{aluno.cpf}}"}</div>
+                    <div>Endereço: {"{{aluno.endereco}}"} • CEP: {"{{aluno.cep}}"} • Tel: {"{{aluno.telefone}}"}</div>
+                  </div>
+                  <div className="text-center font-extrabold uppercase py-1 border-b border-slate-400 bg-slate-100">
+                    CURSO CONTRATADO & CONDIÇÕES DE PAGAMENTOS
+                  </div>
+                  <div className="p-2.5 space-y-0.5 text-[10.5px]">
+                    <div>( X ) {"{{curso.nome}}"} ({"{{curso.duracao}}"}) • Turma: {"{{plano.nome}}"} • Dias: {"{{turma.dias_semana}}"} • Horário: {"{{turma.horario}}"}</div>
+                    <div>Valor do Curso: {"{{contrato.valor_total}}"} • Parcelas: {"{{contrato.quantidade_parcelas}}"}x de {"{{contrato.valor_parcela}}"} • Matrícula: {"{{contrato.valor_matricula}}"} • Vencimento: Dia {"{{contrato.dia_vencimento}}"}</div>
+                    <div>Forma Pgto: {"{{contrato.forma_pagamento}}"} • Desconto pontualidade: {"{{contrato.desconto_pontualidade}}"} • Entrada: {"{{contrato.data_entrada}}"}</div>
+                  </div>
                 </div>
 
-                <div className="italic text-slate-600 bg-slate-50 p-3 rounded-lg border border-slate-200">
+                <div className="border border-slate-300 p-3 text-slate-800 bg-white">
                   {presentationText}
                 </div>
 
-                <div className="space-y-4">
+                <div className="space-y-3">
                   {clauses.map((c) => (
-                    <div key={c.id}>
-                      <h4 className="font-bold text-slate-900 mb-1">{c.title}</h4>
-                      <p className="text-slate-700 whitespace-pre-wrap">{c.body}</p>
+                    <div key={c.id} className="border border-slate-300 p-2.5">
+                      <h4 className="font-bold text-slate-900 mb-1 text-center uppercase text-[11px] bg-slate-100 py-0.5 border-b border-slate-200">
+                        {c.title}
+                      </h4>
+                      <p className="text-slate-700 whitespace-pre-wrap pt-1 text-[11px]">{c.body}</p>
                     </div>
                   ))}
                 </div>
 
-                <div className="pt-8 border-t border-slate-200 grid grid-cols-2 gap-8 text-center text-xs">
+                <div className="pt-4 border-t border-slate-200 grid grid-cols-2 gap-8 text-center text-xs">
                   <div className="space-y-1">
                     <div className="h-12 border-b border-slate-300"></div>
                     <p className="font-bold">{"{{representante_escola.nome}}"}</p>
-                    <p className="text-[11px] text-slate-500">Representante Legal da Escola</p>
+                    <p className="text-[11px] text-slate-500">Contratada / Representante Legal</p>
                   </div>
                   <div className="space-y-1">
                     <div className="h-12 border-b border-slate-300"></div>
                     <p className="font-bold">{"{{contratante.nome}}"}</p>
-                    <p className="text-[11px] text-slate-500">Contratante / Aluno(a)</p>
+                    <p className="text-[11px] text-slate-500">Contratante / Responsável Legal</p>
                   </div>
+                </div>
+
+                <div className="border border-slate-300 p-3 text-[10px] text-slate-600 flex flex-wrap justify-between gap-2">
+                  <span><strong>Vistos:</strong> Contratante / Responsável legal __________</span>
+                  <span>Contratada: ________</span>
+                  <span>Testemunhas: ________</span>
+                  <span>Orientadora: ______</span>
                 </div>
               </div>
             </div>

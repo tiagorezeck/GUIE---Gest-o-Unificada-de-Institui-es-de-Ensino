@@ -174,7 +174,7 @@ export const SchoolSettingsTab: React.FC<Props> = ({
   };
 
   return (
-    <div className="space-y-8 max-w-5xl mx-auto">
+    <div className="w-full space-y-6">
       {/* 1. School Info Form */}
       <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-xs border border-slate-200">
         <div className="flex items-center justify-between pb-4 border-b border-slate-200 mb-6">

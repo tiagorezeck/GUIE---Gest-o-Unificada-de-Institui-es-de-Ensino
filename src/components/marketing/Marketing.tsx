@@ -119,7 +119,7 @@ export const Marketing: React.FC<Props> = ({
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-purple-950 to-slate-900 rounded-2xl p-6 text-white shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+      <div className="bg-gradient-to-r from-slate-900 via-purple-950 to-slate-900 rounded-2xl p-4 sm:p-6 text-white shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center space-x-2">
             <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-purple-500/30 text-purple-300 border border-purple-400/30 uppercase tracking-wider">
@@ -216,8 +216,8 @@ export const Marketing: React.FC<Props> = ({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-x-auto">
-        <div className="flex border-b border-slate-200 min-w-max">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-x-auto subtle-scrollbar md:overflow-visible">
+        <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap">
           {[
             { id: 'campanhas', label: 'Campanhas de Captação', icon: Megaphone },
             { id: 'links', label: 'Gerador de Links de Inscrição (UTM)', icon: Link },
@@ -229,7 +229,7 @@ export const Marketing: React.FC<Props> = ({
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as any)}
-                className={`py-3.5 px-6 flex items-center space-x-2 text-xs font-semibold border-b-2 transition ${
+                className={`py-3 sm:py-3.5 px-4 sm:px-6 flex items-center space-x-2 text-xs font-semibold border-b-2 transition whitespace-nowrap ${
                   isActive
                     ? 'border-purple-600 text-purple-600 bg-purple-50/40'
                     : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
@@ -322,8 +322,8 @@ export const Marketing: React.FC<Props> = ({
 
       {/* TAB 2: LINK GENERATOR (UTM) */}
       {activeTab === 'links' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
+          <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xs space-y-5">
             <div>
               <h3 className="font-bold text-sm text-slate-900">
                 Gerador de Links de Captação com Rastreamento
@@ -376,7 +376,7 @@ export const Marketing: React.FC<Props> = ({
               <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
                 Link Pronto para Compartilhamento
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <input
                   type="text"
                   readOnly
@@ -385,7 +385,7 @@ export const Marketing: React.FC<Props> = ({
                 />
                 <button
                   onClick={handleCopyLink}
-                  className="px-4 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shrink-0 shadow"
+                  className="px-4 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 shrink-0 shadow"
                 >
                   {copiedLink ? <CheckCircle className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                   <span>{copiedLink ? 'Copiado!' : 'Copiar'}</span>
@@ -404,7 +404,7 @@ export const Marketing: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xs space-y-4">
             <h3 className="font-bold text-sm text-slate-900">Boas Práticas de Captação</h3>
             <div className="space-y-3 text-xs text-slate-600 leading-relaxed">
               <div className="p-3 bg-purple-50 rounded-xl border border-purple-100 space-y-1">
@@ -430,7 +430,7 @@ export const Marketing: React.FC<Props> = ({
 
       {/* TAB 3: BULK BROADCAST */}
       {activeTab === 'disparador' && (
-        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5 max-w-3xl">
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xs space-y-5 w-full">
           <div>
             <h3 className="font-bold text-sm text-slate-900">
               Disparador de Campanhas em Massa

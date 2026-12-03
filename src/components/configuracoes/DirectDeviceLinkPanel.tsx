@@ -33,7 +33,18 @@ export const DirectDeviceLinkPanel: React.FC<DirectDeviceLinkPanelProps> = ({
   const runtimeInfo = getRuntimeServerConfig();
   const effectiveUrl = (appsScriptUrl || getEffectiveDriveUrl() || '').trim();
 
-  const [targetDestination, setTargetDestination] = useState<'app' | 'dados' | 'cadastro'>('app');
+  const [targetDestination, setTargetDestination] = useState<
+    | 'app'
+    | 'ponto'
+    | 'aluno'
+    | 'familia'
+    | 'professor'
+    | 'comercial'
+    | 'marketing'
+    | 'financeiro'
+    | 'cadastro'
+    | 'dados'
+  >('app');
   const [embedGasInLink, setEmbedGasInLink] = useState<boolean>(() => runtimeInfo.source === 'none');
   const [showQr, setShowQr] = useState(true);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -47,6 +58,27 @@ export const DirectDeviceLinkPanel: React.FC<DirectDeviceLinkPanelProps> = ({
       base.searchParams.set('aba', 'dados');
     } else if (targetDestination === 'cadastro') {
       base.pathname = '/cadastro';
+    } else if (targetDestination === 'ponto') {
+      base.pathname = '/ponto';
+      base.searchParams.set('app', 'ponto');
+    } else if (targetDestination === 'aluno') {
+      base.pathname = '/aluno';
+      base.searchParams.set('app', 'aluno');
+    } else if (targetDestination === 'familia') {
+      base.pathname = '/familia';
+      base.searchParams.set('app', 'familia');
+    } else if (targetDestination === 'professor') {
+      base.pathname = '/professores';
+      base.searchParams.set('app', 'professor');
+    } else if (targetDestination === 'comercial') {
+      base.pathname = '/comercial';
+      base.searchParams.set('app', 'comercial');
+    } else if (targetDestination === 'marketing') {
+      base.pathname = '/marketing';
+      base.searchParams.set('app', 'marketing');
+    } else if (targetDestination === 'financeiro') {
+      base.pathname = '/adm';
+      base.searchParams.set('app', 'financeiro');
     } else {
       base.pathname = '/';
     }
@@ -143,22 +175,29 @@ export const DirectDeviceLinkPanel: React.FC<DirectDeviceLinkPanelProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <div className={`${showQr ? 'lg:col-span-8' : 'lg:col-span-12'} space-y-4`}>
           {/* Destination selector */}
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="font-bold text-slate-500 uppercase tracking-wider text-[11px] mr-1">
-              Destino do Link:
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-bold text-slate-500 uppercase tracking-wider text-[11px] mr-1 w-full sm:w-auto">
+              App / Portal de Destino:
             </span>
             {(
               [
-                { id: 'app', label: 'Abertura Direta do Sistema' },
-                { id: 'cadastro', label: 'Tela de Criar Login (1º Acesso)' },
-                { id: 'dados', label: 'Aba Dados (Configuração Rápida)' },
+                { id: 'app', label: 'Sistema Completo' },
+                { id: 'ponto', label: 'App Ponto Time' },
+                { id: 'aluno', label: 'Portal Aluno' },
+                { id: 'familia', label: 'Portal Responsável' },
+                { id: 'professor', label: 'Portal Professor' },
+                { id: 'comercial', label: 'Portal Comercial' },
+                { id: 'marketing', label: 'Portal MKT' },
+                { id: 'financeiro', label: 'Portal Financeiro' },
+                { id: 'cadastro', label: '1º Acesso' },
+                { id: 'dados', label: 'Aba Dados' },
               ] as const
             ).map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 onClick={() => setTargetDestination(opt.id)}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition whitespace-nowrap ${
+                className={`px-2.5 py-1.5 rounded-lg font-semibold transition whitespace-nowrap text-[11px] ${
                   targetDestination === opt.id
                     ? 'bg-slate-900 text-white'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'

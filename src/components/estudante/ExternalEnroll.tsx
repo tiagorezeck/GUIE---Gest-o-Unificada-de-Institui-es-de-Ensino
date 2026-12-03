@@ -71,7 +71,7 @@ export const ExternalEnroll: React.FC<Props> = ({
     <div className="min-h-screen bg-slate-100 flex flex-col justify-between">
       {/* Public Header */}
       <header className="bg-white border-b border-slate-200 py-4 px-6 shadow-xs">
-        <div className="max-w-4xl mx-auto flex items-center justify-between">
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-md">
               <School className="w-6 h-6" />
@@ -95,7 +95,7 @@ export const ExternalEnroll: React.FC<Props> = ({
       </header>
 
       {/* Main Container */}
-      <main className="flex-1 max-w-4xl w-full mx-auto p-4 sm:p-6 my-4">
+      <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-5 lg:p-6 my-2 sm:my-4">
         {submittedProtocol ? (
           <div className="bg-white rounded-3xl p-8 sm:p-12 shadow-xl border border-slate-200 text-center space-y-6 max-w-2xl mx-auto animate-in zoom-in-95">
             <div className="w-20 h-20 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto shadow-inner">

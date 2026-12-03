@@ -38,8 +38,8 @@ export const OfflineIndicator: React.FC = () => {
   };
 
   return (
-    <div className="no-print bg-slate-900 border-b border-slate-800 text-slate-100 px-4 py-2 text-xs">
-      <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+    <div className="no-print bg-slate-900 border-b border-slate-800 text-slate-100 px-3 sm:px-5 lg:px-6 py-2 text-xs">
+      <div className="w-full flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3">
           {!status.isOnline && (
             <span className="inline-flex items-center gap-1.5 font-semibold text-amber-300">

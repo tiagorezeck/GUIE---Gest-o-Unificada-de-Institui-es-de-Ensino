@@ -31,6 +31,8 @@ import {
   Upload,
   Paperclip,
   Loader2,
+  LayoutGrid,
+  List,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { googleAppsScriptService } from '../../services/googleAppsScriptService';
@@ -177,6 +179,40 @@ export const Professores: React.FC<Props> = ({
   const classStudents = selectedClass
     ? students.filter((s) => selectedClass.enrolledStudentIds.includes(s.id))
     : [];
+
+  // Tab 4: Meus Alunos (Class Filter + Search + Cards/Lista View)
+  const [myStudentsClassFilter, setMyStudentsClassFilter] = useState<string>('todas');
+  const [myStudentsSearch, setMyStudentsSearch] = useState<string>('');
+  const [myStudentsViewMode, setMyStudentsViewMode] = useState<'cards' | 'lista'>('cards');
+
+  const filteredMyStudents = React.useMemo(() => {
+    const query = myStudentsSearch.trim().toLowerCase();
+    let list = students;
+    if (myStudentsClassFilter !== 'todas') {
+      const targetCls = classes.find((c) => c.id === myStudentsClassFilter);
+      list = students.filter(
+        (s) =>
+          s.classId === myStudentsClassFilter ||
+          Boolean(targetCls?.enrolledStudentIds.includes(s.id))
+      );
+    } else {
+      const enrolledSet = new Set<string>();
+      classes.forEach((c) => c.enrolledStudentIds.forEach((id) => enrolledSet.add(id)));
+      if (enrolledSet.size > 0) {
+        list = students.filter((s) => enrolledSet.has(s.id) || classes.some((c) => c.id === s.classId));
+      }
+    }
+
+    if (!query) return list;
+    return list.filter(
+      (s) =>
+        s.name.toLowerCase().includes(query) ||
+        (s.cpf || '').includes(myStudentsSearch.trim()) ||
+        (s.phone || '').includes(myStudentsSearch.trim()) ||
+        (s.individualCourseName || s.courseName || '').toLowerCase().includes(query) ||
+        (s.className || '').toLowerCase().includes(query)
+    );
+  }, [students, classes, myStudentsClassFilter, myStudentsSearch]);
 
   // Filtered Subjects for the class course
   const classSubjects = subjects.filter(
@@ -656,8 +692,8 @@ export const Professores: React.FC<Props> = ({
       </datalist>
 
       {/* Top Tab Bar */}
-      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-x-auto">
-        <div className="flex border-b border-slate-200 min-w-max">
+      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-2 overflow-hidden">
+        <div className="flex overflow-x-auto subtle-scrollbar md:overflow-visible md:flex-wrap border-b xl:border-b-0 border-slate-200">
           {[
             { label: 'Visão Geral & Dashboard', icon: Home, idx: 0 },
             { label: 'Diário & Turmas', icon: BookOpen, idx: 1 },
@@ -677,7 +713,7 @@ export const Professores: React.FC<Props> = ({
               <button
                 key={tab.label}
                 onClick={() => setActiveTab(tab.idx)}
-                className={`py-3.5 px-6 flex items-center space-x-2 text-xs font-semibold border-b-2 transition whitespace-nowrap ${
+                className={`py-3 px-4 lg:px-5 flex items-center space-x-2 text-xs font-semibold border-b-2 transition whitespace-nowrap ${
                   isActive
                     ? 'border-indigo-600 text-indigo-600 bg-indigo-50/40'
                     : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
@@ -696,6 +732,19 @@ export const Professores: React.FC<Props> = ({
               </button>
             );
           })}
+        </div>
+        <div className="px-3 py-2 xl:py-0 flex items-center justify-end shrink-0 bg-slate-50/70 xl:bg-transparent">
+          <a
+            href="/ponto?app=ponto"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold transition whitespace-nowrap"
+            title="Abrir Portal do Time / Ponto Eletrônico com GPS e Biometria"
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>App Ponto (GPS)</span>
+            <ExternalLink className="w-3 h-3 opacity-70" />
+          </a>
         </div>
       </div>
 
@@ -921,7 +970,7 @@ export const Professores: React.FC<Props> = ({
 
           {/* Sub Navigation */}
           <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
-            <div className="flex border-b border-slate-200 bg-slate-50 px-6 text-xs font-semibold overflow-x-auto">
+            <div className="flex border-b border-slate-200 bg-slate-50 px-3 sm:px-6 text-xs font-semibold overflow-x-auto subtle-scrollbar md:overflow-visible md:flex-wrap">
               <button
                 onClick={() => setDiarySubTab('chamada')}
                 className={`py-3.5 px-4 border-b-2 transition flex items-center space-x-2 whitespace-nowrap ${
@@ -973,7 +1022,7 @@ export const Professores: React.FC<Props> = ({
 
             {/* SUB-PANEL 1: CHAMADA / LISTA DE PRESENÇA REDESENHADA */}
             {diarySubTab === 'chamada' && (
-              <div className="p-6 space-y-5 text-xs animate-in fade-in">
+              <div className="p-4 sm:p-6 space-y-5 text-xs animate-in fade-in">
                 <div className="flex flex-wrap items-center justify-between gap-4 bg-gradient-to-r from-slate-900 to-indigo-950 text-white p-4 rounded-2xl shadow-sm">
                   <div className="flex items-center space-x-3">
                     <label className="font-bold text-slate-200">Data da Aula:</label>
@@ -1007,7 +1056,8 @@ export const Professores: React.FC<Props> = ({
                 </div>
 
                 <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
-                  <table className="w-full text-left">
+                  <div className="overflow-x-auto subtle-scrollbar">
+                  <table className="w-full text-left min-w-[680px]">
                     <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-bold border-b border-slate-200">
                       <tr>
                         <th className="p-3">#</th>
@@ -1118,14 +1168,15 @@ export const Professores: React.FC<Props> = ({
                       })}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               </div>
             )}
 
             {/* SUB-PANEL 2: NOTAS & MÓDULOS POR ALUNO */}
             {diarySubTab === 'notas' && (
-              <div className="p-6 space-y-4 text-xs animate-in fade-in">
-                <div className="bg-indigo-50 p-4 rounded-2xl border border-indigo-100 text-indigo-900 flex items-center justify-between">
+              <div className="p-4 sm:p-6 space-y-4 text-xs animate-in fade-in">
+                <div className="bg-indigo-50 p-4 rounded-2xl border border-indigo-100 text-indigo-900 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="font-bold">Lançamento de Notas por Curso e Módulo Individual</p>
                     <p className="text-[11px] text-indigo-700">
@@ -1138,7 +1189,8 @@ export const Professores: React.FC<Props> = ({
                 </div>
 
                 <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
-                  <table className="w-full text-left">
+                  <div className="overflow-x-auto subtle-scrollbar">
+                  <table className="w-full text-left min-w-[760px]">
                     <thead className="bg-slate-900 text-white text-[11px] uppercase font-bold">
                       <tr>
                         <th className="p-3">Aluno</th>
@@ -1294,15 +1346,16 @@ export const Professores: React.FC<Props> = ({
                       })}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               </div>
             )}
 
             {/* SUB-PANEL 3: PLANO DE AULA & CONTEÚDO PROGRAMÁTICO */}
             {diarySubTab === 'aulas' && (
-              <div className="p-6 space-y-6 text-xs animate-in fade-in">
+              <div className="p-4 sm:p-6 space-y-6 text-xs animate-in fade-in">
                 {/* Header with Working "+ Registrar Aula" button */}
-                <div className="flex justify-between items-center bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                <div className="flex flex-wrap justify-between items-center gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
                   <div>
                     <h4 className="font-bold text-slate-900 text-sm">Plano de Aula & Conteúdo Programático</h4>
                     <p className="text-slate-500">
@@ -1407,7 +1460,7 @@ export const Professores: React.FC<Props> = ({
 
             {/* SUB-PANEL 4: MATÉRIAS */}
             {diarySubTab === 'materias' && (
-              <div className="p-6 space-y-4 text-xs animate-in fade-in">
+              <div className="p-4 sm:p-6 space-y-4 text-xs animate-in fade-in">
                 <div className="flex flex-wrap items-center justify-between gap-4 pb-2">
                   <div>
                     <h4 className="font-bold text-slate-900 text-sm">
@@ -1459,8 +1512,8 @@ export const Professores: React.FC<Props> = ({
       {activeTab === 2 && (
         <div className="space-y-6 text-xs">
           {/* Google Drive Integration Banner */}
-          <div className="p-5 bg-gradient-to-r from-blue-900 via-indigo-950 to-slate-900 rounded-2xl text-white shadow-md space-y-3">
-            <div className="flex items-center justify-between">
+          <div className="p-4 sm:p-5 bg-gradient-to-r from-blue-900 via-indigo-950 to-slate-900 rounded-2xl text-white shadow-md space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <FolderPlus className="w-6 h-6 text-blue-400 shrink-0" />
                 <div>
@@ -1483,7 +1536,7 @@ export const Professores: React.FC<Props> = ({
           </div>
 
           {/* Assignment Header */}
-          <div className="flex items-center justify-between bg-white p-4 rounded-2xl border border-slate-200">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200">
             <div>
               <h3 className="font-bold text-slate-900 text-sm">Lista de Exercícios & Provas</h3>
               <p className="text-slate-500 text-xs">Tarefas criadas para as turmas</p>
@@ -1556,7 +1609,7 @@ export const Professores: React.FC<Props> = ({
 
           {/* Apostilas & Materiais de Estudo (Pasta Drive /Apostilas) */}
           <div className="pt-4 border-t border-slate-200 space-y-4">
-            <div className="flex items-center justify-between bg-white p-4 rounded-2xl border border-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200">
               <div>
                 <h3 className="font-bold text-slate-900 text-sm">
                   Apostilas &amp; Materiais de Estudo (Pasta /Apostilas)
@@ -1691,7 +1744,8 @@ export const Professores: React.FC<Props> = ({
           </div>
 
           <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-2xs">
-            <table className="w-full text-left">
+            <div className="overflow-x-auto subtle-scrollbar">
+            <table className="w-full text-left min-w-[700px]">
               <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-bold border-b border-slate-200">
                 <tr>
                   <th className="p-3">Aluno</th>
@@ -1752,6 +1806,7 @@ export const Professores: React.FC<Props> = ({
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -1759,40 +1814,227 @@ export const Professores: React.FC<Props> = ({
       {/* TAB 4: MEUS ALUNOS */}
       {activeTab === 4 && (
         <div className="space-y-4 text-xs">
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 flex items-center justify-between">
-            <div>
-              <h3 className="font-bold text-slate-900 text-sm">Alunos Matriculados na Turma</h3>
-              <p className="text-slate-500">Lista completa com atalho para ficha escolar</p>
+          {/* Header & Filters Toolbar */}
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                  <Users className="w-4 h-4 text-indigo-600" />
+                  <span>Meus Alunos</span>
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-mono font-bold">
+                    {filteredMyStudents.length}
+                  </span>
+                </h3>
+                <p className="text-slate-500 text-[11px]">
+                  Filtre por turma, pesquise por nome/CPF e alterne entre visualização em Cards ou Lista
+                </p>
+              </div>
+
+              {/* View Mode Toggle: Cards vs Lista */}
+              <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 self-start sm:self-auto shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMyStudentsViewMode('cards')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition ${
+                    myStudentsViewMode === 'cards'
+                      ? 'bg-white text-indigo-600 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>Cards</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMyStudentsViewMode('lista')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition ${
+                    myStudentsViewMode === 'lista'
+                      ? 'bg-white text-indigo-600 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>Lista</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="sm:w-72">
+                <label className="sr-only">Filtrar por turma</label>
+                <select
+                  value={myStudentsClassFilter}
+                  onChange={(e) => setMyStudentsClassFilter(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                >
+                  <option value="todas">Todas as Turmas ({students.length} alunos)</option>
+                  {classes.map((cls) => {
+                    const count = students.filter(
+                      (s) => s.classId === cls.id || cls.enrolledStudentIds.includes(s.id)
+                    ).length;
+                    return (
+                      <option key={cls.id} value={cls.id}>
+                        {cls.name} — {cls.courseName} ({count})
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Buscar aluno por nome, CPF, telefone ou curso..."
+                  value={myStudentsSearch}
+                  onChange={(e) => setMyStudentsSearch(e.target.value)}
+                  className="w-full pl-8 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+                />
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-            {classStudents.map((st) => (
-              <div key={st.id} className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-3">
-                <div className="flex items-center space-x-3">
-                  <img
-                    src={st.photoUrl || `https://ui-avatars.com/api/?name=${encodeURIComponent(st.name)}&background=4f46e5&color=fff`}
-                    alt={st.name}
-                    className="w-10 h-10 rounded-full object-cover border"
-                  />
-                  <div>
-                    <h4 className="font-bold text-slate-900 text-xs">{st.name}</h4>
-                    <p className="text-[10px] text-indigo-600 font-semibold">{st.individualCourseName || selectedClass?.courseName}</p>
-                  </div>
-                </div>
-
-                <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
-                  <span className="text-slate-500 font-medium">CPF: {st.cpf}</span>
-                  <button
-                    onClick={() => onOpenStudentDetails(st)}
-                    className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-lg transition"
+          {filteredMyStudents.length === 0 ? (
+            <div className="p-8 text-center bg-white rounded-2xl border border-slate-200 text-slate-400">
+              Nenhum aluno encontrado para esta turma ou filtro.
+            </div>
+          ) : myStudentsViewMode === 'cards' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+              {filteredMyStudents.map((st) => {
+                const stClass = classes.find(
+                  (c) => c.id === st.classId || c.enrolledStudentIds.includes(st.id)
+                );
+                return (
+                  <div
+                    key={st.id}
+                    className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-3 flex flex-col justify-between hover:border-indigo-200 transition"
                   >
-                    Ver Ficha Completa
-                  </button>
-                </div>
+                    <div className="flex items-start space-x-3">
+                      <img
+                        src={
+                          st.photoUrl ||
+                          `https://ui-avatars.com/api/?name=${encodeURIComponent(st.name)}&background=4f46e5&color=fff`
+                        }
+                        alt={st.name}
+                        className="w-11 h-11 rounded-full object-cover border shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <h4 className="font-bold text-slate-900 text-xs truncate">{st.name}</h4>
+                        <p className="text-[10px] text-indigo-600 font-semibold truncate">
+                          {st.individualCourseName || stClass?.courseName || st.courseName}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1 mt-1">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px]">
+                            {stClass?.name || st.className || 'Sem turma'}
+                          </span>
+                          {st.currentModule && (
+                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-medium text-[10px] truncate max-w-[160px]">
+                              {st.currentModule}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
+                      <div className="min-w-0 text-slate-500 font-medium truncate">
+                        <span className="font-mono">CPF: {st.cpf || '-'}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenStudentDetails(st)}
+                        className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-lg transition whitespace-nowrap shrink-0"
+                      >
+                        Ver Ficha Completa
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+              <div className="overflow-x-auto subtle-scrollbar">
+                <table className="w-full text-left min-w-[640px]">
+                  <thead className="bg-slate-50 text-slate-600 text-[10.5px] uppercase font-bold border-b border-slate-200">
+                    <tr>
+                      <th className="p-3.5">Aluno</th>
+                      <th className="p-3.5">Turma</th>
+                      <th className="p-3.5">Curso & Módulo</th>
+                      <th className="p-3.5">CPF / Contato</th>
+                      <th className="p-3.5">Status</th>
+                      <th className="p-3.5 text-right">Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredMyStudents.map((st) => {
+                      const stClass = classes.find(
+                        (c) => c.id === st.classId || c.enrolledStudentIds.includes(st.id)
+                      );
+                      return (
+                        <tr key={st.id} className="hover:bg-slate-50/80 transition">
+                          <td className="p-3.5">
+                            <div className="flex items-center gap-2.5">
+                              <img
+                                src={
+                                  st.photoUrl ||
+                                  `https://ui-avatars.com/api/?name=${encodeURIComponent(st.name)}&background=4f46e5&color=fff`
+                                }
+                                alt={st.name}
+                                className="w-8 h-8 rounded-full object-cover border shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <p className="font-bold text-slate-900 truncate">{st.name}</p>
+                                {st.phone && (
+                                  <p className="text-[10px] text-slate-400 font-mono">{st.phone}</p>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="p-3.5">
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10.5px] whitespace-nowrap">
+                              {stClass?.name || st.className || 'Sem turma'}
+                            </span>
+                          </td>
+                          <td className="p-3.5">
+                            <p className="font-semibold text-indigo-700">
+                              {st.individualCourseName || stClass?.courseName || st.courseName}
+                            </p>
+                            {st.currentModule && (
+                              <p className="text-[10px] text-slate-500">{st.currentModule}</p>
+                            )}
+                          </td>
+                          <td className="p-3.5 font-mono text-slate-600 text-[11px]">
+                            {st.cpf || '-'}
+                          </td>
+                          <td className="p-3.5">
+                            <span
+                              className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                                st.status === 'Ativo'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {st.status || 'Ativo'}
+                            </span>
+                          </td>
+                          <td className="p-3.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => onOpenStudentDetails(st)}
+                              className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-lg transition whitespace-nowrap"
+                            >
+                              Ver Ficha
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-            ))}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1816,7 +2058,7 @@ export const Professores: React.FC<Props> = ({
           </div>
 
           {/* Category Filter */}
-          <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-2xs flex items-center gap-2">
+          <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-2xs flex flex-wrap items-center gap-2">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider pr-2">Categorias:</span>
             {(['todas', 'Pedagógica', 'Comportamental', 'Disciplinar'] as const).map((cat) => (
               <button

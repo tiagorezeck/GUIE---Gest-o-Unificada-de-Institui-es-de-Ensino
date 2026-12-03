@@ -62,7 +62,7 @@ export const StudentsTab: React.FC<Props> = ({
     const matchesSearch =
       student.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       student.cpf.includes(searchTerm) ||
-      student.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (student.email || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
       student.className.toLowerCase().includes(searchTerm.toLowerCase());
 
     const overdueList = getStudentOverdueBillets(student.id);

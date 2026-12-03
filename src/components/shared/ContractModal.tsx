@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { Contract, SchoolInfo } from '../../types';
-import { X, Printer, FileText, CheckCircle, Clock, ShieldCheck, PenTool } from 'lucide-react';
+import { X, Printer, FileText, CheckCircle, Clock, ShieldCheck, PenTool, Download } from 'lucide-react';
 import { DigitalSignaturePad } from './DigitalSignaturePad';
+import { generateContractPdf, triggerBlobDownload } from '../../utils/guieSignPdf';
 
 interface Props {
   contract: Contract | null;
@@ -62,11 +63,21 @@ export const ContractModal: React.FC<Props> = ({
               </button>
             )}
             <button
+              onClick={async () => {
+                const res = await generateContractPdf(contract, schoolInfo);
+                triggerBlobDownload(res.blob, res.fileName);
+              }}
+              className="px-3.5 py-1.5 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg flex items-center space-x-1.5 transition"
+            >
+              <Download className="w-4 h-4" />
+              <span>Baixar PDF</span>
+            </button>
+            <button
               onClick={handlePrint}
               className="px-3.5 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg flex items-center space-x-1.5 transition"
             >
               <Printer className="w-4 h-4" />
-              <span>Imprimir / Salvar PDF</span>
+              <span>Imprimir</span>
             </button>
             <button
               onClick={onClose}
@@ -116,94 +127,110 @@ export const ContractModal: React.FC<Props> = ({
 
         {/* Printable Contract Legal Document */}
         <div className="printable-area p-8 max-h-[70vh] overflow-y-auto text-slate-800 space-y-6 text-xs leading-relaxed">
-          {/* Institution Header */}
-          <div className="text-center border-b pb-4 border-slate-200 space-y-1">
-            <h2 className="text-xl font-bold tracking-tight text-slate-900 uppercase">
-              {schoolInfo.name}
-            </h2>
-            <p className="text-xs text-slate-500">
-              {schoolInfo.razaoSocial} • CNPJ: {schoolInfo.cnpj}
-            </p>
-            <p className="text-xs text-slate-500">
-              {schoolInfo.address} - {schoolInfo.city}/{schoolInfo.state} • Tel: {schoolInfo.phone}
-            </p>
-            <h3 className="text-sm font-bold text-slate-800 pt-3 tracking-wide uppercase underline">
-              INSTRUMENTO PARTICULAR DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS E CURSOS LIVRES
-            </h3>
-            <p className="text-[11px] font-mono text-slate-600">Número do Registro: {contract.contractNumber}</p>
-          </div>
+          {!contract.renderedText?.includes('data-ficha-matricula="true"') && (
+            <>
+              {/* Institution Header */}
+              <div className="text-center border-b pb-4 border-slate-200 space-y-1">
+                <h2 className="text-xl font-bold tracking-tight text-slate-900 uppercase">
+                  {schoolInfo.name}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {schoolInfo.razaoSocial} • CNPJ: {schoolInfo.cnpj}
+                </p>
+                <p className="text-xs text-slate-500">
+                  {schoolInfo.address} - {schoolInfo.city}/{schoolInfo.state} • Tel: {schoolInfo.phone}
+                </p>
+                <h3 className="text-sm font-bold text-slate-800 pt-3 tracking-wide uppercase underline">
+                  INSTRUMENTO PARTICULAR DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS E CURSOS LIVRES
+                </h3>
+                <p className="text-[11px] font-mono text-slate-600">Número do Registro: {contract.contractNumber}</p>
+              </div>
 
-          {/* Parties */}
-          <div className="space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
-            <div>
-              <span className="font-bold text-slate-900">CONTRATADA: </span>
-              <span>
-                {schoolInfo.razaoSocial}, pessoa jurídica de direito privado, inscrita no CNPJ sob o nº {schoolInfo.cnpj}, com sede em {schoolInfo.address}, {schoolInfo.city} - {schoolInfo.state}, doravante denominada simplesmente CONTRATADA.
-              </span>
-            </div>
-            <div>
-              <span className="font-bold text-slate-900">CONTRATANTE / ALUNO: </span>
-              <span>
-                <strong className="text-slate-900">{contract.studentName}</strong>, inscrito no CPF sob o nº {contract.studentCpf}, devidamente matriculado na turma <strong className="text-slate-900">{contract.className}</strong> para o curso de <strong className="text-slate-900">{contract.courseName}</strong>, doravante denominado simplesmente CONTRATANTE.
-              </span>
-            </div>
-          </div>
+              {/* Parties */}
+              <div className="space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+                <div>
+                  <span className="font-bold text-slate-900">CONTRATADA: </span>
+                  <span>
+                    {schoolInfo.razaoSocial}, pessoa jurídica de direito privado, inscrita no CNPJ sob o nº {schoolInfo.cnpj}, com sede em {schoolInfo.address}, {schoolInfo.city} - {schoolInfo.state}, doravante denominada simplesmente CONTRATADA.
+                  </span>
+                </div>
+                <div>
+                  <span className="font-bold text-slate-900">CONTRATANTE / ALUNO: </span>
+                  <span>
+                    <strong className="text-slate-900">{contract.studentName}</strong>, inscrito no CPF sob o nº {contract.studentCpf}, devidamente matriculado na turma <strong className="text-slate-900">{contract.className}</strong> para o curso de <strong className="text-slate-900">{contract.courseName}</strong>, doravante denominado simplesmente CONTRATANTE.
+                  </span>
+                </div>
+              </div>
+            </>
+          )}
 
-          {/* Clauses */}
-          <div className="space-y-4 text-slate-700">
-            <div>
-              <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA PRIMEIRA - DO OBJETO</h4>
-              <p>
-                O presente contrato tem por objeto a prestação de serviços educacionais na área de ensino livre, capacitação profissional e idiomas pela CONTRATADA ao CONTRATANTE, referente ao curso de <strong>{contract.courseName}</strong>, a ser ministrado em conformidade com o cronograma pedagógico da turma <strong>{contract.className}</strong>.
-              </p>
-            </div>
+          {/* Clauses or full renderedText */}
+          {contract.renderedText ? (
+            <div dangerouslySetInnerHTML={{ __html: contract.renderedText }} />
+          ) : (
+            <div className="space-y-4 text-slate-700">
+              <div>
+                <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA PRIMEIRA - DO OBJETO</h4>
+                <p>
+                  O presente contrato tem por objeto a prestação de serviços educacionais na área de ensino livre, capacitação profissional e idiomas pela CONTRATADA ao CONTRATANTE, referente ao curso de <strong>{contract.courseName}</strong>, a ser ministrado em conformidade com o cronograma pedagógico da turma <strong>{contract.className}</strong>.
+                </p>
+              </div>
 
-            <div>
-              <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA SEGUNDA - DO VALOR E FORMA DE PAGAMENTO</h4>
-              <p>
-                Pelos serviços educacionais prestados, o CONTRATANTE pagará à CONTRATADA o valor total de <strong className="font-mono">R$ {contract.totalAmount.toFixed(2)}</strong>, dividido em <strong className="font-mono">{contract.installments} parcelas mensais e consecutivas</strong> no valor de <strong className="font-mono">R$ {contract.installmentValue.toFixed(2)}</strong> cada uma, com vencimento estipulado no carnê/boleto bancário.
-              </p>
-              <p className="mt-1 text-slate-600">
-                Parágrafo Único: O não pagamento no prazo implicará em multa moratória de 2% (dois por cento) sobre o valor da parcela acrescida de juros legais de 1% ao mês pro-rata die.
-              </p>
-            </div>
+              <div>
+                <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA SEGUNDA - DO VALOR E FORMA DE PAGAMENTO</h4>
+                <p>
+                  Pelos serviços educacionais prestados, o CONTRATANTE pagará à CONTRATADA o valor total de <strong className="font-mono">R$ {contract.totalAmount.toFixed(2)}</strong>, dividido em <strong className="font-mono">{contract.installments} parcelas mensais e consecutivas</strong> no valor de <strong className="font-mono">R$ {contract.installmentValue.toFixed(2)}</strong> cada uma, com vencimento estipulado no carnê/boleto bancário.
+                </p>
+                <p className="mt-1 text-slate-600">
+                  Parágrafo Único: O não pagamento no prazo implicará em multa moratória de 2% (dois por cento) sobre o valor da parcela acrescida de juros legais de 1% ao mês pro-rata die.
+                </p>
+              </div>
 
-            <div>
-              <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA TERCEIRA - DAS OBRIGAÇÕES PEDAGÓGICAS E FREQUÊNCIA</h4>
-              <p>
-                A CONTRATADA compromete-se a fornecer corpo docente qualificado, instalações adequadas e metodologia de ensino atualizada. O CONTRATANTE compromete-se a manter frequência mínima de 75% (setenta e cinco por cento) das aulas ministradas e cumprir o regulamento disciplinar da instituição de ensino.
-              </p>
-            </div>
+              <div>
+                <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA TERCEIRA - DAS OBRIGAÇÕES PEDAGÓGICAS E FREQUÊNCIA</h4>
+                <p>
+                  A CONTRATADA compromete-se a fornecer corpo docente qualificado, instalações adequadas e metodologia de ensino atualizada. O CONTRATANTE compromete-se a manter frequência mínima de 75% (setenta e cinco por cento) das aulas ministradas e cumprir o regulamento disciplinar da instituição de ensino.
+                </p>
+              </div>
 
-            <div>
-              <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA QUARTA - DA RESCISÃO E TRANCAMENTO</h4>
-              <p>
-                O presente contrato poderá ser rescindido por qualquer das partes mediante comunicação prévia e por escrito à secretaria com antecedência mínima de 30 (trinta) dias, com quitação de parcelas vincendas e proporcionais aos serviços já ministrados.
-              </p>
-            </div>
+              <div>
+                <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA QUARTA - DA RESCISÃO E TRANCAMENTO</h4>
+                <p>
+                  O presente contrato poderá ser rescindido por qualquer das partes mediante comunicação prévia e por escrito à secretaria com antecedência mínima de 30 (trinta) dias, com quitação de parcelas vincendas e proporcionais aos serviços já ministrados.
+                </p>
+              </div>
 
-            <div>
-              <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA QUINTA - DA VALIDADE DA ASSINATURA ELETRÔNICA</h4>
-              <p>
-                As partes reconhecem a plena validade jurídica e eficácia probatória do presente instrumento firmado por meio de assinatura eletrônica grafada em tela digital, nos termos da legislação vigente e da Medida Provisória nº 2.200-2/2001 e Lei nº 14.063/2020.
-              </p>
+              <div>
+                <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA QUINTA - DA VALIDADE DA ASSINATURA ELETRÔNICA</h4>
+                <p>
+                  As partes reconhecem a plena validade jurídica e eficácia probatória do presente instrumento firmado por meio de assinatura eletrônica grafada em tela digital, nos termos da legislação vigente e da Medida Provisória nº 2.200-2/2001 e Lei nº 14.063/2020.
+                </p>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Date and Signatures */}
           <div className="pt-6 space-y-6">
             <p className="text-right text-xs text-slate-600">
               {schoolInfo.city} - {schoolInfo.state},{' '}
-              {new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' })}.
+              {new Date(contract.createdAt || Date.now()).toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' })}.
             </p>
 
             <div className="grid grid-cols-2 gap-8 pt-4">
               {/* Escola Signature */}
               <div className="text-center space-y-1 flex flex-col justify-end">
                 <div className="h-16 flex items-center justify-center">
-                  <div className="text-indigo-900 font-serif italic text-lg opacity-80 select-none">
-                    {schoolInfo.directorName}
-                  </div>
+                  {contract.schoolSignatureDataUrl ? (
+                    <img
+                      src={contract.schoolSignatureDataUrl}
+                      alt="Assinatura Digital da Escola"
+                      className="max-h-14 max-w-full object-contain filter contrast-125"
+                    />
+                  ) : (
+                    <div className="text-indigo-900 font-serif italic text-lg opacity-80 select-none">
+                      {schoolInfo.directorName}
+                    </div>
+                  )}
                 </div>
                 <div className="border-t border-slate-400 mx-6 pt-2"></div>
                 <p className="font-bold text-xs text-slate-900">{schoolInfo.directorName}</p>
@@ -226,13 +253,27 @@ export const ContractModal: React.FC<Props> = ({
                   )}
                 </div>
                 <div className="border-t border-slate-400 mx-6 pt-2"></div>
-                <p className="font-bold text-xs text-slate-900">{contract.studentName}</p>
+                <p className="font-bold text-xs text-slate-900">{contract.responsibleName || contract.studentName}</p>
                 <p className="text-[11px] text-slate-500">Contratante / Aluno(a)</p>
                 {contract.signedAt && (
                   <p className="text-[10px] text-emerald-700 font-medium font-mono">
                     Assinado em: {new Date(contract.signedAt).toLocaleString('pt-BR')}
                   </p>
                 )}
+              </div>
+            </div>
+
+            {/* Witnesses & Vistos */}
+            <div className="border border-slate-300 rounded-xl p-3 space-y-2 text-[10.5px] text-slate-700 bg-white">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>TESTEMUNHA 1 • Nome: ______________________ • RG: ______________</div>
+                <div>TESTEMUNHA 2 • Nome: ______________________ • RG: ______________</div>
+              </div>
+              <div className="pt-1.5 border-t border-slate-200 flex flex-wrap justify-between gap-2 text-[10px] font-semibold">
+                <span><strong>Vistos:</strong> Contratante / Responsável legal ____________</span>
+                <span>Contratada: __________</span>
+                <span>Testemunhas: __________</span>
+                <span>Orientadora: ______</span>
               </div>
             </div>
 

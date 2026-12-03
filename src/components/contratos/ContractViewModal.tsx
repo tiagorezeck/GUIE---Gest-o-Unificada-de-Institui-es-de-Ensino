@@ -1,9 +1,34 @@
-import React, { useState } from 'react';
-import { Contract, SchoolInfo, SchoolRepresentative } from '../../types';
+import React, { useMemo, useState } from 'react';
+import {
+  Contract,
+  GuieSignAuditEntry,
+  GuieSignEmailLog,
+  SchoolInfo,
+  SchoolRepresentative,
+  UserProfile,
+} from '../../types';
 import { DigitalSignaturePad } from '../shared/DigitalSignaturePad';
-import { 
-  X, Printer, CheckCircle, Clock, ShieldCheck, PenTool, 
-  Building2, User, AlertCircle, FileText, Download
+import {
+  generateContractPdf,
+  generateGuieSignCertificatePdf,
+  triggerBlobDownload,
+} from '../../utils/guieSignPdf';
+import {
+  X,
+  Printer,
+  CheckCircle,
+  Clock,
+  ShieldCheck,
+  PenTool,
+  FileText,
+  Download,
+  Lock,
+  Copy,
+  FileCheck2,
+  Mail,
+  RefreshCw,
+  History,
+  EyeOff,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -11,35 +36,172 @@ interface Props {
   contract: Contract;
   schoolInfo: SchoolInfo;
   representatives: SchoolRepresentative[];
+  currentUserRole?: UserProfile['role'];
+  guieSignAudits?: GuieSignAuditEntry[];
   onClose: () => void;
   onSignClient?: (contractId: string, signatureDataUrl: string, name: string) => void;
   onSignSchool?: (contractId: string, signatureDataUrl: string, name: string) => void;
+  onOpenGuieSign?: (contract: Contract) => void;
+  onCreateNewVersion?: (contractId: string) => void;
+  onUpdateEmailLogs?: (contractId: string, logs: GuieSignEmailLog[]) => void;
+}
+
+function base64ToBlob(base64: string, mime = 'application/pdf'): Blob {
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
 }
 
 export const ContractViewModal: React.FC<Props> = ({
   contract,
   schoolInfo,
   representatives,
+  currentUserRole = 'master',
+  guieSignAudits = [],
   onClose,
   onSignClient,
   onSignSchool,
+  onOpenGuieSign,
+  onCreateNewVersion,
+  onUpdateEmailLogs,
 }) => {
   const [signingTarget, setSigningTarget] = useState<'client' | 'school' | null>(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [downloadingCert, setDownloadingCert] = useState(false);
+  const [resendingMail, setResendingMail] = useState(false);
 
   const isClientSigned = !!contract.signatureDataUrl;
   const isSchoolSigned = !!contract.schoolSignatureDataUrl;
   const isFullySigned = contract.status === 'Assinado' || (isClientSigned && isSchoolSigned);
+  const isLocked = Boolean(contract.isLockedSigned);
 
-  const defaultRep = representatives.find((r) => r.isDefault) || representatives[0];
+  const canViewBiometricPhoto = ['master', 'secretaria', 'comercial'].includes(currentUserRole);
+
+  const defaultRep =
+    representatives.find((r) => r.name === contract.schoolRepresentativeName) ||
+    representatives.find((r) => r.isDefault) ||
+    representatives[0];
   const repName = contract.schoolRepresentativeName || defaultRep?.name || schoolInfo.directorName;
+  const repSigUrl = contract.schoolSignatureDataUrl || defaultRep?.signatureDataUrl;
+
+  const contractAudits = useMemo(
+    () =>
+      (guieSignAudits || [])
+        .filter((a) => a.contractId === contract.id || a.contractNumber === contract.contractNumber)
+        .sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt)),
+    [guieSignAudits, contract.id, contract.contractNumber]
+  );
 
   const handlePrint = () => {
     window.print();
   };
 
+  const handleDownloadPdf = async () => {
+    setDownloadingPdf(true);
+    try {
+      if (contract.guieSign?.finalPdfBase64) {
+        const blob = base64ToBlob(contract.guieSign.finalPdfBase64, 'application/pdf');
+        const safeNum = (contract.contractNumber || 'contrato').replace(/[^a-zA-Z0-9_-]/g, '_');
+        triggerBlobDownload(blob, `Contrato_${safeNum}_Assinado.pdf`);
+        toast.success('PDF assinado original baixado com integridade SHA-256 preservada!');
+      } else {
+        const res = await generateContractPdf(contract, schoolInfo, {
+          schoolSignatureOverride: repSigUrl,
+        });
+        triggerBlobDownload(res.blob, res.fileName);
+        toast.success('Arquivo PDF gerado e baixado!');
+      }
+    } catch {
+      toast.error('Erro ao gerar o PDF do contrato.');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
+  const handleDownloadCertificate = async () => {
+    if (!contract.guieSign) return;
+    setDownloadingCert(true);
+    try {
+      if (contract.guieSign.certificatePdfBase64) {
+        const blob = base64ToBlob(contract.guieSign.certificatePdfBase64, 'application/pdf');
+        triggerBlobDownload(blob, `Certificado_GUIE_SIGN_${contract.guieSign.verificationCode}.pdf`);
+      } else {
+        const verifyUrl = `${window.location.origin}/?verifySign=${encodeURIComponent(
+          contract.guieSign.verificationCode
+        )}`;
+        const cert = await generateGuieSignCertificatePdf(contract, schoolInfo, contract.guieSign, verifyUrl);
+        triggerBlobDownload(cert.blob, cert.fileName);
+      }
+      toast.success('Certificado GUIE SIGN baixado em PDF!');
+    } catch {
+      toast.error('Erro ao gerar o certificado em PDF.');
+    } finally {
+      setDownloadingCert(false);
+    }
+  };
+
+  const handleResendEmails = async () => {
+    if (!contract.guieSign) return;
+    setResendingMail(true);
+    try {
+      const gs = contract.guieSign;
+      let contractBase64 = gs.finalPdfBase64;
+      let certBase64 = gs.certificatePdfBase64;
+
+      if (!contractBase64) {
+        const pdf = await generateContractPdf(contract, schoolInfo, { schoolSignatureOverride: repSigUrl });
+        contractBase64 = pdf.base64;
+      }
+      if (!certBase64) {
+        const verifyUrl = `${window.location.origin}/?verifySign=${encodeURIComponent(gs.verificationCode)}`;
+        const cert = await generateGuieSignCertificatePdf(contract, schoolInfo, gs, verifyUrl);
+        certBase64 = cert.base64;
+      }
+
+      const prevAttempts: Record<string, number> = {};
+      (gs.emailLogs || []).forEach((l) => {
+        prevAttempts[l.recipientType] = l.attempts || 1;
+      });
+
+      const res = await fetch('/api/guie-sign?action=send_emails', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contractNumber: contract.contractNumber,
+          verificationCode: gs.verificationCode,
+          certificateNumber: gs.certificateNumber,
+          signerName: gs.signerName,
+          signerEmail: gs.signerEmail,
+          schoolName: schoolInfo.name || schoolInfo.razaoSocial,
+          schoolEmail: schoolInfo.email,
+          finalPdfHash: gs.finalPdfHash,
+          contractPdfBase64: contractBase64,
+          certificatePdfBase64: certBase64,
+          previousAttempts: prevAttempts,
+        }),
+      });
+      const data = await res.json();
+      if (Array.isArray(data?.emailLogs) && onUpdateEmailLogs) {
+        onUpdateEmailLogs(contract.id, data.emailLogs);
+        if (data.ok) {
+          toast.success('Reenvio aceito pelo servidor SMTP com o código original preservado!');
+        } else {
+          toast.warning('Falha no envio SMTP registrada no histórico (sem simulação).');
+        }
+      }
+    } catch {
+      toast.error('Erro de comunicação ao reenviar e-mails.');
+    } finally {
+      setResendingMail(false);
+    }
+  };
+
   const handleConfirmSignature = (dataUrl: string) => {
-    if (signingTarget === 'client' && onSignClient) {
-      onSignClient(contract.id, dataUrl, contract.studentName);
+    if (signingTarget === 'client' && onSignClient && !isLocked) {
+      onSignClient(contract.id, dataUrl, contract.responsibleName || contract.studentName);
       toast.success('Assinatura do Contratante registrada com sucesso!');
     } else if (signingTarget === 'school' && onSignSchool) {
       onSignSchool(contract.id, dataUrl, repName);
@@ -48,55 +210,93 @@ export const ContractViewModal: React.FC<Props> = ({
     setSigningTarget(null);
   };
 
+  const witnesses = contract.witnessSnapshots || [];
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="relative w-full max-w-4xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden my-6 flex flex-col max-h-[92vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
+      <div className="relative w-full max-w-4xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden my-4 flex flex-col max-h-[93vh]">
         {/* Modal Header (Hidden on Print) */}
-        <div className="no-print px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
-          <div className="flex items-center space-x-3">
-            <span className="p-2 bg-indigo-600 rounded-xl">
+        <div className="no-print px-5 py-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center space-x-3 min-w-0">
+            <span className="p-2 bg-indigo-600 rounded-xl shrink-0">
               <FileText className="w-5 h-5 text-white" />
             </span>
-            <div>
-              <h3 className="font-extrabold text-base leading-tight">
+            <div className="min-w-0">
+              <h3 className="font-extrabold text-sm sm:text-base leading-tight truncate">
                 Contrato de Prestação de Serviços Educacionais
               </h3>
-              <p className="text-xs text-slate-300 font-mono">
-                {contract.contractNumber} • {contract.studentName}
+              <p className="text-xs text-slate-300 font-mono truncate tabular-nums">
+                {contract.contractNumber} (V{contract.documentVersion || 1}) • {contract.studentName}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
-            {!isClientSigned && onSignClient && (
+          <div className="flex flex-wrap items-center gap-2">
+            {!isLocked && contract.status !== 'Cancelado' && onOpenGuieSign && (
               <button
-                onClick={() => setSigningTarget('client')}
-                className="px-3.5 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl flex items-center space-x-1.5 transition shadow-xs"
+                type="button"
+                onClick={() => onOpenGuieSign(contract)}
+                className="px-3.5 py-1.5 text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl flex items-center space-x-1.5 transition shadow-xs whitespace-nowrap"
               >
-                <PenTool className="w-4 h-4" />
-                <span>Assinar Contratante</span>
+                <ShieldCheck className="w-4 h-4" />
+                <span>Assinar via GUIE SIGN</span>
               </button>
             )}
 
-            {!isSchoolSigned && onSignSchool && (
+            {isLocked && onCreateNewVersion && (
               <button
-                onClick={() => setSigningTarget('school')}
-                className="px-3.5 py-1.5 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl flex items-center space-x-1.5 transition shadow-xs"
+                type="button"
+                onClick={() => onCreateNewVersion(contract.id)}
+                className="px-3.5 py-1.5 text-xs font-extrabold bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl flex items-center space-x-1.5 transition shadow-xs whitespace-nowrap"
               >
-                <PenTool className="w-4 h-4" />
+                <Copy className="w-4 h-4" />
+                <span>Criar Nova Versão</span>
+              </button>
+            )}
+
+            {!isLocked && !isClientSigned && onSignClient && (
+              <button
+                type="button"
+                onClick={() => setSigningTarget('client')}
+                className="px-3 py-1.5 text-xs font-bold bg-slate-700 hover:bg-slate-600 text-white rounded-xl flex items-center space-x-1.5 transition whitespace-nowrap"
+              >
+                <PenTool className="w-3.5 h-3.5" />
+                <span>Assinatura Rápida</span>
+              </button>
+            )}
+
+            {!isSchoolSigned && !repSigUrl && onSignSchool && (
+              <button
+                type="button"
+                onClick={() => setSigningTarget('school')}
+                className="px-3 py-1.5 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl flex items-center space-x-1.5 transition whitespace-nowrap"
+              >
+                <PenTool className="w-3.5 h-3.5" />
                 <span>Assinar Escola</span>
               </button>
             )}
 
             <button
-              onClick={handlePrint}
-              className="px-3.5 py-1.5 text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl flex items-center space-x-1.5 transition"
+              type="button"
+              disabled={downloadingPdf}
+              onClick={handleDownloadPdf}
+              className="px-3.5 py-1.5 text-xs font-bold bg-indigo-500 hover:bg-indigo-600 disabled:opacity-50 text-white rounded-xl flex items-center space-x-1.5 transition whitespace-nowrap"
             >
-              <Printer className="w-4 h-4" />
-              <span>Imprimir / PDF</span>
+              <Download className="w-4 h-4" />
+              <span>{downloadingPdf ? 'Gerando...' : 'Baixar PDF'}</span>
             </button>
 
             <button
+              type="button"
+              onClick={handlePrint}
+              className="px-3 py-1.5 text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl flex items-center space-x-1.5 transition whitespace-nowrap"
+            >
+              <Printer className="w-4 h-4" />
+              <span>Imprimir</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onClose}
               className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition"
             >
@@ -107,7 +307,7 @@ export const ContractViewModal: React.FC<Props> = ({
 
         {/* Status Strip (Hidden on Print) */}
         <div className="no-print px-6 py-2.5 bg-slate-100 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <span
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-bold ${
                 isFullySigned
@@ -118,7 +318,7 @@ export const ContractViewModal: React.FC<Props> = ({
               {isFullySigned ? (
                 <>
                   <CheckCircle className="w-4 h-4 text-emerald-600" />
-                  Assinado por Ambas as Partes
+                  {isLocked ? 'Autenticado & Bloqueado (GUIE SIGN)' : 'Assinado'}
                 </>
               ) : (
                 <>
@@ -129,12 +329,13 @@ export const ContractViewModal: React.FC<Props> = ({
             </span>
 
             <span className="text-slate-500 font-medium">
-              Cliente: {isClientSigned ? '✅ Assinado' : '⏳ Pendente'} • Escola: {isSchoolSigned ? '✅ Assinado' : '⏳ Pendente'}
+              Cliente: {isClientSigned ? '✅ Assinado' : '⏳ Pendente'} • Escola:{' '}
+              {isSchoolSigned || repSigUrl ? '✅ Assinado' : '⏳ Pendente'}
             </span>
           </div>
 
-          <span className="font-mono text-[11px] text-slate-500">
-            Hash: {contract.hashValidation?.substring(0, 24)}...
+          <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+            Hash: {contract.guieSign?.finalPdfHash?.slice(0, 24) || contract.hashValidation?.substring(0, 24)}...
           </span>
         </div>
 
@@ -142,7 +343,7 @@ export const ContractViewModal: React.FC<Props> = ({
         {signingTarget && (
           <div className="no-print p-6 bg-indigo-50 border-b border-indigo-200 shrink-0">
             <DigitalSignaturePad
-              signeeName={signingTarget === 'client' ? contract.studentName : repName}
+              signeeName={signingTarget === 'client' ? contract.responsibleName || contract.studentName : repName}
               onConfirm={handleConfirmSignature}
               onCancel={() => setSigningTarget(null)}
             />
@@ -150,37 +351,40 @@ export const ContractViewModal: React.FC<Props> = ({
         )}
 
         {/* Printable Contract A4 Document */}
-        <div className="printable-area p-8 overflow-y-auto flex-1 text-slate-800 space-y-6 text-xs leading-relaxed font-sans">
-          {/* Header */}
-          <div className="text-center border-b pb-4 border-slate-200 space-y-1">
-            <h2 className="text-xl font-bold tracking-tight text-slate-900 uppercase">
-              {schoolInfo.razaoSocial || schoolInfo.name}
-            </h2>
-            <p className="text-xs text-slate-500">
-              CNPJ: {schoolInfo.cnpj} • {schoolInfo.address} - {schoolInfo.city}/{schoolInfo.state}
-            </p>
-            <h3 className="text-sm font-bold text-slate-800 pt-3 uppercase underline">
-              INSTRUMENTO PARTICULAR DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS E CURSOS LIVRES
-            </h3>
-            <p className="text-[11px] font-mono text-slate-600">Registro do Contrato nº: {contract.contractNumber}</p>
-          </div>
+        <div className="printable-area p-6 sm:p-8 overflow-y-auto flex-1 text-slate-800 space-y-6 text-xs leading-relaxed font-sans">
+          {!contract.renderedText?.includes('data-ficha-matricula="true"') && (
+            <>
+              <div className="text-center border-b pb-4 border-slate-200 space-y-1">
+                <h2 className="text-xl font-bold tracking-tight text-slate-900 uppercase">
+                  {schoolInfo.razaoSocial || schoolInfo.name}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  CNPJ: {schoolInfo.cnpj} • {schoolInfo.address} - {schoolInfo.city}/{schoolInfo.state}
+                </p>
+                <h3 className="text-sm font-bold text-slate-800 pt-3 uppercase underline">
+                  INSTRUMENTO PARTICULAR DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS E CURSOS LIVRES
+                </h3>
+                <p className="text-[11px] font-mono text-slate-600">Registro do Contrato nº: {contract.contractNumber}</p>
+              </div>
 
-          {/* Identification Box */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
-            <div>
-              <span className="font-bold text-slate-900 block mb-1">CONTRATADA (ESCOLA):</span>
-              <p className="text-slate-700">
-                <strong>{schoolInfo.razaoSocial || schoolInfo.name}</strong>, inscrita no CNPJ sob o nº {schoolInfo.cnpj}, com sede em {schoolInfo.address}, {schoolInfo.city} - {schoolInfo.state}.
-              </p>
-            </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
+                <div>
+                  <span className="font-bold text-slate-900 block mb-1">CONTRATADA (ESCOLA):</span>
+                  <p className="text-slate-700">
+                    <strong>{schoolInfo.razaoSocial || schoolInfo.name}</strong>, inscrita no CNPJ sob o nº {schoolInfo.cnpj}, com sede em {schoolInfo.address}, {schoolInfo.city} - {schoolInfo.state}.
+                  </p>
+                </div>
 
-            <div>
-              <span className="font-bold text-slate-900 block mb-1">CONTRATANTE / ALUNO:</span>
-              <p className="text-slate-700">
-                <strong>{contract.responsibleName || contract.studentName}</strong>, inscrito no CPF/CNPJ nº <strong>{contract.studentCpf}</strong>, matriculado no curso <strong>{contract.courseName}</strong> ({contract.className}).
-              </p>
-            </div>
-          </div>
+                <div>
+                  <span className="font-bold text-slate-900 block mb-1">CONTRATANTE / ALUNO:</span>
+                  <p className="text-slate-700">
+                    <strong>{contract.responsibleName || contract.studentName}</strong>, inscrito no CPF/CNPJ nº{' '}
+                    <strong>{contract.studentCpf}</strong>, matriculado no curso <strong>{contract.courseName}</strong> ({contract.className}).
+                  </p>
+                </div>
+              </div>
+            </>
+          )}
 
           {/* Main Contract Body Text */}
           <div className="space-y-4">
@@ -194,39 +398,31 @@ export const ContractViewModal: React.FC<Props> = ({
                     O presente contrato tem por objeto a prestação de serviços educacionais pela CONTRATADA ao CONTRATANTE para o curso de <strong>{contract.courseName}</strong>, na turma <strong>{contract.className}</strong>.
                   </p>
                 </div>
-
-                <div>
-                  <h4 className="font-bold text-slate-900 mb-1">CLÁUSULA SEGUNDA - DO VALOR E PAGAMENTO</h4>
-                  <p>
-                    O CONTRATANTE pagará o valor total de <strong>R$ {contract.totalAmount.toFixed(2)}</strong> em <strong>{contract.installments} parcelas</strong> de <strong>R$ {contract.installmentValue.toFixed(2)}</strong> cada.
-                  </p>
-                </div>
               </div>
             )}
           </div>
 
           {/* FIXED STRUCTURAL SIGNATURE BLOCKS */}
           <div className="pt-8 space-y-6 border-t border-slate-200">
-            <p className="text-right text-xs text-slate-600">
+            <p className="text-right text-xs text-slate-600 tabular-nums">
               {schoolInfo.city} - {schoolInfo.state},{' '}
-              {new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' })}.
+              {new Date(contract.createdAt || Date.now()).toLocaleDateString('pt-BR', {
+                day: '2-digit',
+                month: 'long',
+                year: 'numeric',
+              })}
+              .
             </p>
 
-            <div className="grid grid-cols-2 gap-8 pt-4">
-              {/* BLOCK 1: SCHOOL REPRESENTATIVE FIXED SIGNATURE BLOCK */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-2">
+              {/* BLOCK 1: SCHOOL REPRESENTATIVE */}
               <div className="text-center space-y-1.5 flex flex-col justify-end bg-slate-50/50 p-4 rounded-2xl border border-slate-200">
                 <div className="h-20 flex items-center justify-center">
-                  {contract.schoolSignatureDataUrl ? (
+                  {repSigUrl ? (
                     <img
-                      src={contract.schoolSignatureDataUrl}
+                      src={repSigUrl}
                       alt="Assinatura Digital da Escola"
                       className="max-h-16 max-w-full object-contain filter contrast-125"
-                    />
-                  ) : defaultRep?.signatureDataUrl ? (
-                    <img
-                      src={defaultRep.signatureDataUrl}
-                      alt="Assinatura Padrão do Representante"
-                      className="max-h-16 max-w-full object-contain filter contrast-125 opacity-80"
                     />
                   ) : (
                     <div className="text-slate-400 italic text-[11px] border border-dashed border-slate-300 rounded px-3 py-1">
@@ -237,16 +433,11 @@ export const ContractViewModal: React.FC<Props> = ({
                 <div className="border-t border-slate-400 mx-4 pt-2"></div>
                 <p className="font-bold text-xs text-slate-900">{repName}</p>
                 <p className="text-[11px] text-slate-500 font-medium">
-                  {defaultRep?.title || 'Representante Legal da Escola'} • {schoolInfo.name}
+                  Contratada • {defaultRep?.title || 'Representante Legal'} ({schoolInfo.name})
                 </p>
-                {contract.schoolSignedAt && (
-                  <p className="text-[10px] text-emerald-700 font-mono font-bold pt-0.5">
-                    Assinado em: {new Date(contract.schoolSignedAt).toLocaleString('pt-BR')}
-                  </p>
-                )}
               </div>
 
-              {/* BLOCK 2: CLIENT / CONTRATANTE FIXED SIGNATURE BLOCK */}
+              {/* BLOCK 2: CLIENT / CONTRATANTE */}
               <div className="text-center space-y-1.5 flex flex-col justify-end bg-slate-50/50 p-4 rounded-2xl border border-slate-200">
                 <div className="h-20 flex items-center justify-center">
                   {contract.signatureDataUrl ? (
@@ -263,35 +454,332 @@ export const ContractViewModal: React.FC<Props> = ({
                 </div>
                 <div className="border-t border-slate-400 mx-4 pt-2"></div>
                 <p className="font-bold text-xs text-slate-900">{contract.responsibleName || contract.studentName}</p>
-                <p className="text-[11px] text-slate-500 font-medium">
-                  Contratante / Aluno(a) • CPF: {contract.studentCpf}
+                <p className="text-[11px] text-slate-500 font-medium tabular-nums">
+                  Contratante / Responsável legal • CPF: {contract.responsibleCpf || contract.studentCpf}
                 </p>
                 {contract.signedAt && (
-                  <p className="text-[10px] text-emerald-700 font-mono font-bold pt-0.5">
+                  <p className="text-[10px] text-emerald-700 font-mono font-bold pt-0.5 tabular-nums">
                     Assinado em: {new Date(contract.signedAt).toLocaleString('pt-BR')}
                   </p>
                 )}
               </div>
             </div>
 
+            {/* Seller Signature (when present) */}
+            {(contract.sellerName || contract.sellerSignatureDataUrl) && (
+              <div className="bg-slate-50/70 p-4 rounded-2xl border border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Consultor / Vendedor Habilitado
+                  </span>
+                  <span className="font-bold text-xs text-slate-900">{contract.sellerName}</span>
+                </div>
+                {contract.sellerSignatureDataUrl ? (
+                  <img
+                    src={contract.sellerSignatureDataUrl}
+                    alt="Assinatura do Vendedor"
+                    className="h-12 max-w-[200px] object-contain"
+                  />
+                ) : (
+                  <span className="text-[11px] text-slate-400 italic">Sem assinatura digital habilitada</span>
+                )}
+              </div>
+            )}
+
+            {/* Witnesses & Vistos Strip */}
+            <div className="border border-slate-300 rounded-xl p-4 space-y-4 bg-white text-[11px] text-slate-700">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                {[0, 1].map((idx) => {
+                  const w = witnesses[idx];
+                  return (
+                    <div key={idx} className="space-y-1.5">
+                      <div className="font-bold text-slate-900 uppercase text-[10px] tracking-wider">
+                        TESTEMUNHA {idx + 1}
+                      </div>
+                      <div className="h-10 border-b border-slate-400 flex items-end pb-1">
+                        {w?.signatureDataUrl ? (
+                          <img src={w.signatureDataUrl} alt={`Assinatura Testemunha ${idx + 1}`} className="h-9 object-contain" />
+                        ) : null}
+                      </div>
+                      <div>
+                        Nome: <strong>{w?.name || '______________________________________'}</strong>
+                      </div>
+                      <div className="font-mono tabular-nums">
+                        CPF: <strong>{w?.cpf || '__________________'}</strong>
+                        {w?.rg ? (
+                          <>
+                            {' '}
+                            • RG: <strong>{w.rg}</strong>
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="pt-2 border-t border-slate-200 flex flex-wrap justify-between gap-2 text-[10px] font-semibold text-slate-700">
+                <span>
+                  <strong>Vistos:</strong> Contratante / Responsável legal ______________
+                </span>
+                <span>Contratada: ____________</span>
+                <span>Testemunhas: ____________</span>
+                <span>Orientadora: ________</span>
+              </div>
+            </div>
+
+            {/* EVIDÊNCIAS DE ASSINATURA — GUIE SIGN (Seção 9) */}
+            {(contract.guieSign || contractAudits.length > 0) && (
+              <div className="border-2 border-indigo-200 rounded-2xl p-5 bg-indigo-50/40 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 pb-3">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-indigo-600" />
+                    <h4 className="font-black text-xs sm:text-sm uppercase tracking-wider text-slate-900">
+                      EVIDÊNCIAS DE ASSINATURA — GUIE SIGN
+                    </h4>
+                  </div>
+                  {contract.guieSign && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={downloadingCert}
+                        onClick={handleDownloadCertificate}
+                        className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-bold flex items-center gap-1.5"
+                      >
+                        <FileCheck2 className="w-3.5 h-3.5" />
+                        <span>{downloadingCert ? 'Gerando...' : 'Baixar Certificado GUIE SIGN (PDF)'}</span>
+                      </button>
+                      <a
+                        href={`/?verifySign=${encodeURIComponent(contract.guieSign.verificationCode)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded-xl text-[11px] font-bold flex items-center gap-1.5"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-emerald-600" /> Verificar Código
+                      </a>
+                    </div>
+                  )}
+                </div>
+
+                {contract.guieSign && (
+                  <>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      {/* Biometric Photo Card */}
+                      <div className="bg-white p-3.5 rounded-2xl border border-slate-200 space-y-2">
+                        <div className="text-[10px] font-extrabold uppercase text-slate-500">
+                          Registro Fotográfico (Selfie)
+                        </div>
+                        {canViewBiometricPhoto ? (
+                          contract.guieSign.photoDataUrl ? (
+                            <>
+                              <img
+                                src={contract.guieSign.photoDataUrl}
+                                alt="Selfie do Contratante"
+                                className="w-full h-36 object-cover rounded-xl border border-slate-200"
+                              />
+                              <div className="text-[10px] font-mono text-slate-500 tabular-nums">
+                                Capturada em:{' '}
+                                {contract.guieSign.photoCapturedAt
+                                  ? new Date(contract.guieSign.photoCapturedAt).toLocaleString('pt-BR')
+                                  : '-'}
+                              </div>
+                            </>
+                          ) : (
+                            <div className="p-3 bg-amber-50 rounded-xl text-[11px] text-amber-800">
+                              Exceção técnica registrada: {contract.guieSign.photoFailureReason || 'Câmera indisponível'}
+                            </div>
+                          )
+                        ) : (
+                          <div className="p-4 bg-slate-100 rounded-xl text-center space-y-1 text-[11px] text-slate-500">
+                            <EyeOff className="w-5 h-5 mx-auto text-slate-400" />
+                            <span>Imagem facial restrita a ADM, Secretaria e Comercial.</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Technical Telemetry */}
+                      <div className="md:col-span-2 bg-white p-4 rounded-2xl border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                            Código de Verificação &amp; Certificado
+                          </span>
+                          <span className="font-mono font-black text-indigo-800">
+                            {contract.guieSign.verificationCode}
+                          </span>
+                          <span className="block font-mono text-[10px] text-slate-500">
+                            {contract.guieSign.certificateNumber}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                            Operação &amp; Fluxo
+                          </span>
+                          <span className="font-mono font-bold text-slate-800">
+                            {contract.guieSign.operationId}
+                          </span>
+                          <span className="block text-slate-600">
+                            {contract.guieSign.method === 'qrcode' ? 'QR Code Celular' : 'Tablet Presencial'} • Versão{' '}
+                            {contract.guieSign.version}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                            Concordância Expressa
+                          </span>
+                          <span className="font-mono text-emerald-700 font-bold tabular-nums">
+                            Aceita em {new Date(contract.guieSign.consentAt).toLocaleString('pt-BR')}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                            Confirmação OTP
+                          </span>
+                          <span className="text-slate-700">
+                            {contract.guieSign.otpValidation?.valid
+                              ? `Validado (${contract.guieSign.otpValidation.destinationMasked}) em ${new Date(
+                                  contract.guieSign.otpValidation.validatedAt || ''
+                                ).toLocaleString('pt-BR')}`
+                              : contract.guieSign.otpValidation?.methodNote || 'Conferência presencial'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                            IP &amp; Dispositivo
+                          </span>
+                          <span className="font-mono text-slate-800 break-all">
+                            {contract.guieSign.signerIp} — {contract.guieSign.signerDevice}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                            Hash SHA-256 do PDF Final
+                          </span>
+                          <span className="font-mono text-[10px] font-bold text-slate-900 break-all tabular-nums">
+                            {contract.guieSign.finalPdfHash}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Email Delivery Logs */}
+                    <div className="bg-white p-4 rounded-2xl border border-slate-200 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-slate-800 flex items-center gap-1.5">
+                          <Mail className="w-4 h-4 text-indigo-600" />
+                          Envio Automático das Cópias por E-mail
+                        </span>
+                        <button
+                          type="button"
+                          disabled={resendingMail}
+                          onClick={handleResendEmails}
+                          className="no-print px-3 py-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg text-[11px] font-bold flex items-center gap-1"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${resendingMail ? 'animate-spin' : ''}`} />
+                          <span>Reenviar</span>
+                        </button>
+                      </div>
+                      {(!contract.guieSign.emailLogs || contract.guieSign.emailLogs.length === 0) && (
+                        <p className="text-[11px] text-slate-500">Nenhum disparo registrado até o momento.</p>
+                      )}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {(contract.guieSign.emailLogs || []).map((log) => (
+                          <div
+                            key={log.id}
+                            className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] space-y-0.5"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <strong className="text-slate-900">
+                                {log.recipientType === 'contratante' ? 'Contratante' : 'Escola'}: {log.recipientEmail}
+                              </strong>
+                              <span
+                                className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                                  log.status === 'Aceito pelo servidor' || log.status === 'Entregue'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {log.status}
+                              </span>
+                            </div>
+                            {log.serverMessageId && (
+                              <div className="font-mono text-[10px] text-slate-500">ID: {log.serverMessageId}</div>
+                            )}
+                            {log.errorMessage && <div className="text-[10px] text-rose-600">{log.errorMessage}</div>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {/* Full Audit Trail including aborted/cancelled attempts */}
+                {contractAudits.length > 0 && (
+                  <div className="bg-white p-4 rounded-2xl border border-slate-200 space-y-2">
+                    <div className="text-[11px] font-extrabold text-slate-800 flex items-center gap-1.5">
+                      <History className="w-4 h-4 text-slate-600" />
+                      <span>Histórico Completo de Operações e Tentativas ({contractAudits.length})</span>
+                    </div>
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto text-[11px]">
+                      {contractAudits.map((a) => (
+                        <div
+                          key={a.id}
+                          className="p-2 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2"
+                        >
+                          <div>
+                            <span className="font-mono font-bold text-slate-900">{a.operationId}</span>{' '}
+                            <span className="text-slate-500">
+                              ({a.method.toUpperCase()} • Etapa: {a.stepReached})
+                            </span>
+                            {a.failureOrCancelReason && (
+                              <span className="block text-[10px] text-rose-600">{a.failureOrCancelReason}</span>
+                            )}
+                          </div>
+                          <div className="text-right font-mono text-[10px]">
+                            <span
+                              className={`px-2 py-0.5 rounded font-bold uppercase ${
+                                a.status === 'concluido'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : a.status === 'cancelado' || a.status === 'falha'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {a.status}
+                            </span>
+                            <div className="text-slate-400 mt-0.5 tabular-nums">
+                              {new Date(a.updatedAt || a.createdAt).toLocaleString('pt-BR')}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Cryptographic Protocol Verification Box */}
             <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
               <div className="flex items-center space-x-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>Protocolo de Autenticidade Digital:</span>
-                <strong className="font-mono text-slate-800">{contract.hashValidation || 'SHA256:AUTHENTICATED'}</strong>
+                <strong className="font-mono text-slate-800 break-all">
+                  {contract.guieSign?.finalPdfHash
+                    ? `SHA256:${contract.guieSign.finalPdfHash}`
+                    : contract.hashValidation || 'SHA256:AUTHENTICATED'}
+                </strong>
               </div>
-              <span className="font-mono text-[10px] text-slate-400">Validação LearnUp Digital Signature v2.0</span>
+              <span className="font-mono text-[10px] text-slate-400">GUIE SIGN • Autenticação Documental</span>
             </div>
           </div>
         </div>
 
-        {/* Modal Footer (Hidden on Print) */}
+        {/* Modal Footer */}
         <div className="no-print p-4 bg-slate-100 border-t border-slate-200 flex justify-between items-center shrink-0">
-          <div className="text-xs text-slate-500 font-medium">
+          <div className="text-xs text-slate-500 font-medium tabular-nums">
             Emissão: {new Date(contract.createdAt || Date.now()).toLocaleDateString('pt-BR')}
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="px-5 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold rounded-xl transition shadow-xs"
           >

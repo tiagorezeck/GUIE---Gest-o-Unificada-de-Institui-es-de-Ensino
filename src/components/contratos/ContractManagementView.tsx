@@ -6,10 +6,11 @@ import { TemplateEditorModal } from './TemplateEditorModal';
 import { GenerateContractModal } from './GenerateContractModal';
 import { ContractViewModal } from './ContractViewModal';
 import { RepresentativesConfigModal } from './RepresentativesConfigModal';
+import { GuieSignModal } from './GuieSignModal';
 import { 
   FileText, Edit3, Plus, Search, Filter, CheckCircle, Clock, 
   XCircle, Printer, Eye, PenTool, ShieldCheck, UserCheck, DollarSign,
-  FileSpreadsheet, ArrowUpRight, History, LayoutGrid, List
+  FileSpreadsheet, ArrowUpRight, History, LayoutGrid, List, Lock 
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -25,6 +26,12 @@ export const ContractManagementView: React.FC = () => {
   const [isGenerateModalOpen, setIsGenerateModalOpen] = useState(false);
   const [isRepsModalOpen, setIsRepsModalOpen] = useState(false);
   const [viewingContract, setViewingContract] = useState<Contract | null>(null);
+  const [guieSignContract, setGuieSignContract] = useState<Contract | null>(null);
+
+  const liveViewingContract = useMemo(
+    () => (viewingContract ? (store.contracts || []).find((c) => c.id === viewingContract.id) || viewingContract : null),
+    [viewingContract, store.contracts]
+  );
 
   // Active default template or template 0
   const activeTemplate = useMemo(() => {
@@ -94,9 +101,18 @@ export const ContractManagementView: React.FC = () => {
   };
 
   const handleCancel = (contractId: string) => {
+    const target = (store.contracts || []).find((c) => c.id === contractId);
+    if (target?.isLockedSigned) {
+      toast.error('Contrato já autenticado pelo GUIE SIGN e bloqueado contra cancelamento/edição. Crie uma nova versão.');
+      return;
+    }
     if (window.confirm('Tem certeza de que deseja cancelar este contrato? O status será alterado para Cancelado.')) {
-      store.cancelContract(contractId);
-      toast.info('Contrato cancelado.');
+      try {
+        store.cancelContract(contractId);
+        toast.info('Contrato cancelado.');
+      } catch (err: any) {
+        toast.error(err?.message || 'Não foi possível cancelar este contrato.');
+      }
     }
   };
 
@@ -378,7 +394,7 @@ export const ContractManagementView: React.FC = () => {
                     <span>Visualizar / Assinar</span>
                   </button>
 
-                  {c.status !== 'Cancelado' && (
+                  {!c.isLockedSigned && c.status !== 'Cancelado' ? (
                     <button
                       onClick={() => handleCancel(c.id)}
                       className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition"
@@ -386,7 +402,11 @@ export const ContractManagementView: React.FC = () => {
                     >
                       <XCircle className="w-4 h-4" />
                     </button>
-                  )}
+                  ) : c.isLockedSigned ? (
+                    <span className="p-1.5 text-emerald-600" title="Autenticado e Bloqueado pelo GUIE SIGN">
+                      <Lock className="w-4 h-4" />
+                    </span>
+                  ) : null}
                 </div>
               </div>
             );
@@ -556,6 +576,9 @@ export const ContractManagementView: React.FC = () => {
           schoolInfo={store.schoolInfo}
           templates={store.contractTemplates || [activeTemplate]}
           representatives={store.schoolRepresentatives || []}
+          colaboradores={store.colaboradores || []}
+          defaultWitnesses={store.defaultWitnesses || []}
+          onRandomizeWitnesses={() => store.randomizeDefaultWitnesses()}
           onSaveContract={(c) => store.saveContract(c)}
           onClose={() => setIsGenerateModalOpen(false)}
         />
@@ -565,18 +588,56 @@ export const ContractManagementView: React.FC = () => {
         <RepresentativesConfigModal
           representatives={store.schoolRepresentatives || []}
           onSaveRepresentative={(r) => store.saveSchoolRepresentative(r)}
+          onDeleteRepresentative={(id) => store.deleteSchoolRepresentative(id)}
           onClose={() => setIsRepsModalOpen(false)}
         />
       )}
 
-      {viewingContract && (
+      {liveViewingContract && (
         <ContractViewModal
-          contract={viewingContract}
+          contract={liveViewingContract}
           schoolInfo={store.schoolInfo}
           representatives={store.schoolRepresentatives || []}
+          currentUserRole={store.currentUser.role}
+          guieSignAudits={store.guieSignAudits || []}
           onClose={() => setViewingContract(null)}
           onSignClient={handleSignClient}
           onSignSchool={handleSignSchool}
+          onOpenGuieSign={(ct) => {
+            setViewingContract(null);
+            setGuieSignContract(ct);
+          }}
+          onCreateNewVersion={(id) => {
+            const next = store.createNewContractVersion(id, store.currentUser.name);
+            if (next) {
+              setViewingContract(next);
+              toast.success(`Nova versão ${next.contractNumber} gerada!`);
+            }
+          }}
+          onUpdateEmailLogs={(cId, logs) => store.updateGuieSignEmailLogs(cId, logs)}
+        />
+      )}
+
+      {guieSignContract && (
+        <GuieSignModal
+          contract={guieSignContract}
+          student={(store.students || []).find((s) => s.id === guieSignContract.studentId)}
+          schoolInfo={store.schoolInfo}
+          representatives={store.schoolRepresentatives || []}
+          defaultWitnesses={store.defaultWitnesses || []}
+          onCompleted={(cId, record, sigUrl, extra) => {
+            const updated = store.completeGuieSignContract(cId, record, sigUrl, extra);
+            if (updated) {
+              setViewingContract(updated);
+            }
+          }}
+          onSaveAudit={(entry) => store.saveGuieSignAudit(entry)}
+          onUpdateEmailLogs={(cId, logs) => store.updateGuieSignEmailLogs(cId, logs)}
+          onClose={() => {
+            const latest = (store.contracts || []).find((c) => c.id === guieSignContract.id);
+            setGuieSignContract(null);
+            if (latest) setViewingContract(latest);
+          }}
         />
       )}
     </div>

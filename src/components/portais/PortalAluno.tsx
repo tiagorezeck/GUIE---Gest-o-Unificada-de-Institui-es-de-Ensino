@@ -233,24 +233,24 @@ export const PortalAluno: React.FC<Props> = ({
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
       {/* Student Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-6 sm:p-8 rounded-3xl shadow-xl border border-slate-800 flex flex-wrap items-center justify-between gap-6">
-        <div className="flex items-center space-x-4">
+      <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-4 sm:p-8 rounded-3xl shadow-xl border border-slate-800 flex flex-wrap items-center justify-between gap-4 sm:gap-6">
+        <div className="flex items-center space-x-3 sm:space-x-4">
           <img
             src={
               resolvedStudentPhoto ||
               `https://ui-avatars.com/api/?name=${encodeURIComponent(student.name)}&background=4f46e5&color=fff`
             }
             alt={student.name}
-            className="w-16 h-16 rounded-full object-cover border-2 border-indigo-400 shadow-md"
+            className="w-14 h-14 sm:w-16 sm:h-16 rounded-full object-cover border-2 border-indigo-400 shadow-md shrink-0"
           />
           <div>
-            <div className="flex items-center space-x-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 bg-indigo-500/20 text-indigo-300 rounded-full text-xs font-semibold border border-indigo-400/30">
                 Portal do Aluno
               </span>
               <span className="text-xs text-slate-300">CPF: {student.cpf}</span>
             </div>
-            <h1 className="text-2xl font-bold tracking-tight mt-1">{student.name}</h1>
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight mt-1">{student.name}</h1>
             <p className="text-xs text-indigo-300 mt-0.5">
               Turma: <strong className="text-white">{student.className}</strong> • {student.courseName}
             </p>
@@ -269,8 +269,8 @@ export const PortalAluno: React.FC<Props> = ({
       </div>
 
       {/* Tabs Bar */}
-      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-x-auto">
-        <div className="flex border-b border-slate-200 min-w-max text-xs font-semibold">
+      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-x-auto subtle-scrollbar md:overflow-visible">
+        <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap text-xs font-semibold">
           {[
             { id: 'boletim', label: 'Boletim & Notas', icon: GraduationCap },
             {
@@ -301,7 +301,7 @@ export const PortalAluno: React.FC<Props> = ({
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as any)}
-                className={`py-3.5 px-5 flex items-center space-x-2 border-b-2 transition ${
+                className={`py-3 sm:py-3.5 px-3.5 sm:px-5 flex items-center space-x-2 border-b-2 transition whitespace-nowrap ${
                   isActive
                     ? 'border-indigo-600 text-indigo-600 bg-indigo-50/40'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -347,10 +347,11 @@ export const PortalAluno: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
               <h3 className="font-bold text-sm text-slate-900">Detalhamento de Notas e Avaliações</h3>
               <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
-                <table className="w-full text-left">
+                <div className="overflow-x-auto subtle-scrollbar">
+                <table className="w-full text-left min-w-[540px]">
                   <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
                     <tr>
                       <th className="p-3">Turma / Componente</th>
@@ -386,6 +387,7 @@ export const PortalAluno: React.FC<Props> = ({
                     )}
                   </tbody>
                 </table>
+                </div>
               </div>
             </div>
           </div>
@@ -393,7 +395,7 @@ export const PortalAluno: React.FC<Props> = ({
 
         {/* EXERCÍCIOS & LIÇÕES */}
         {activeTab === 'exercicios' && (
-          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-6">
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
               <div>
                 <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
@@ -623,7 +625,7 @@ export const PortalAluno: React.FC<Props> = ({
 
         {/* FREQUÊNCIA */}
         {activeTab === 'presenca' && (
-          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
             <h3 className="font-bold text-sm text-slate-900">Agenda de Aulas & Frequência</h3>
             <p className="text-xs text-slate-500">
               Sua turma: <strong>{studentClass?.name}</strong> • Professor: <strong>{studentClass?.teacherName}</strong> ({studentClass?.room})
@@ -638,7 +640,7 @@ export const PortalAluno: React.FC<Props> = ({
         {/* MATERIAIS */}
         {activeTab === 'materiais' && (
           <div className="space-y-6">
-            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="font-bold text-sm text-slate-900">Biblioteca Digital & Apostilas da Turma</h3>
@@ -696,7 +698,7 @@ export const PortalAluno: React.FC<Props> = ({
             </div>
 
             {/* Arquivos Diretos da Pasta /Apostilas no Google Drive */}
-            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <FolderOpen className="w-4 h-4 text-emerald-600" />
@@ -765,10 +767,11 @@ export const PortalAluno: React.FC<Props> = ({
 
         {/* FINANCEIRO */}
         {activeTab === 'financeiro' && (
-          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
             <h3 className="font-bold text-sm text-slate-900">Meus Boletos & Carnê de Mensalidades</h3>
             <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
-              <table className="w-full text-left">
+              <div className="overflow-x-auto subtle-scrollbar">
+              <table className="w-full text-left min-w-[520px]">
                 <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
                   <tr>
                     <th className="p-3">Mês Ref.</th>
@@ -807,6 +810,7 @@ export const PortalAluno: React.FC<Props> = ({
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
         )}
@@ -816,7 +820,7 @@ export const PortalAluno: React.FC<Props> = ({
           <div className="space-y-6">
             {/* Contrato Digital do Aluno */}
             {studentContract && (
-              <div className="bg-white rounded-2xl shadow-xs border border-indigo-200 p-6 space-y-4">
+              <div className="bg-white rounded-2xl shadow-xs border border-indigo-200 p-4 sm:p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-3">
                   <div>
                     <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
@@ -887,7 +891,7 @@ export const PortalAluno: React.FC<Props> = ({
             )}
 
             {/* Solicitações de Documentos */}
-            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-6">
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
                   <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
@@ -908,7 +912,8 @@ export const PortalAluno: React.FC<Props> = ({
               </div>
 
               <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
-                <table className="w-full text-left">
+                <div className="overflow-x-auto subtle-scrollbar">
+                <table className="w-full text-left min-w-[560px]">
                   <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
                     <tr>
                       <th className="p-3">Documento</th>
@@ -966,6 +971,7 @@ export const PortalAluno: React.FC<Props> = ({
                     )}
                   </tbody>
                 </table>
+                </div>
               </div>
             </div>
           </div>
@@ -973,7 +979,7 @@ export const PortalAluno: React.FC<Props> = ({
 
         {/* AVISOS */}
         {activeTab === 'avisos' && (
-          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
             <h3 className="font-bold text-sm text-slate-900">Mural de Avisos da Escola</h3>
             <div className="space-y-3 text-xs">
               {announcements.map((ann) => (

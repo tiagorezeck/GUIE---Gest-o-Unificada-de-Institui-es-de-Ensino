@@ -260,7 +260,7 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-full w-full overflow-hidden select-none gap-2">
+    <div className="flex flex-col lg:h-full w-full lg:overflow-hidden select-none gap-2">
       {/* Sub-Header da Visão Kanban: Alternador Colunas vs Lista e Filtros de Etapa */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 flex-shrink-0">
         <div className="flex items-center gap-2 flex-wrap">
@@ -294,7 +294,7 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
 
           {/* Filtros de Etapa específicos para a Lista Kanban */}
           {kanbanMode === 'lista' && (
-            <div className="flex items-center gap-1 overflow-x-auto scrollbar-none py-0.5">
+            <div className="flex items-center gap-1 overflow-x-auto subtle-scrollbar py-0.5 max-w-full">
               <button
                 type="button"
                 onClick={() => setSelectedStageFilter('todos')}
@@ -349,28 +349,30 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
 
       {/* Conteúdo: Modo Colunas (Cards) ou Modo Lista */}
       {kanbanMode === 'cards' ? (
-        <div className="flex gap-2.5 items-stretch flex-1 min-h-0 w-full overflow-hidden">
+        <div className="flex flex-col lg:flex-row gap-2.5 items-stretch flex-1 min-h-0 w-full lg:overflow-hidden">
           {/* 1. Inbox Lateral (Prospects / Leads Novos) - Retrátil */}
           {!isGestaoAVista && (
             isInboxCollapsed ? (
-              <div className="w-10 sm:w-11 shrink-0 flex flex-col items-center py-2.5 bg-slate-100/80 rounded-2xl border border-slate-200/90 h-full overflow-hidden transition-all duration-200">
+              <div className="w-full lg:w-11 shrink-0 flex lg:flex-col items-center justify-between lg:justify-start px-3 py-2 lg:px-0 lg:py-2.5 bg-slate-100/80 rounded-2xl border border-slate-200/90 lg:h-full overflow-hidden transition-all duration-200">
                 <button
                   onClick={() => setIsInboxCollapsed(false)}
-                  className="p-1 hover:bg-slate-200 text-indigo-600 rounded-lg transition mb-3"
+                  className="p-1 hover:bg-slate-200 text-indigo-600 rounded-lg transition lg:mb-3"
                   title="Expandir Inbox de Leads"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
-                <Inbox className="w-4 h-4 text-indigo-600 mb-6" />
-                <h3 className="font-black text-[9.5px] uppercase tracking-[0.2em] text-slate-500 whitespace-nowrap -rotate-90 origin-center">
-                  INBOX LEADS
-                </h3>
-                <span className="mt-auto bg-indigo-600 text-white text-[9px] font-black px-1.5 py-0.5 rounded-full font-mono">
+                <div className="flex items-center gap-2 lg:flex-col">
+                  <Inbox className="w-4 h-4 text-indigo-600 lg:mb-6" />
+                  <h3 className="font-black text-[9.5px] uppercase tracking-[0.2em] text-slate-500 whitespace-nowrap lg:-rotate-90 lg:origin-center">
+                    INBOX LEADS
+                  </h3>
+                </div>
+                <span className="lg:mt-auto bg-indigo-600 text-white text-[9px] font-black px-1.5 py-0.5 rounded-full font-mono">
                   {prospects.length}
                 </span>
               </div>
             ) : (
-              <div className="w-56 sm:w-60 md:w-64 shrink-0 flex flex-col gap-2 bg-slate-100/80 rounded-2xl p-2.5 border border-slate-200/90 h-full overflow-hidden shadow-2xs transition-all duration-200">
+              <div className="w-full lg:w-64 shrink-0 flex flex-col gap-2 bg-slate-100/80 rounded-2xl p-2.5 border border-slate-200/90 max-h-[300px] lg:max-h-none lg:h-full overflow-hidden shadow-2xs transition-all duration-200">
                 <div className="flex items-center justify-between px-1 py-0.5 flex-shrink-0">
                   <div className="flex items-center gap-1.5 truncate">
                     <button
@@ -431,8 +433,8 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
             )
           )}
 
-          {/* 2. Colunas do Funil Kanban Principal (Ajuste Fluido em Tela Única sem Rolagem) */}
-          <div className="flex-1 min-w-0 h-full flex gap-2 items-stretch overflow-hidden">
+          {/* 2. Colunas do Funil Kanban Principal (Scroll horizontal suave no mobile/tablet e fluido no notebook) */}
+          <div className="flex-1 min-w-0 lg:h-full flex gap-2.5 items-stretch overflow-x-auto subtle-scrollbar pb-2 lg:pb-0">
             {sortedStages.map((stage) => {
               const isCollapsed = collapsedStages[stage.id];
               const optsInStage = oportunidades.filter((o) => o.stage === stage.id);
@@ -443,8 +445,10 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
                   key={stage.id}
                   onDragOver={(e) => !isGestaoAVista && e.preventDefault()}
                   onDrop={() => onDrop(stage.id)}
-                  className={`transition-all duration-200 flex flex-col h-full overflow-hidden ${
-                    isCollapsed ? 'w-10 sm:w-11 shrink-0' : 'flex-1 min-w-0'
+                  className={`transition-all duration-200 flex flex-col min-h-[320px] lg:min-h-0 lg:h-full overflow-hidden ${
+                    isCollapsed
+                      ? 'w-11 shrink-0'
+                      : 'w-[78vw] sm:w-[270px] lg:w-auto lg:flex-1 lg:min-w-[190px] shrink-0 lg:shrink'
                   }`}
                 >
                   {/* Header da Coluna */}
@@ -529,8 +533,8 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
       ) : (
         /* VISÃO EM FORMA DE LISTA DO KANBAN */
         <div className="flex-1 min-h-0 bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden flex flex-col">
-          <div className="overflow-x-auto overflow-y-auto flex-1">
-            <table className="w-full text-left text-xs text-slate-600">
+          <div className="overflow-x-auto overflow-y-auto subtle-scrollbar flex-1">
+            <table className="w-full text-left text-xs text-slate-600 min-w-[820px]">
               <thead className="bg-slate-50 text-[10px] font-bold text-slate-500 uppercase border-b border-slate-200 sticky top-0 z-10">
                 <tr>
                   <th className="p-3">Candidato / Responsável</th>
