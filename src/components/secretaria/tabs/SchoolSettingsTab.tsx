@@ -11,7 +11,12 @@ import {
   Save,
   CheckCircle,
   X,
+  Upload,
+  Image as ImageIcon,
 } from 'lucide-react';
+import { toast } from 'sonner';
+import { saveMediaOfflineFirst } from '../../../services/offlineStorage';
+import { ResolvedImage } from '../../shared/ResolvedImage';
 
 interface Props {
   courses: Course[];
@@ -68,7 +73,36 @@ export const SchoolSettingsTab: React.FC<Props> = ({
   const [infoAddress, setInfoAddress] = useState(schoolInfo.address);
   const [infoDirector, setInfoDirector] = useState(schoolInfo.directorName);
   const [infoCoord, setInfoCoord] = useState(schoolInfo.pedagogicalCoordinator);
+  const [infoLogoUrl, setInfoLogoUrl] = useState(schoolInfo.logoUrl || '');
+  const [logoUploading, setLogoUploading] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+
+  const handleUploadSchoolLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setLogoUploading(true);
+    try {
+      const res = await saveMediaOfflineFirst(file, 'imagens', {
+        customName: `logo_instituicao_${file.name}`,
+        patchTarget: {
+          collection: 'schoolInfo',
+          recordId: 'schoolInfo',
+          field: 'logoUrl',
+        },
+      });
+      setInfoLogoUrl(res.url);
+      onUpdateSchoolInfo({ logoUrl: res.url });
+      toast.success(
+        res.uploadedToDrive
+          ? 'Logotipo salvo no Google Drive (/Imagens)!'
+          : 'Logotipo salvo na pasta offline e agendado para sincronização no Drive!'
+      );
+    } catch {
+      toast.error('Erro ao carregar o logotipo da escola.');
+    } finally {
+      setLogoUploading(false);
+    }
+  };
 
   const handleCreateCourse = (e: React.FormEvent) => {
     e.preventDefault();
@@ -133,6 +167,7 @@ export const SchoolSettingsTab: React.FC<Props> = ({
       address: infoAddress,
       directorName: infoDirector,
       pedagogicalCoordinator: infoCoord,
+      logoUrl: infoLogoUrl || undefined,
     });
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 3000);
@@ -160,6 +195,42 @@ export const SchoolSettingsTab: React.FC<Props> = ({
         </div>
 
         <form onSubmit={handleSaveSchoolInfo} className="space-y-4 text-xs">
+          {/* Logotipo da Escola (Drive /Imagens + Offline) */}
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row items-center gap-4">
+            <div className="w-16 h-16 rounded-xl bg-white border border-slate-200 flex items-center justify-center overflow-hidden shrink-0">
+              {infoLogoUrl ? (
+                <ResolvedImage src={infoLogoUrl} alt="Logo da Escola" className="w-full h-full object-contain p-1" />
+              ) : (
+                <ImageIcon className="w-7 h-7 text-slate-300" />
+              )}
+            </div>
+            <div className="flex-1 text-center sm:text-left space-y-1.5">
+              <span className="font-bold text-slate-900 block">Logotipo da Instituição</span>
+              <p className="text-[11px] text-slate-500">
+                Salvo automaticamente na pasta offline (/imagens) e enviado ao Google Drive quando conectado.
+              </p>
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-0.5">
+                <label className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold cursor-pointer inline-flex items-center gap-1.5 transition">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{logoUploading ? 'Processando...' : 'Enviar Logotipo'}</span>
+                  <input type="file" accept="image/*" onChange={handleUploadSchoolLogo} className="hidden" />
+                </label>
+                {infoLogoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInfoLogoUrl('');
+                      onUpdateSchoolInfo({ logoUrl: undefined });
+                    }}
+                    className="px-2.5 py-1.5 text-rose-600 hover:bg-rose-50 rounded-lg font-semibold transition"
+                  >
+                    Remover
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block font-medium text-slate-700 mb-1">Nome Fantasia da Escola</label>

@@ -1,0 +1,1096 @@
+// =========================================================================
+// MOTOR DE BANCO DE DADOS GOOGLE v2.1-FAST: SISTEMA ESCOLAR / LEARNUP
+// Adaptado da arquitetura Agenda-Ativa (Apps Script + Drive + Sheets)
+// =========================================================================
+// Estrutura de Pastas no Google Drive:
+//   SistemaEscolar_DB/
+//     ├── AppDatabase_Data/   -> database_root.json + checkpoints.json + Planilha Mestre
+//     ├── Backups/            -> Backups automaticos noturnos (JSON + Copia da Planilha)
+//     └── Arquivos/
+//         ├── Imagens/        -> Fotos da equipe, alunos e logo da escola
+//         ├── Documentos/     -> Declarações, atestados e históricos
+//         ├── Contratos/      -> Contratos assinados e minutas PDF
+//         ├── Boletos/        -> Carnês e boletos emitidos
+//         ├── Apostilas/      -> Materiais de estudo para download direto do aluno
+//         ├── Exercicios/     -> Tarefas e listas postadas pelo professor
+//         └── Correcoes/      -> Entregas dos alunos e correções
+// =========================================================================
+
+var ROOT_FOLDER_NAME = "SistemaEscolar_DB";
+var DATA_FOLDER_NAME = "AppDatabase_Data";
+var BACKUP_FOLDER_NAME = "Backups";
+var ARQUIVOS_FOLDER_NAME = "Arquivos";
+var CATEGORY_FOLDER_NAMES = {
+  imagens: "Imagens",
+  documentos: "Documentos",
+  contratos: "Contratos",
+  boletos: "Boletos",
+  apostilas: "Apostilas",
+  exercicios: "Exercicios",
+  correcoes: "Correcoes"
+};
+
+var SPREADSHEET_BASE_NAME = "SISTEMA_ESCOLAR_DATABASE_SHEETS";
+var ROOT_FILE_NAME = "database_root.json";
+var AUTH_CREDENTIALS_FILE = "auth_credentials.json";
+var STORAGE_PREFIX = "sistema_escolar_v2_";
+
+// CacheService chunking (80 KB por bloco para contornar limite de 100 KB/chave)
+var CACHE_KEY_PREFIX = "SE_DB_ROOT_V21";
+var CACHE_CHUNK_SIZE = 80000;
+var CACHE_TTL_SECONDS = 21600; // 6 horas
+
+var PROP_ROOT_FOLDER_ID = "SE_ROOT_FOLDER_ID";
+var PROP_DATA_FOLDER_ID = "SE_DATA_FOLDER_ID";
+var PROP_BACKUP_FOLDER_ID = "SE_BACKUP_FOLDER_ID";
+var PROP_ARQUIVOS_FOLDER_ID = "SE_ARQUIVOS_FOLDER_ID";
+var PROP_IMAGENS_FOLDER_ID = "SE_IMAGENS_FOLDER_ID";
+var PROP_DOCUMENTOS_FOLDER_ID = "SE_DOCUMENTOS_FOLDER_ID";
+var PROP_CONTRATOS_FOLDER_ID = "SE_CONTRATOS_FOLDER_ID";
+var PROP_BOLETOS_FOLDER_ID = "SE_BOLETOS_FOLDER_ID";
+var PROP_APOSTILAS_FOLDER_ID = "SE_APOSTILAS_FOLDER_ID";
+var PROP_EXERCICIOS_FOLDER_ID = "SE_EXERCICIOS_FOLDER_ID";
+var PROP_CORRECOES_FOLDER_ID = "SE_CORRECOES_FOLDER_ID";
+var PROP_SPREADSHEET_ID = "SE_SPREADSHEET_ID";
+var PROP_ROOT_JSON_ID = "SE_ROOT_JSON_ID";
+
+var SHEET_NAME_MAP = {
+  schoolInfo: "Config_Escola",
+  students: "Alunos",
+  leads: "Leads_CRM",
+  classes: "Turmas",
+  courses: "Cursos",
+  teachers: "Professores",
+  rooms: "Salas",
+  preEnrollments: "Pre_Matriculas",
+  billets: "Boletos",
+  transactions: "Lancamentos_Caixa",
+  contracts: "Contratos",
+  contractDocs: "Contratos_Docs",
+  contractTemplates: "Modelos_Contrato",
+  contractTemplateVersions: "Versoes_Contrato",
+  schoolRepresentatives: "Representantes",
+  attendance: "Frequencia",
+  grades: "Notas",
+  lessonLogs: "Diario_Aulas",
+  studyMaterials: "Materiais_Estudo",
+  announcements: "Comunicados",
+  notifications: "Notificacoes",
+  documentRequests: "Solicitacoes_Docs",
+  notificationLogs: "Logs_Disparos",
+  campaigns: "Campanhas_MKT",
+  occurrences: "Ocorrencias_Ped",
+  subjects: "Disciplinas",
+  assignments: "Exercicios",
+  submissions: "Entregas_Alunos",
+  financialAccounts: "Contas_Bancarias",
+  planoContas: "Plano_Contas",
+  metasFinanceiras: "Metas_Financeiras",
+  events: "Agenda_Eventos",
+  colaboradores: "Time_Colaboradores",
+  cargosRH: "Time_Cargos",
+  pontos: "Time_Pontos",
+  ocorrenciasRH: "Time_Ocorrencias",
+  userAccounts: "Usuarios_Acesso",
+  inviteLinks: "Links_Cadastro"
+};
+
+var OBJECT_COLLECTIONS = {
+  schoolInfo: true
+};
+
+// =========================================================================
+// 1. DO GET (PING, LEITURA RÁPIDA COM CACHE, CHECKPOINTS E ARQUIVOS)
+// =========================================================================
+function doGet(e) {
+  try {
+    var params = e && e.parameter ? e.parameter : {};
+    var action = String(params.action || "get");
+
+    var auth = validateSecurityToken(params, null);
+    if (!auth.valid) {
+      return jsonResponse({
+        status: "unauthorized",
+        statusCode: 401,
+        message: auth.error
+      });
+    }
+
+    var folders = getSchoolFolders();
+    var dataFolder = folders.data;
+
+    // A) PING / TESTE DE CONEXÃO
+    if (action === "ping" || action === "test") {
+      var ss = getOrCreateSpreadsheet(dataFolder);
+      setupDailyBackupTrigger();
+      var rootFile = findRootJsonFile(dataFolder);
+      var scriptSecret = PropertiesService.getScriptProperties().getProperty("API_SECRET") || "";
+      var exportUrl = "https://docs.google.com/spreadsheets/d/" + ss.getId() + "/export?format=xlsx";
+
+      return jsonResponse({
+        status: "success",
+        success: true,
+        statusCode: 200,
+        hasDatabase: Boolean(rootFile),
+        securedWithToken: Boolean(scriptSecret),
+        rootFolder: ROOT_FOLDER_NAME,
+        folder: ROOT_FOLDER_NAME + "/" + DATA_FOLDER_NAME,
+        folders: {
+          root: ROOT_FOLDER_NAME,
+          rootUrl: folders.root.getUrl(),
+          dataUrl: folders.data.getUrl(),
+          backupUrl: folders.backup.getUrl(),
+          arquivosUrl: folders.arquivos.getUrl(),
+          imagensUrl: folders.imagens.getUrl(),
+          documentosUrl: folders.documentos.getUrl(),
+          contratosUrl: folders.contratos.getUrl(),
+          boletosUrl: folders.boletos.getUrl(),
+          apostilasUrl: folders.apostilas.getUrl(),
+          exerciciosUrl: folders.exercicios.getUrl(),
+          correcoesUrl: folders.correcoes.getUrl(),
+          mediaUrl: folders.imagens.getUrl()
+        },
+        spreadsheetName: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        spreadsheetId: ss.getId(),
+        exportXlsxUrl: exportUrl,
+        cacheEnabled: true,
+        lockEnabled: true,
+        version: "2.1-Fast",
+        timestamp: new Date().getTime(),
+        message: "Conexao ativa! Motor v2.1-Fast pronto (" + ss.getName() + ")."
+      });
+    }
+
+    // B) LISTAR ARQUIVOS, CHECKPOINTS, BACKUPS E PASTAS CATEGORIZADAS NO DRIVE
+    if (action === "list_files") {
+      var list = [];
+      var requestedCategory = String(params.folder || params.category || "").toLowerCase();
+
+      if (requestedCategory && folders[requestedCategory]) {
+        collectFolderFiles(folders[requestedCategory], CATEGORY_FOLDER_NAMES[requestedCategory] || requestedCategory, requestedCategory, list);
+      } else {
+        collectFolderFiles(dataFolder, "AppDatabase_Data", "database", list);
+        collectFolderFiles(folders.backup, "Backups", "backups", list);
+        collectFolderFiles(folders.imagens, "Imagens", "imagens", list);
+        collectFolderFiles(folders.documentos, "Documentos", "documentos", list);
+        collectFolderFiles(folders.contratos, "Contratos", "contratos", list);
+        collectFolderFiles(folders.boletos, "Boletos", "boletos", list);
+        collectFolderFiles(folders.apostilas, "Apostilas", "apostilas", list);
+        collectFolderFiles(folders.exercicios, "Exercicios", "exercicios", list);
+        collectFolderFiles(folders.correcoes, "Correcoes", "correcoes", list);
+      }
+
+      list.sort(function(a, b) {
+        if (a.isRoot && !b.isRoot) return -1;
+        if (!a.isRoot && b.isRoot) return 1;
+        return b.lastUpdated - a.lastUpdated;
+      });
+
+      return jsonResponse({
+        status: "success",
+        files: list,
+        folders: {
+          rootUrl: folders.root.getUrl(),
+          arquivosUrl: folders.arquivos.getUrl(),
+          imagensUrl: folders.imagens.getUrl(),
+          documentosUrl: folders.documentos.getUrl(),
+          contratosUrl: folders.contratos.getUrl(),
+          boletosUrl: folders.boletos.getUrl(),
+          apostilasUrl: folders.apostilas.getUrl(),
+          exerciciosUrl: folders.exercicios.getUrl(),
+          correcoesUrl: folders.correcoes.getUrl()
+        }
+      });
+    }
+
+    // C) BAIXAR CONTEÚDO DE UM CHECKPOINT / ARQUIVO ESPECÍFICO
+    if (action === "get_file") {
+      var targetFileName = String(params.fileName || ROOT_FILE_NAME);
+      if (targetFileName === AUTH_CREDENTIALS_FILE) {
+        return jsonResponse({ status: "unauthorized", statusCode: 403, message: "Arquivo restrito ao servidor." });
+      }
+      var targetFile = findJsonFileByName(dataFolder, targetFileName) || findJsonFileByName(folders.backup, targetFileName);
+      if (!targetFile) {
+        return jsonResponse({
+          status: "error",
+          message: "Arquivo nao encontrado no Google Drive: " + targetFileName
+        });
+      }
+      var content = targetFile.getBlob().getDataAsString("UTF-8");
+      var parsedFile = JSON.parse(content || "{}");
+      return jsonResponse({
+        status: "success",
+        fileName: targetFileName,
+        data: parsedFile
+      });
+    }
+
+    // C2) LEITURA RESTRITA DE CREDENCIAIS (USO EXCLUSIVO DO SERVIDOR /api/auth)
+    if (action === "get_credentials") {
+      var credFile = findJsonFileByName(dataFolder, AUTH_CREDENTIALS_FILE);
+      if (!credFile) {
+        return jsonResponse({ status: "success", credentials: {} });
+      }
+      var credRaw = credFile.getBlob().getDataAsString("UTF-8");
+      var parsedCreds = JSON.parse(credRaw || "{}");
+      return jsonResponse({ status: "success", credentials: parsedCreds });
+    }
+
+    // D) LEITURA COMPLETA DO BANCO (GET / GET_DATABASE)
+    if (action === "get" || action === "GET_DATABASE") {
+      var bypassCache = params.nocache === "1" || params.nocache === "true";
+      var ssGet = getOrCreateSpreadsheet(dataFolder);
+      var exportUrlGet = "https://docs.google.com/spreadsheets/d/" + ssGet.getId() + "/export?format=xlsx";
+
+      if (!bypassCache) {
+        var cachedRaw = readChunkedCache();
+        if (cachedRaw) {
+          var cachedData = JSON.parse(cachedRaw);
+          return jsonResponse({
+            status: "success",
+            source: "cache-fast",
+            hasDatabase: true,
+            spreadsheetName: ssGet.getName(),
+            spreadsheetUrl: ssGet.getUrl(),
+            spreadsheetId: ssGet.getId(),
+            exportXlsxUrl: exportUrlGet,
+            data: cachedData
+          });
+        }
+      }
+
+      var rootJson = findRootJsonFile(dataFolder);
+      if (rootJson) {
+        var jsonText = rootJson.getBlob().getDataAsString("UTF-8");
+        var parsedRoot = normalizeDatabasePayload(JSON.parse(jsonText || "{}"));
+        writeChunkedCache(JSON.stringify(parsedRoot));
+
+        return jsonResponse({
+          status: "success",
+          source: "drive-json",
+          hasDatabase: true,
+          spreadsheetName: ssGet.getName(),
+          spreadsheetUrl: ssGet.getUrl(),
+          spreadsheetId: ssGet.getId(),
+          exportXlsxUrl: exportUrlGet,
+          data: parsedRoot
+        });
+      }
+
+      // Fallback reverso: reconstruir diretamente das abas do Google Sheets
+      var reconstructed = readDatabaseFromSheets(ssGet);
+      var hasReconstructedKeys = Object.keys(reconstructed).length > 0;
+      if (hasReconstructedKeys) {
+        var serializedReconstructed = JSON.stringify(reconstructed);
+        upsertRootJsonFile(dataFolder, serializedReconstructed);
+        writeChunkedCache(serializedReconstructed);
+      }
+
+      return jsonResponse({
+        status: "success",
+        source: hasReconstructedKeys ? "sheets-reconstructed" : "empty",
+        hasDatabase: hasReconstructedKeys,
+        spreadsheetName: ssGet.getName(),
+        spreadsheetUrl: ssGet.getUrl(),
+        spreadsheetId: ssGet.getId(),
+        exportXlsxUrl: exportUrlGet,
+        data: reconstructed
+      });
+    }
+
+    return jsonResponse({
+      status: "error",
+      message: "Acao GET desconhecida: " + action
+    });
+  } catch (err) {
+    return jsonResponse({
+      status: "error",
+      message: "Erro interno no doGet: " + err.toString()
+    });
+  }
+}
+
+// =========================================================================
+// 2. DO POST (SALVAR BANCO, CHECKPOINTS, RESTAURAR ROOT, SECRET E UPLOAD)
+// =========================================================================
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+
+  try {
+    var rawBody = e && e.postData && e.postData.contents ? e.postData.contents : "{}";
+    var payload = JSON.parse(rawBody);
+    var action = String(payload.action || "save");
+    var params = e && e.parameter ? e.parameter : {};
+
+    // SET_API_SECRET possui validação própria (permite configurar quando vazio ou validar token atual)
+    if (action === "SET_API_SECRET") {
+      hasLock = lock.tryLock(30000);
+      var props = PropertiesService.getScriptProperties();
+      var currentSecret = props.getProperty("API_SECRET") || "";
+      var providedCurrent = String(payload.token || payload.apiToken || payload.currentSecret || params.token || "");
+      var nextSecret = String(payload.newSecret !== undefined ? payload.newSecret : (payload.secret !== undefined ? payload.secret : ""));
+
+      if (currentSecret && providedCurrent !== currentSecret) {
+        return jsonResponse({
+          status: "unauthorized",
+          statusCode: 401,
+          message: "API_SECRET atual incorreto. Informe o token atual para alterar ou remover a protecao."
+        });
+      }
+
+      if (nextSecret.trim()) {
+        props.setProperty("API_SECRET", nextSecret.trim());
+        return jsonResponse({
+          status: "success",
+          securedWithToken: true,
+          message: "API_SECRET aplicado e salvo no Google Apps Script com sucesso!"
+        });
+      } else {
+        props.deleteProperty("API_SECRET");
+        return jsonResponse({
+          status: "success",
+          securedWithToken: false,
+          message: "API_SECRET removido do Google Apps Script."
+        });
+      }
+    }
+
+    // Validação padrão de segurança
+    var auth = validateSecurityToken(params, payload);
+    if (!auth.valid) {
+      return jsonResponse({
+        status: "unauthorized",
+        statusCode: 401,
+        message: auth.error
+      });
+    }
+
+    hasLock = lock.tryLock(30000);
+    if (!hasLock) {
+      return jsonResponse({
+        status: "error",
+        message: "Servidor ocupado processando outra escrita simultanea. Tente novamente em instantes."
+      });
+    }
+
+    var folders = getSchoolFolders();
+    var dataFolder = folders.data;
+    var ss = getOrCreateSpreadsheet(dataFolder);
+    var exportUrl = "https://docs.google.com/spreadsheets/d/" + ss.getId() + "/export?format=xlsx";
+
+    // A) SAVE COMPLETO (NO-SQL JSON + CACHE + ESPELHAMENTO EM LOTE NO SHEETS)
+    if (action === "save") {
+      var normalized = normalizeDatabasePayload(payload.data || payload);
+      normalized._meta = {
+        updatedAt: new Date().toISOString(),
+        engine: "SistemaEscolar-v2.1-Fast"
+      };
+
+      var jsonString = JSON.stringify(normalized);
+      upsertRootJsonFile(dataFolder, jsonString);
+      writeChunkedCache(jsonString);
+
+      var mirrorStats = mirrorDatabaseToSheets(ss, normalized);
+
+      return jsonResponse({
+        status: "success",
+        success: true,
+        spreadsheetName: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        spreadsheetId: ss.getId(),
+        exportXlsxUrl: exportUrl,
+        collectionsSynced: mirrorStats.collectionsSynced,
+        rowsWritten: mirrorStats.rowsWritten,
+        timestamp: new Date().getTime(),
+        message: "Banco sincronizado no Drive e espelhado no Google Sheets."
+      });
+    }
+
+    // B) CRIAR CHECKPOINT IMUTÁVEL NO DRIVE
+    if (action === "create_checkpoint") {
+      var chkData = payload.data ? normalizeDatabasePayload(payload.data) : null;
+      if (!chkData) {
+        var existingRoot = findRootJsonFile(dataFolder);
+        chkData = existingRoot
+          ? normalizeDatabasePayload(JSON.parse(existingRoot.getBlob().getDataAsString("UTF-8") || "{}"))
+          : {};
+      }
+
+      var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "America/Sao_Paulo", "yyyy-MM-dd_HH-mm-ss");
+      var customLabel = payload.label ? "_" + sanitizeFilePart(String(payload.label)) : "";
+      var chkName = "checkpoint_" + stamp + customLabel + ".json";
+      var chkContent = JSON.stringify(chkData, null, 2);
+
+      var createdFile = dataFolder.createFile(chkName, chkContent, MimeType.PLAIN_TEXT);
+      folders.backup.createFile(chkName, chkContent, MimeType.PLAIN_TEXT);
+
+      return jsonResponse({
+        status: "success",
+        fileId: createdFile.getId(),
+        fileName: chkName,
+        url: createdFile.getUrl(),
+        message: "Checkpoint criado no Drive: " + chkName
+      });
+    }
+
+    // C) PROMOVER CHECKPOINT A BANCO MESTRE (SET_AS_ROOT)
+    if (action === "set_as_root") {
+      var restoreName = String(payload.fileName || "");
+      if (!restoreName) {
+        return jsonResponse({ status: "error", message: "Nome do checkpoint ausente." });
+      }
+      var srcFile = findJsonFileByName(dataFolder, restoreName) || findJsonFileByName(folders.backup, restoreName);
+      if (!srcFile) {
+        return jsonResponse({ status: "error", message: "Checkpoint nao encontrado: " + restoreName });
+      }
+
+      var restoredData = normalizeDatabasePayload(JSON.parse(srcFile.getBlob().getDataAsString("UTF-8") || "{}"));
+      var restoredStr = JSON.stringify(restoredData);
+
+      // Salva backup de segurança antes de sobrescrever root
+      var currentRoot = findRootJsonFile(dataFolder);
+      if (currentRoot) {
+        var preStamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "America/Sao_Paulo", "yyyy-MM-dd_HH-mm-ss");
+        folders.backup.createFile("pre_restore_" + preStamp + ".json", currentRoot.getBlob().getDataAsString("UTF-8"), MimeType.PLAIN_TEXT);
+      }
+
+      upsertRootJsonFile(dataFolder, restoredStr);
+      writeChunkedCache(restoredStr);
+      mirrorDatabaseToSheets(ss, restoredData);
+
+      return jsonResponse({
+        status: "success",
+        fileName: restoreName,
+        data: restoredData,
+        message: "Checkpoint restaurado como Banco Mestre (database_root.json)!"
+      });
+    }
+
+    // D) UPLOAD DE ARQUIVOS E ANEXOS PARA O DRIVE (exercicios / correcoes / midia)
+    if (action === "uploadFile") {
+      return handleFileUpload(folders, payload);
+    }
+
+    // D2) SALVAR CREDENCIAIS ISOLADAS (USO EXCLUSIVO DO SERVIDOR /api/auth)
+    if (action === "save_credentials") {
+      var credsPayload = payload.data && typeof payload.data === "object" ? payload.data : {};
+      var credsJson = JSON.stringify(credsPayload);
+      var existingCredFile = findJsonFileByName(dataFolder, AUTH_CREDENTIALS_FILE);
+      if (existingCredFile) {
+        existingCredFile.setContent(credsJson);
+      } else {
+        dataFolder.createFile(AUTH_CREDENTIALS_FILE, credsJson, MimeType.PLAIN_TEXT);
+      }
+      return jsonResponse({
+        status: "success",
+        message: "Credenciais de autenticacao atualizadas com seguranca."
+      });
+    }
+
+    // E) COMPATIBILIDADE COM SINCRONIZAÇÃO INCREMENTAL LEGADA
+    if (action === "syncLead" && payload.lead) {
+      upsertRowInSheet(ss, "Leads_CRM", payload.lead);
+      return jsonResponse({ status: "success", success: true, message: "Lead sincronizado." });
+    }
+    if (action === "syncStudent" && payload.student) {
+      upsertRowInSheet(ss, "Alunos", payload.student);
+      return jsonResponse({ status: "success", success: true, message: "Aluno sincronizado." });
+    }
+    if (action === "syncCashFlow" && payload.transaction) {
+      upsertRowInSheet(ss, "Lancamentos_Caixa", payload.transaction);
+      return jsonResponse({ status: "success", success: true, message: "Transacao sincronizada." });
+    }
+    if (action === "syncAll") {
+      var legacyStats = { leads: 0, students: 0, transactions: 0 };
+      if (Array.isArray(payload.leads)) {
+        writeCollectionSheet(ss, "Leads_CRM", payload.leads);
+        legacyStats.leads = payload.leads.length;
+      }
+      if (Array.isArray(payload.students)) {
+        writeCollectionSheet(ss, "Alunos", payload.students);
+        legacyStats.students = payload.students.length;
+      }
+      if (Array.isArray(payload.transactions)) {
+        writeCollectionSheet(ss, "Lancamentos_Caixa", payload.transactions);
+        legacyStats.transactions = payload.transactions.length;
+      }
+      return jsonResponse({ status: "success", success: true, synced: legacyStats });
+    }
+
+    return jsonResponse({
+      status: "error",
+      message: "Acao POST desconhecida: " + action
+    });
+  } catch (err) {
+    return jsonResponse({
+      status: "error",
+      message: "Erro interno no doPost: " + err.toString()
+    });
+  } finally {
+    if (hasLock) {
+      try {
+        lock.releaseLock();
+      } catch (eRelease) {}
+    }
+  }
+}
+
+// =========================================================================
+// 3. BACKUP AUTOMÁTICO NOTURNO & UTILITÁRIOS DE PASTAS/PLANILHA
+// =========================================================================
+function runDailyBackup() {
+  var folders = getSchoolFolders();
+  var dataFolder = folders.data;
+  var backupFolder = folders.backup;
+  var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "America/Sao_Paulo", "yyyy-MM-dd");
+
+  var rootFile = findRootJsonFile(dataFolder);
+  if (rootFile) {
+    var jsonBackupName = "backup_auto_" + stamp + ".json";
+    if (!findJsonFileByName(backupFolder, jsonBackupName)) {
+      rootFile.makeCopy(jsonBackupName, backupFolder);
+    }
+  }
+
+  var ss = getOrCreateSpreadsheet(dataFolder);
+  var sheetBackupName = "SHEETS_BACKUP_" + stamp;
+  var existingSheetBackups = backupFolder.getFilesByName(sheetBackupName);
+  if (!existingSheetBackups.hasNext()) {
+    DriveApp.getFileById(ss.getId()).makeCopy(sheetBackupName, backupFolder);
+  }
+}
+
+function setupDailyBackupTrigger() {
+  try {
+    var triggers = ScriptApp.getProjectTriggers();
+    for (var i = 0; i < triggers.length; i++) {
+      if (triggers[i].getHandlerFunction() === "runDailyBackup") {
+        return;
+      }
+    }
+    ScriptApp.newTrigger("runDailyBackup")
+      .timeBased()
+      .everyDays(1)
+      .atHour(3)
+      .create();
+  } catch (e) {
+    // Ignora caso executado sem permissao de trigger no momento
+  }
+}
+
+function inicializarPlanilha() {
+  var folders = getSchoolFolders();
+  var ss = getOrCreateSpreadsheet(folders.data);
+  setupDailyBackupTrigger();
+  Logger.log("Planilha pronta: " + ss.getUrl());
+  return ss.getUrl();
+}
+
+function testConnection() {
+  var folders = getSchoolFolders();
+  var ss = getOrCreateSpreadsheet(folders.data);
+  Logger.log("Pasta raiz: " + folders.root.getUrl());
+  Logger.log("Planilha: " + ss.getUrl());
+  return { root: folders.root.getUrl(), spreadsheet: ss.getUrl() };
+}
+
+// =========================================================================
+// 4. HELPERS DE SEGURANÇA, CACHE EM BLOCOS, DRIVE E SHEETS EM LOTE
+// =========================================================================
+function validateSecurityToken(params, payload) {
+  var expected = PropertiesService.getScriptProperties().getProperty("API_SECRET") || "";
+  if (!expected) {
+    return { valid: true };
+  }
+  var provided = "";
+  if (payload && (payload.token || payload.apiToken)) {
+    provided = String(payload.token || payload.apiToken);
+  } else if (params && (params.token || params.apiToken)) {
+    provided = String(params.token || params.apiToken);
+  }
+  if (provided === expected) {
+    return { valid: true };
+  }
+  return {
+    valid: false,
+    error: "Acesso negado: API_SECRET invalido ou nao informado."
+  };
+}
+
+function getSchoolFolders() {
+  var root = getOrCreateFolderCached(PROP_ROOT_FOLDER_ID, null, ROOT_FOLDER_NAME);
+  var data = getOrCreateFolderCached(PROP_DATA_FOLDER_ID, root, DATA_FOLDER_NAME);
+  var backup = getOrCreateFolderCached(PROP_BACKUP_FOLDER_ID, root, BACKUP_FOLDER_NAME);
+  var arquivos = getOrCreateFolderCached(PROP_ARQUIVOS_FOLDER_ID, root, ARQUIVOS_FOLDER_NAME);
+
+  var imagens = getOrCreateFolderCached(PROP_IMAGENS_FOLDER_ID, arquivos, CATEGORY_FOLDER_NAMES.imagens);
+  var documentos = getOrCreateFolderCached(PROP_DOCUMENTOS_FOLDER_ID, arquivos, CATEGORY_FOLDER_NAMES.documentos);
+  var contratos = getOrCreateFolderCached(PROP_CONTRATOS_FOLDER_ID, arquivos, CATEGORY_FOLDER_NAMES.contratos);
+  var boletos = getOrCreateFolderCached(PROP_BOLETOS_FOLDER_ID, arquivos, CATEGORY_FOLDER_NAMES.boletos);
+  var apostilas = getOrCreateFolderCached(PROP_APOSTILAS_FOLDER_ID, arquivos, CATEGORY_FOLDER_NAMES.apostilas);
+  var exercicios = getOrCreateFolderCached(PROP_EXERCICIOS_FOLDER_ID, arquivos, CATEGORY_FOLDER_NAMES.exercicios);
+  var correcoes = getOrCreateFolderCached(PROP_CORRECOES_FOLDER_ID, arquivos, CATEGORY_FOLDER_NAMES.correcoes);
+
+  return {
+    root: root,
+    data: data,
+    backup: backup,
+    arquivos: arquivos,
+    media: arquivos,
+    imagens: imagens,
+    documentos: documentos,
+    contratos: contratos,
+    boletos: boletos,
+    apostilas: apostilas,
+    exercicios: exercicios,
+    correcoes: correcoes
+  };
+}
+
+function getOrCreateFolderCached(propKey, parentFolder, folderName) {
+  var props = PropertiesService.getScriptProperties();
+  var cachedId = props.getProperty(propKey);
+  if (cachedId) {
+    try {
+      var existing = DriveApp.getFolderById(cachedId);
+      if (existing && !existing.isTrashed()) {
+        return existing;
+      }
+    } catch (e) {}
+  }
+
+  var search = parentFolder
+    ? parentFolder.getFoldersByName(folderName)
+    : DriveApp.getFoldersByName(folderName);
+
+  var folder = search.hasNext()
+    ? search.next()
+    : (parentFolder ? parentFolder.createFolder(folderName) : DriveApp.createFolder(folderName));
+
+  props.setProperty(propKey, folder.getId());
+  return folder;
+}
+
+function getOrCreateSpreadsheet(dataFolder) {
+  var props = PropertiesService.getScriptProperties();
+  var cachedId = props.getProperty(PROP_SPREADSHEET_ID);
+  if (cachedId) {
+    try {
+      var fileCheck = DriveApp.getFileById(cachedId);
+      if (fileCheck && !fileCheck.isTrashed()) {
+        return SpreadsheetApp.openById(cachedId);
+      }
+    } catch (e) {}
+  }
+
+  var files = dataFolder.getFilesByName(SPREADSHEET_BASE_NAME);
+  if (files.hasNext()) {
+    var existingFile = files.next();
+    props.setProperty(PROP_SPREADSHEET_ID, existingFile.getId());
+    return SpreadsheetApp.openById(existingFile.getId());
+  }
+
+  var ss = SpreadsheetApp.create(SPREADSHEET_BASE_NAME);
+  var ssFile = DriveApp.getFileById(ss.getId());
+  dataFolder.addFile(ssFile);
+  try {
+    DriveApp.getRootFolder().removeFile(ssFile);
+  } catch (eRoot) {}
+  props.setProperty(PROP_SPREADSHEET_ID, ss.getId());
+  return ss;
+}
+
+function findRootJsonFile(dataFolder) {
+  var props = PropertiesService.getScriptProperties();
+  var cachedId = props.getProperty(PROP_ROOT_JSON_ID);
+  if (cachedId) {
+    try {
+      var f = DriveApp.getFileById(cachedId);
+      if (f && !f.isTrashed()) return f;
+    } catch (e) {}
+  }
+
+  var found = findJsonFileByName(dataFolder, ROOT_FILE_NAME);
+  if (found) {
+    props.setProperty(PROP_ROOT_JSON_ID, found.getId());
+  }
+  return found;
+}
+
+function findJsonFileByName(folder, fileName) {
+  var files = folder.getFilesByName(fileName);
+  return files.hasNext() ? files.next() : null;
+}
+
+function upsertRootJsonFile(dataFolder, contentString) {
+  var file = findRootJsonFile(dataFolder);
+  if (file) {
+    file.setContent(contentString);
+    return file;
+  }
+  var created = dataFolder.createFile(ROOT_FILE_NAME, contentString, MimeType.PLAIN_TEXT);
+  PropertiesService.getScriptProperties().setProperty(PROP_ROOT_JSON_ID, created.getId());
+  return created;
+}
+
+function collectFolderFiles(folder, folderLabel, categoryKey, outList) {
+  var files = folder.getFiles();
+  while (files.hasNext()) {
+    var f = files.next();
+    var name = f.getName();
+    if (name === AUTH_CREDENTIALS_FILE) continue;
+    var fileId = f.getId();
+    outList.push({
+      id: fileId,
+      name: name,
+      folder: folderLabel,
+      category: categoryKey,
+      isRoot: name === ROOT_FILE_NAME,
+      isSpreadsheet: f.getMimeType() === MimeType.GOOGLE_SHEETS,
+      mimeType: f.getMimeType(),
+      size: f.getSize(),
+      lastUpdated: f.getLastUpdated().getTime(),
+      url: f.getUrl(),
+      downloadUrl: "https://drive.google.com/uc?export=download&id=" + fileId
+    });
+  }
+}
+
+function readChunkedCache() {
+  try {
+    var cache = CacheService.getScriptCache();
+    var metaStr = cache.get(CACHE_KEY_PREFIX + "_META");
+    if (!metaStr) return null;
+    var meta = JSON.parse(metaStr);
+    if (!meta || !meta.chunks) return null;
+
+    var keys = [];
+    for (var i = 0; i < meta.chunks; i++) {
+      keys.push(CACHE_KEY_PREFIX + "_P" + i);
+    }
+    var parts = cache.getAll(keys);
+    var buffer = [];
+    for (var j = 0; j < keys.length; j++) {
+      if (parts[keys[j]] === undefined || parts[keys[j]] === null) {
+        return null;
+      }
+      buffer.push(parts[keys[j]]);
+    }
+    return buffer.join("");
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeChunkedCache(rawString) {
+  try {
+    var cache = CacheService.getScriptCache();
+    var totalLen = rawString.length;
+    var chunkCount = Math.ceil(totalLen / CACHE_CHUNK_SIZE) || 1;
+    var payload = {};
+    for (var i = 0; i < chunkCount; i++) {
+      payload[CACHE_KEY_PREFIX + "_P" + i] = rawString.substring(i * CACHE_CHUNK_SIZE, (i + 1) * CACHE_CHUNK_SIZE);
+    }
+    payload[CACHE_KEY_PREFIX + "_META"] = JSON.stringify({
+      chunks: chunkCount,
+      bytes: totalLen,
+      updatedAt: new Date().getTime()
+    });
+    cache.putAll(payload, CACHE_TTL_SECONDS);
+  } catch (e) {
+    // Cache e apenas aceleracao; falha nao bloqueia escrita no Drive
+  }
+}
+
+function normalizeDatabasePayload(raw) {
+  var result = {};
+  if (!raw || typeof raw !== "object") return result;
+
+  var keys = Object.keys(raw);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (k === "_meta" || k === "action" || k === "token" || k === "apiToken" || k === "targetUrl") {
+      continue;
+    }
+    var cleanKey = k.indexOf(STORAGE_PREFIX) === 0 ? k.substring(STORAGE_PREFIX.length) : k;
+    if (cleanKey === "currentUser") continue;
+
+    var val = raw[k];
+    if (typeof val === "string") {
+      var trimmed = val.trim();
+      if ((trimmed.indexOf("{") === 0 || trimmed.indexOf("[") === 0)) {
+        try {
+          val = JSON.parse(trimmed);
+        } catch (eParse) {}
+      }
+    }
+    result[cleanKey] = val;
+  }
+  return result;
+}
+
+function getSheetTabName(collectionKey) {
+  if (SHEET_NAME_MAP[collectionKey]) {
+    return SHEET_NAME_MAP[collectionKey];
+  }
+  return String(collectionKey).replace(/[^A-Za-z0-9_]/g, "_").substring(0, 90);
+}
+
+function findCollectionKeyBySheetName(sheetName) {
+  var keys = Object.keys(SHEET_NAME_MAP);
+  for (var i = 0; i < keys.length; i++) {
+    if (SHEET_NAME_MAP[keys[i]] === sheetName) return keys[i];
+  }
+  return sheetName;
+}
+
+function mirrorDatabaseToSheets(ss, dbObj) {
+  var collectionsSynced = 0;
+  var rowsWritten = 0;
+  var keys = Object.keys(dbObj);
+
+  for (var i = 0; i < keys.length; i++) {
+    var key = keys[i];
+    if (key === "_meta" || key === "currentUser") continue;
+    var val = dbObj[key];
+    var tabName = getSheetTabName(key);
+
+    if (Array.isArray(val)) {
+      rowsWritten += writeCollectionSheet(ss, tabName, val);
+      collectionsSynced++;
+    } else if (val && typeof val === "object") {
+      rowsWritten += writeCollectionSheet(ss, tabName, [val]);
+      collectionsSynced++;
+    }
+  }
+
+  // Remove aba padrao "Sheet1" / "Pagina1" se ja houver abas do sistema
+  if (collectionsSynced > 0) {
+    try {
+      var defaultNames = ["Sheet1", "Página1", "Pagina1"];
+      for (var d = 0; d < defaultNames.length; d++) {
+        var defSheet = ss.getSheetByName(defaultNames[d]);
+        if (defSheet && ss.getSheets().length > 1) {
+          ss.deleteSheet(defSheet);
+        }
+      }
+    } catch (eDel) {}
+  }
+
+  return { collectionsSynced: collectionsSynced, rowsWritten: rowsWritten };
+}
+
+function writeCollectionSheet(ss, tabName, records) {
+  var sheet = ss.getSheetByName(tabName);
+  if (!sheet) {
+    sheet = ss.insertSheet(tabName);
+  }
+  sheet.clearContents();
+
+  if (!records || records.length === 0) {
+    sheet.getRange(1, 1, 1, 1).setValues([["Sem registros"]]);
+    formatHeaderRow(sheet, 1);
+    return 0;
+  }
+
+  var headerSet = {};
+  var headers = [];
+  for (var i = 0; i < records.length; i++) {
+    var rec = records[i];
+    if (rec && typeof rec === "object") {
+      var rKeys = Object.keys(rec);
+      for (var j = 0; j < rKeys.length; j++) {
+        var rk = rKeys[j];
+        if (!headerSet[rk]) {
+          headerSet[rk] = true;
+          headers.push(rk);
+        }
+      }
+    }
+  }
+
+  if (headers.length === 0) {
+    sheet.getRange(1, 1, 1, 1).setValues([["valor"]]);
+    formatHeaderRow(sheet, 1);
+    return 0;
+  }
+
+  var matrix = [headers];
+  for (var r = 0; r < records.length; r++) {
+    var rowObj = records[r] || {};
+    var row = [];
+    for (var c = 0; c < headers.length; c++) {
+      var cellVal = rowObj[headers[c]];
+      if (cellVal === undefined || cellVal === null) {
+        row.push("");
+      } else if (typeof cellVal === "object") {
+        row.push(JSON.stringify(cellVal));
+      } else {
+        row.push(cellVal);
+      }
+    }
+    matrix.push(row);
+  }
+
+  sheet.getRange(1, 1, matrix.length, headers.length).setValues(matrix);
+  formatHeaderRow(sheet, headers.length);
+  return records.length;
+}
+
+function formatHeaderRow(sheet, colCount) {
+  try {
+    var headerRange = sheet.getRange(1, 1, 1, Math.max(1, colCount));
+    headerRange.setBackground("#0F172A");
+    headerRange.setFontColor("#FFFFFF");
+    headerRange.setFontWeight("bold");
+    sheet.setFrozenRows(1);
+  } catch (eFmt) {}
+}
+
+function upsertRowInSheet(ss, tabName, record) {
+  if (!record || typeof record !== "object") return;
+  var sheet = ss.getSheetByName(tabName);
+  if (!sheet || sheet.getLastRow() === 0) {
+    writeCollectionSheet(ss, tabName, [record]);
+    return;
+  }
+
+  var data = sheet.getDataRange().getValues();
+  var headers = data[0];
+  var idIdx = headers.indexOf("id");
+
+  // Garante novas colunas caso o registro tenha campos extras
+  var recKeys = Object.keys(record);
+  for (var k = 0; k < recKeys.length; k++) {
+    if (headers.indexOf(recKeys[k]) === -1) {
+      headers.push(recKeys[k]);
+      sheet.getRange(1, headers.length).setValue(recKeys[k]);
+    }
+  }
+  formatHeaderRow(sheet, headers.length);
+
+  var newRow = [];
+  for (var c = 0; c < headers.length; c++) {
+    var v = record[headers[c]];
+    newRow.push(v === undefined || v === null ? "" : (typeof v === "object" ? JSON.stringify(v) : v));
+  }
+
+  if (idIdx >= 0 && record.id) {
+    for (var r = 1; r < data.length; r++) {
+      if (String(data[r][idIdx]) === String(record.id)) {
+        sheet.getRange(r + 1, 1, 1, headers.length).setValues([newRow]);
+        return;
+      }
+    }
+  }
+
+  sheet.appendRow(newRow);
+}
+
+function readDatabaseFromSheets(ss) {
+  var db = {};
+  var sheets = ss.getSheets();
+  for (var s = 0; s < sheets.length; s++) {
+    var sheet = sheets[s];
+    var tabName = sheet.getName();
+    if (tabName === "Sheet1" || tabName === "Página1" || tabName === "Pagina1") continue;
+
+    var collectionKey = findCollectionKeyBySheetName(tabName);
+    var values = sheet.getDataRange().getValues();
+    if (values.length <= 1) {
+      if (!OBJECT_COLLECTIONS[collectionKey]) {
+        db[collectionKey] = [];
+      }
+      continue;
+    }
+
+    var headers = values[0];
+    if (headers.length === 1 && headers[0] === "Sem registros") {
+      db[collectionKey] = [];
+      continue;
+    }
+
+    var rows = [];
+    for (var r = 1; r < values.length; r++) {
+      var obj = {};
+      var hasAny = false;
+      for (var c = 0; c < headers.length; c++) {
+        var h = String(headers[c]);
+        if (!h) continue;
+        var rawVal = values[r][c];
+        if (rawVal !== "" && rawVal !== null && rawVal !== undefined) {
+          hasAny = true;
+        }
+        if (typeof rawVal === "string") {
+          var trimmed = rawVal.trim();
+          if ((trimmed.indexOf("{") === 0 || trimmed.indexOf("[") === 0)) {
+            try {
+              rawVal = JSON.parse(trimmed);
+            } catch (eParseCell) {}
+          }
+        }
+        obj[h] = rawVal;
+      }
+      if (hasAny) rows.push(obj);
+    }
+
+    if (OBJECT_COLLECTIONS[collectionKey]) {
+      if (rows.length > 0) db[collectionKey] = rows[0];
+    } else {
+      db[collectionKey] = rows;
+    }
+  }
+  return db;
+}
+
+function handleFileUpload(folders, payload) {
+  var rawFolder = String(payload.folder || "documentos").toLowerCase();
+  var folderType = rawFolder === "midia" ? "imagens" : rawFolder;
+  var targetFolder = folders.documentos;
+
+  if (folderType === "imagens") targetFolder = folders.imagens;
+  else if (folderType === "documentos") targetFolder = folders.documentos;
+  else if (folderType === "contratos") targetFolder = folders.contratos;
+  else if (folderType === "boletos") targetFolder = folders.boletos;
+  else if (folderType === "apostilas") targetFolder = folders.apostilas;
+  else if (folderType === "exercicios") targetFolder = folders.exercicios;
+  else if (folderType === "correcoes") targetFolder = folders.correcoes;
+  else targetFolder = folders.arquivos;
+
+  var fileName = String(payload.fileName || ("arquivo_" + new Date().getTime()));
+  var mimeType = String(payload.mimeType || "application/octet-stream");
+  var base64Data = String(payload.base64Data || "");
+
+  var decoded = Utilities.base64Decode(base64Data);
+  var blob = Utilities.newBlob(decoded, mimeType, fileName);
+  var created = targetFolder.createFile(blob);
+
+  try {
+    created.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (eShare) {}
+
+  var createdId = created.getId();
+  return jsonResponse({
+    status: "success",
+    success: true,
+    fileId: createdId,
+    fileName: created.getName(),
+    fileUrl: created.getUrl(),
+    downloadUrl: "https://drive.google.com/uc?export=download&id=" + createdId,
+    mimeType: created.getMimeType(),
+    folder: folderType,
+    category: folderType,
+    size: created.getSize()
+  });
+}
+
+function sanitizeFilePart(str) {
+  return str.replace(/[^A-Za-z0-9_-]/g, "_").substring(0, 40);
+}
+
+function jsonResponse(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}

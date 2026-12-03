@@ -951,7 +951,7 @@ export const Administration: React.FC<Props> = ({
                 >
                   <Save className="w-5 h-5 text-indigo-400" />
                   <span>Criar Checkpoint no Drive</span>
-                  <span className="text-[10px] opacity-80 font-normal">Gera snapshot timestamped na pasta SALEAD</span>
+                  <span className="text-[10px] opacity-80 font-normal">Gera snapshot timestamped na pasta SistemaEscolar_DB</span>
                 </button>
               </div>
             </div>

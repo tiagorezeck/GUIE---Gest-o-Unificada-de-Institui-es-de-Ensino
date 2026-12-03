@@ -21,7 +21,49 @@ import { EditStudentModal } from './components/shared/EditStudentModal';
 import { WhatsAppNotificationModal } from './components/shared/WhatsAppNotificationModal';
 import { FinanceiroPage } from './components/financeiro/FinanceiroPage';
 import { Configuracoes } from './components/configuracoes/Configuracoes';
-import { Student, Billet, Contract } from './types';
+import { ColaboradoresRH } from './components/rh/ColaboradoresRH';
+import { OfflineIndicator } from './components/pwa/OfflineIndicator';
+import { AuthPortal } from './components/auth/AuthPortal';
+import {
+  AuthBootstrapStatus,
+  fetchAuthStatus,
+  fetchCurrentSession,
+  hydrateInviteAndGasFromUrl,
+  logoutSession,
+} from './services/authService';
+import { Student, Billet, Contract, UserProfile } from './types';
+
+const ROLE_DEFAULT_ROUTE: Record<UserProfile['role'], string> = {
+  master: '/',
+  secretaria: '/secretaria',
+  comercial: '/comercial',
+  marketing: '/marketing',
+  professor: '/professores',
+  aluno: '/aluno',
+  familia: '/familia',
+};
+
+const ROLE_ALLOWED_ROUTES: Record<UserProfile['role'], string[]> = {
+  master: [
+    '/',
+    '/secretaria',
+    '/comercial',
+    '/marketing',
+    '/professores',
+    '/adm',
+    '/financeiro',
+    '/rh',
+    '/aluno',
+    '/familia',
+    '/configuracoes',
+  ],
+  secretaria: ['/', '/secretaria', '/rh', '/configuracoes'],
+  comercial: ['/', '/comercial', '/configuracoes'],
+  marketing: ['/', '/marketing', '/configuracoes'],
+  professor: ['/', '/professores'],
+  aluno: ['/', '/aluno'],
+  familia: ['/', '/aluno', '/familia'],
+};
 
 export default function App() {
   const store = useSchoolStore();
@@ -36,6 +78,7 @@ export default function App() {
         '/professores',
         '/adm',
         '/financeiro',
+        '/rh',
         '/estudante/matricula',
         '/aluno',
         '/familia',
@@ -48,8 +91,14 @@ export default function App() {
   });
 
 
+  const [urlInviteInfo] = useState(() => hydrateInviteAndGasFromUrl());
+  const [sessionUser, setSessionUser] = useState<UserProfile | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthBootstrapStatus | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [secretariaInitialTab, setSecretariaInitialTab] = useState(0);
+  const [configInitialTab, setConfigInitialTab] = useState<'modulos' | 'rbac' | 'bd' | 'acessos'>('modulos');
 
   const [activeBillet, setActiveBillet] = useState<Billet | null>(null);
   const [activeContract, setActiveContract] = useState<Contract | null>(null);
@@ -73,6 +122,47 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const refreshAuthStatus = async (inviteOverride?: string) => {
+    try {
+      const status = await fetchAuthStatus(
+        inviteOverride !== undefined ? inviteOverride : urlInviteInfo.inviteCode
+      );
+      setAuthStatus(status);
+    } catch {
+      // fallback if offline
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        await store.bootstrapFromCloud().catch(() => {});
+        const [statusRes, sessionRes] = await Promise.all([
+          fetchAuthStatus(urlInviteInfo.inviteCode).catch(() => null),
+          fetchCurrentSession().catch(() => null),
+        ]);
+        if (!active) return;
+        if (statusRes) setAuthStatus(statusRes);
+        if (sessionRes?.authenticated && sessionRes.user) {
+          setSessionUser(sessionRes.user);
+          store.setCurrentUser(sessionRes.user);
+          if (sessionRes.userAccounts || sessionRes.inviteLinks) {
+            store.setAuthCollections({
+              userAccounts: sessionRes.userAccounts,
+              inviteLinks: sessionRes.inviteLinks,
+            });
+          }
+        }
+      } finally {
+        if (active) setAuthChecking(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     const handlePopState = () => {
       setCurrentRoute(window.location.pathname || '/');
@@ -81,9 +171,30 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  useEffect(() => {
+    if (!sessionUser) return;
+    const allowed = ROLE_ALLOWED_ROUTES[store.currentUser.role] || ['/'];
+    if (currentRoute !== '/estudante/matricula' && !allowed.includes(currentRoute)) {
+      const fallback = ROLE_DEFAULT_ROUTE[store.currentUser.role] || '/';
+      setCurrentRoute(fallback);
+    }
+  }, [sessionUser, store.currentUser.role, currentRoute]);
+
   const handleOpenNewStudentFromHome = () => {
     setSecretariaInitialTab(3);
     navigate('/secretaria');
+  };
+
+  const handleOpenAccessManagement = () => {
+    setConfigInitialTab('acessos');
+    navigate('/configuracoes');
+  };
+
+  const handleLogout = async () => {
+    await logoutSession();
+    setSessionUser(null);
+    await refreshAuthStatus();
+    navigate('/');
   };
 
   const isExternalPortal = currentRoute === '/estudante/matricula';
@@ -99,18 +210,50 @@ export default function App() {
     );
   }
 
+  if (!sessionUser) {
+    const rawPath = typeof window !== 'undefined' ? window.location.pathname : '/';
+    return (
+      <AuthPortal
+        schoolInfo={store.schoolInfo}
+        authStatus={authStatus}
+        loadingStatus={authChecking}
+        initialInviteCode={urlInviteInfo.inviteCode}
+        initialMode={rawPath === '/cadastro' ? 'register' : 'login'}
+        gasLinkedFromUrl={urlInviteInfo.gasLinkedFromUrl}
+        onRefreshStatus={refreshAuthStatus}
+        onNavigateExternalEnroll={() => navigate('/estudante/matricula')}
+        onAuthenticated={({ user, userAccounts, inviteLinks }) => {
+          setSessionUser(user);
+          store.setCurrentUser(user);
+          if (userAccounts || inviteLinks) {
+            store.setAuthCollections({ userAccounts, inviteLinks }, true);
+          }
+          const targetRoute = ROLE_DEFAULT_ROUTE[user.role] || '/';
+          navigate(targetRoute);
+        }}
+      />
+    );
+  }
+
+  const pendingUsersCount = (store.userAccounts || []).filter((u) => u.status === 'pendente').length;
+
   const currentStudent =
     store.currentUser.role === 'aluno'
-      ? store.students.find((s) => s.id === store.currentUser.studentId) || store.students[0]
+      ? store.students.find((s) => s.id === store.currentUser.studentId) ||
+        store.students.find((s) => s.email.toLowerCase() === store.currentUser.email.toLowerCase()) ||
+        store.students[0]
       : store.students[0];
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col text-slate-800">
       <Navbar
         currentUser={store.currentUser}
+        sessionRole={sessionUser.role}
+        pendingUsersCount={pendingUsersCount}
         notifications={store.notifications}
         onOpenDrawer={() => setIsDrawerOpen(true)}
         onSwitchUser={(user) => {
+          if (sessionUser.role !== 'master') return;
           store.setCurrentUser(user);
           if (user.role === 'aluno') navigate('/aluno');
           else if (user.role === 'familia') navigate('/familia');
@@ -120,15 +263,28 @@ export default function App() {
           else if (user.role === 'professor') navigate('/professores');
           else navigate('/');
         }}
-        onResetData={() => store.resetDefaults()}
+        onResetData={() => {
+          if (sessionUser.role !== 'master') return;
+          store.resetDefaults();
+        }}
+        onLogout={handleLogout}
+        onOpenAccessManagement={handleOpenAccessManagement}
         onMarkNotificationRead={(id) => store.markNotificationRead(id)}
         onClearNotifications={() => store.clearNotifications()}
-        onNavigate={navigate}
+        onNavigate={(r) => {
+          if (r === '/configuracoes') setConfigInitialTab('modulos');
+          navigate(r);
+        }}
       />
+
+      <OfflineIndicator />
 
       <AreaHeaderBar
         currentRoute={currentRoute}
-        onNavigate={navigate}
+        onNavigate={(r) => {
+          if (r === '/configuracoes') setConfigInitialTab('modulos');
+          navigate(r);
+        }}
         currentUser={store.currentUser}
       />
 
@@ -136,7 +292,10 @@ export default function App() {
         isOpen={isDrawerOpen}
         onClose={() => setIsDrawerOpen(false)}
         currentRoute={currentRoute}
-        onNavigate={navigate}
+        onNavigate={(r) => {
+          if (r === '/configuracoes') setConfigInitialTab('modulos');
+          navigate(r);
+        }}
         currentUser={store.currentUser}
         schoolInfo={store.schoolInfo}
       />
@@ -156,8 +315,10 @@ export default function App() {
             billets={store.billets}
             currentUser={store.currentUser}
             schoolInfo={store.schoolInfo}
+            pendingUsersCount={pendingUsersCount}
             onNavigate={navigate}
             onOpenNewStudent={handleOpenNewStudentFromHome}
+            onOpenAccessManagement={handleOpenAccessManagement}
           />
         )}
 
@@ -333,6 +494,8 @@ export default function App() {
             subjects={store.subjects}
             assignments={store.assignments}
             submissions={store.submissions}
+            studyMaterials={store.studyMaterials}
+            pontos={store.pontos}
             onSaveAttendance={(record) => store.saveAttendance(record)}
             onSaveGrade={(g) => store.saveGrade(g)}
             onAddLessonLog={(l) => store.addLessonLog(l)}
@@ -343,8 +506,40 @@ export default function App() {
             onDeleteSubject={(id) => store.deleteSubject(id)}
             onAddAssignment={(a) => store.addAssignment(a)}
             onDeleteAssignment={(id) => store.deleteAssignment(id)}
+            onAddStudyMaterial={(m) => store.addStudyMaterial(m)}
+            onDeleteStudyMaterial={(id) => store.deleteStudyMaterial(id)}
             onGradeSubmission={(id, score, fb, evalBy) => store.gradeSubmission(id, score, fb, evalBy)}
             onUpdateStudent={(id, updates) => store.updateStudent(id, updates)}
+            onIniciarPontoTurma={(colabId, colabNome, classId, className, start, end) =>
+              store.iniciarPontoTurma(colabId, colabNome, classId, className, start, end)
+            }
+            onFinalizarPontoTurma={(pontoId, end) => store.finalizarPontoTurma(pontoId, end)}
+          />
+        )}
+
+        {currentRoute === '/rh' && (
+          <ColaboradoresRH
+            colaboradores={store.colaboradores}
+            pontos={store.pontos}
+            ocorrenciasRH={store.ocorrenciasRH}
+            cargosRH={store.cargosRH}
+            schoolInfo={store.schoolInfo}
+            classes={store.classes}
+            currentUser={store.currentUser}
+            onAddColaborador={(c) => store.addColaborador(c)}
+            onUpdateColaborador={(id, u) => store.updateColaborador(id, u)}
+            onDeleteColaborador={(id) => store.deleteColaborador(id)}
+            onRegistrarPontoManual={(p) => store.registrarPontoManual(p)}
+            onAjustarPontoGestor={(id, adj) => store.ajustarPontoGestor(id, adj)}
+            onAddOcorrenciaRH={(o) => store.addOcorrenciaRH(o)}
+            onUpdateOcorrenciaRH={(id, u) => store.updateOcorrenciaRH(id, u)}
+            onDeleteOcorrenciaRH={(id) => store.deleteOcorrenciaRH(id)}
+            onAddCargoRH={(c) => store.addCargoRH(c)}
+            onUpdateCargoRH={(id, u) => store.updateCargoRH(id, u)}
+            onDeleteCargoRH={(id) => store.deleteCargoRH(id)}
+            onIniciarPausaPonto={(pId, tipo, mot) => store.iniciarPausaPonto(pId, tipo, mot)}
+            onFinalizarPausaPonto={(pId, pausaId) => store.finalizarPausaPonto(pId, pausaId)}
+            onFecharPontoColaborador={(pId, end, notes) => store.fecharPontoColaborador(pId, end, notes)}
           />
         )}
 
@@ -367,7 +562,11 @@ export default function App() {
         )}
 
         {currentRoute === '/configuracoes' && (
-          <Configuracoes onNavigate={navigate} />
+          <Configuracoes
+            onNavigate={navigate}
+            initialTab={configInitialTab}
+            sessionRole={sessionUser.role}
+          />
         )}
       </main>
 

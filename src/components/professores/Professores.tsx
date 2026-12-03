@@ -28,7 +28,13 @@ import {
   HelpCircle,
   AlertTriangle,
   Info,
+  Upload,
+  Paperclip,
+  Loader2,
 } from 'lucide-react';
+import { toast } from 'sonner';
+import { googleAppsScriptService } from '../../services/googleAppsScriptService';
+import { attachPatchTargetToQueuedMedia, downloadFileSmart } from '../../services/offlineStorage';
 import {
   Student,
   ClassItem,
@@ -42,6 +48,8 @@ import {
   CourseAssignment,
   StudentSubmission,
   Course,
+  PontoRecord,
+  StudyMaterial,
 } from '../../types';
 
 interface Props {
@@ -56,7 +64,9 @@ interface Props {
   subjects?: CourseSubject[];
   assignments?: CourseAssignment[];
   submissions?: StudentSubmission[];
+  studyMaterials?: StudyMaterial[];
   courses?: Course[];
+  pontos?: PontoRecord[];
   onSaveAttendance: (record: Omit<AttendanceRecord, 'id'>) => void;
   onSaveGrade: (grade: Omit<GradeRecord, 'id' | 'finalAverage' | 'status'>) => void;
   onAddLessonLog: (log: Omit<LessonLog, 'id'>) => void;
@@ -65,10 +75,21 @@ interface Props {
   onOpenStudentDetails: (student: Student) => void;
   onAddSubject?: (subj: Omit<CourseSubject, 'id'>) => void;
   onDeleteSubject?: (id: string) => void;
-  onAddAssignment?: (asg: Omit<CourseAssignment, 'id' | 'createdAt'>) => void;
+  onAddAssignment?: (asg: Omit<CourseAssignment, 'id' | 'createdAt'>) => CourseAssignment | void;
   onDeleteAssignment?: (id: string) => void;
+  onAddStudyMaterial?: (mat: Omit<StudyMaterial, 'id' | 'uploadDate'>) => StudyMaterial | void;
+  onDeleteStudyMaterial?: (id: string) => void;
   onGradeSubmission?: (submissionId: string, score: number, feedback: string, evalBy: string) => void;
   onUpdateStudent?: (id: string, updates: Partial<Student>) => void;
+  onIniciarPontoTurma?: (
+    colabId: string,
+    colabNome: string,
+    classId: string,
+    className: string,
+    startTime: string,
+    expectedEndTime: string
+  ) => void;
+  onFinalizarPontoTurma?: (pontoId: string, realEndTime: string) => void;
 }
 
 export const Professores: React.FC<Props> = ({
@@ -83,7 +104,9 @@ export const Professores: React.FC<Props> = ({
   subjects = [],
   assignments = [],
   submissions = [],
+  studyMaterials = [],
   courses = [],
+  pontos = [],
   onSaveAttendance,
   onSaveGrade,
   onAddLessonLog,
@@ -94,8 +117,12 @@ export const Professores: React.FC<Props> = ({
   onDeleteSubject,
   onAddAssignment,
   onDeleteAssignment,
+  onAddStudyMaterial,
+  onDeleteStudyMaterial,
   onGradeSubmission,
   onUpdateStudent,
+  onIniciarPontoTurma,
+  onFinalizarPontoTurma,
 }) => {
   // Tabs: 0: Dashboard, 1: Turmas & Diário, 2: Exercícios & Tarefas, 3: Central de Correções, 4: Meus Alunos, 5: Ocorrências
   const [activeTab, setActiveTab] = useState<number>(1);
@@ -326,7 +353,51 @@ export const Professores: React.FC<Props> = ({
   );
   const [asgMaxScore, setAsgMaxScore] = useState(10);
   const [asgAttachmentName, setAsgAttachmentName] = useState('');
+  const [asgAttachmentUrl, setAsgAttachmentUrl] = useState('');
+  const [asgDownloadUrl, setAsgDownloadUrl] = useState('');
+  const [asgDriveFileId, setAsgDriveFileId] = useState('');
   const [asgAllowUpload, setAsgAllowUpload] = useState(true);
+  const [asgUploading, setAsgUploading] = useState(false);
+  const exerciseFileInputRef = React.useRef<HTMLInputElement>(null);
+
+  // Study Material (Apostilas) Creation State
+  const [showAddMaterialModal, setShowAddMaterialModal] = useState(false);
+  const [matClassId, setMatClassId] = useState(selectedClassId);
+  const [matTitle, setMatTitle] = useState('');
+  const [matDesc, setMatDesc] = useState('');
+  const [matFileType, setMatFileType] = useState<StudyMaterial['fileType']>('PDF');
+  const [matFileName, setMatFileName] = useState('');
+  const [matFileUrl, setMatFileUrl] = useState('');
+  const [matDownloadUrl, setMatDownloadUrl] = useState('');
+  const [matDriveFileId, setMatDriveFileId] = useState('');
+  const [matUploading, setMatUploading] = useState(false);
+  const materialFileInputRef = React.useRef<HTMLInputElement>(null);
+
+  const handleFileUploadToDrive = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setAsgUploading(true);
+    const toastId = toast.loading(`Salvando "${file.name}" na pasta /exercicios (Offline + Drive)...`);
+    try {
+      const res = await googleAppsScriptService.uploadFileToDrive(file, 'exercicios');
+      setAsgAttachmentName(res.fileName || file.name || '');
+      setAsgAttachmentUrl(res.fileUrl || '');
+      setAsgDownloadUrl(res.downloadUrl || res.fileUrl || '');
+      setAsgDriveFileId(res.isDriveWebhook ? res.fileId || '' : '');
+      toast.dismiss(toastId);
+      if (res.isDriveWebhook) {
+        toast.success(`Arquivo enviado com sucesso para o Google Drive (/Exercicios)!`);
+      } else {
+        toast.success(`Arquivo salvo na pasta offline e agendado para envio ao Drive!`);
+      }
+    } catch (err: any) {
+      toast.dismiss(toastId);
+      toast.error(`Falha no upload: ${err.message || 'Erro desconhecido'}`);
+    } finally {
+      setAsgUploading(false);
+    }
+  };
 
   const handleSaveAssignment = (e: React.FormEvent) => {
     e.preventDefault();
@@ -336,7 +407,7 @@ export const Professores: React.FC<Props> = ({
     const targetSubj = subjects.find((s) => s.id === asgSubjectId);
 
     if (onAddAssignment) {
-      onAddAssignment({
+      const created = onAddAssignment({
         classId: targetClass.id,
         className: targetClass.name,
         subjectId: targetSubj?.id,
@@ -348,15 +419,96 @@ export const Professores: React.FC<Props> = ({
         dueDate: asgDueDate,
         maxScore: asgMaxScore,
         attachmentName: asgAttachmentName || 'exercicios_praticos_modulo.pdf',
-        attachmentUrl: '#',
+        attachmentUrl: asgAttachmentUrl || '#',
+        downloadUrl: asgDownloadUrl || undefined,
+        driveFileId: asgDriveFileId || undefined,
         allowFileUpload: asgAllowUpload,
       });
+
+      if (created && asgAttachmentUrl.startsWith('offline-media://')) {
+        void attachPatchTargetToQueuedMedia(asgAttachmentUrl, {
+          collection: 'assignments',
+          recordId: created.id,
+          field: 'attachmentUrl',
+          downloadField: 'downloadUrl',
+          driveFileIdField: 'driveFileId',
+        });
+      }
     }
 
     setAsgTitle('');
     setAsgDesc('');
     setAsgAttachmentName('');
+    setAsgAttachmentUrl('');
+    setAsgDownloadUrl('');
+    setAsgDriveFileId('');
     setShowAddAssignmentModal(false);
+  };
+
+  const handleUploadStudyMaterialToDrive = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setMatUploading(true);
+    const toastId = toast.loading(`Salvando apostila "${file.name}" na pasta /apostilas (Offline + Drive)...`);
+    try {
+      const res = await googleAppsScriptService.uploadFileToDrive(file, 'apostilas');
+      setMatFileName(res.fileName || file.name);
+      setMatFileUrl(res.fileUrl || '');
+      setMatDownloadUrl(res.downloadUrl || res.fileUrl || '');
+      setMatDriveFileId(res.isDriveWebhook ? res.fileId || '' : '');
+      if (!matTitle.trim()) {
+        setMatTitle(file.name.replace(/\.[^/.]+$/, ''));
+      }
+      toast.dismiss(toastId);
+      toast.success(
+        res.isDriveWebhook
+          ? 'Apostila enviada para o Google Drive (/Apostilas)!'
+          : 'Apostila salva na pasta offline e agendada para envio ao Drive!'
+      );
+    } catch (err: any) {
+      toast.dismiss(toastId);
+      toast.error(`Erro no upload: ${err?.message || 'Erro desconhecido'}`);
+    } finally {
+      setMatUploading(false);
+    }
+  };
+
+  const handleSaveStudyMaterial = (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetClass = classes.find((c) => c.id === matClassId) || selectedClass;
+    if (!targetClass || !matTitle.trim() || !onAddStudyMaterial) return;
+
+    const created = onAddStudyMaterial({
+      classId: targetClass.id,
+      className: targetClass.name,
+      title: matTitle.trim(),
+      description: matDesc.trim() || 'Material de estudo disponível para download no Portal do Aluno.',
+      fileType: matFileType,
+      fileUrl: matFileUrl || '#',
+      downloadUrl: matDownloadUrl || undefined,
+      driveFileId: matDriveFileId || undefined,
+      uploadedBy: currentUser.name,
+    });
+
+    if (created && matFileUrl.startsWith('offline-media://')) {
+      void attachPatchTargetToQueuedMedia(matFileUrl, {
+        collection: 'studyMaterials',
+        recordId: created.id,
+        field: 'fileUrl',
+        downloadField: 'downloadUrl',
+        driveFileIdField: 'driveFileId',
+      });
+    }
+
+    toast.success('Apostila publicada para os alunos!');
+    setMatTitle('');
+    setMatDesc('');
+    setMatFileName('');
+    setMatFileUrl('');
+    setMatDownloadUrl('');
+    setMatDriveFileId('');
+    setShowAddMaterialModal(false);
   };
 
   // Central de Correções, Student File Viewer & Auto Consolidated Exercise Average
@@ -447,6 +599,46 @@ export const Professores: React.FC<Props> = ({
 
   // Pending homework count
   const pendingCorrectionsCount = submissions.filter((s) => s.status === 'Pendente').length;
+
+  // Class Clock-in / Ponto Eletrônico da Turma
+  const todayStr = new Date().toISOString().split('T')[0];
+  const activeClassPonto = (pontos || []).find(
+    (p) => p.classId === selectedClass?.id && p.date === todayStr && p.status === 'em_andamento'
+  );
+  const completedClassPonto = (pontos || []).find(
+    (p) => p.classId === selectedClass?.id && p.date === todayStr && p.status !== 'em_andamento'
+  );
+
+  const handleStartClassClock = () => {
+    if (!selectedClass || !onIniciarPontoTurma) return;
+    const now = new Date();
+    const currentHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const endMinutes = now.getHours() * 60 + now.getMinutes() + 100;
+    const endH = Math.floor(endMinutes / 60) % 24;
+    const endM = endMinutes % 60;
+    const expectedHHMM = `${String(endH).padStart(2, '0')}:${String(endM).padStart(2, '0')}`;
+
+    const teacherName = currentUser.name || selectedClass.teacherName;
+    const teacherColabId = currentUser.teacherId || 'colab-2';
+
+    onIniciarPontoTurma(
+      teacherColabId,
+      teacherName,
+      selectedClass.id,
+      selectedClass.name,
+      currentHHMM,
+      expectedHHMM
+    );
+    toast.success(`Ponto da aula iniciado para ${selectedClass.name} às ${currentHHMM}.`);
+  };
+
+  const handleFinishClassClock = () => {
+    if (!activeClassPonto || !onFinalizarPontoTurma) return;
+    const now = new Date();
+    const currentHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    onFinalizarPontoTurma(activeClassPonto.id, currentHHMM);
+    toast.success(`Aula encerrada e ponto registrado às ${currentHHMM}.`);
+  };
 
   return (
     <div className="space-y-6">
@@ -644,6 +836,88 @@ export const Professores: React.FC<Props> = ({
               </span>
             </div>
           </div>
+
+          {/* Smart Ponto Eletrônico da Turma / Abertura de Aula */}
+          {selectedClass && (
+            <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div
+                  className={`p-2.5 rounded-xl ${
+                    activeClassPonto
+                      ? 'bg-emerald-600 text-white animate-pulse'
+                      : completedClassPonto
+                      ? 'bg-slate-100 text-slate-700'
+                      : 'bg-indigo-50 text-indigo-700'
+                  }`}
+                >
+                  <Clock className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-xs text-slate-900">
+                      Ponto Eletrônico da Turma ({selectedClass.name})
+                    </span>
+                    {activeClassPonto ? (
+                      <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-full font-bold text-[10px] inline-flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
+                        Aula em Curso • Ponto Aberto
+                      </span>
+                    ) : completedClassPonto ? (
+                      <span className="px-2 py-0.5 bg-slate-100 text-slate-700 rounded-full font-bold text-[10px]">
+                        ✓ Ponto Finalizado Hoje
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 bg-amber-100 text-amber-800 rounded-full font-bold text-[10px]">
+                        Aguardando Abertura de Aula
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {activeClassPonto ? (
+                      <span>
+                        Iniciado às <strong className="text-slate-800 font-mono">{activeClassPonto.startTime}</strong> • Término previsto às{' '}
+                        <strong className="text-indigo-600 font-mono">{activeClassPonto.expectedEndTime}</strong>. Fechará automaticamente ao término da turma.
+                      </span>
+                    ) : completedClassPonto ? (
+                      <span>
+                        Registro de hoje: <strong className="font-mono">{completedClassPonto.startTime}</strong> às{' '}
+                        <strong className="font-mono">{completedClassPonto.realEndTime}</strong> ({completedClassPonto.durationMinutes} min).
+                        {completedClassPonto.discountMinutes > 0 && (
+                          <span className="text-rose-600 font-bold ml-1">
+                            (-{completedClassPonto.discountMinutes} min descontados pelo Gestor)
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      <span>
+                        Ao habilitar e iniciar a turma, seu ponto de aula é registrado automaticamente para cálculo de horas-aula.
+                      </span>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {activeClassPonto ? (
+                  <button
+                    type="button"
+                    onClick={handleFinishClassClock}
+                    className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition"
+                  >
+                    <span>⏹️ Finalizar Aula & Fechar Ponto</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleStartClassClock}
+                    className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition"
+                  >
+                    <span>▶️ Iniciar Turma & Abrir Ponto</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Sub Navigation */}
           <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
@@ -1240,9 +1514,29 @@ export const Professores: React.FC<Props> = ({
                   <p className="text-slate-600 leading-relaxed">{asg.description}</p>
 
                   {asg.attachmentName && (
-                    <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between text-indigo-700 font-bold">
+                    <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between gap-2 text-indigo-700 font-bold">
                       <span className="truncate">📎 Material: {asg.attachmentName}</span>
-                      <span className="text-[10px] text-slate-400 uppercase font-mono">PDF / DOCX</span>
+                      {(asg.downloadUrl || (asg.attachmentUrl && asg.attachmentUrl !== '#')) ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadFileSmart({
+                              fileUrl: asg.attachmentUrl,
+                              downloadUrl: asg.downloadUrl,
+                              driveFileId: asg.driveFileId,
+                              fileName: asg.attachmentName,
+                            }).then((r) => {
+                              if (r.ok && r.message) toast.success(r.message);
+                            })
+                          }
+                          className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-[10px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Baixar</span>
+                        </button>
+                      ) : (
+                        <span className="text-[10px] text-slate-400 uppercase font-mono">PDF / DOCX</span>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1258,6 +1552,94 @@ export const Professores: React.FC<Props> = ({
                 </div>
               </div>
             ))}
+          </div>
+
+          {/* Apostilas & Materiais de Estudo (Pasta Drive /Apostilas) */}
+          <div className="pt-4 border-t border-slate-200 space-y-4">
+            <div className="flex items-center justify-between bg-white p-4 rounded-2xl border border-slate-200">
+              <div>
+                <h3 className="font-bold text-slate-900 text-sm">
+                  Apostilas &amp; Materiais de Estudo (Pasta /Apostilas)
+                </h3>
+                <p className="text-slate-500 text-xs">
+                  Publicados diretamente na pasta Apostilas do Google Drive e disponíveis para download imediato pelo aluno
+                </p>
+              </div>
+              {onAddStudyMaterial && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddMaterialModal(true)}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs transition flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>Publicar Apostila</span>
+                </button>
+              )}
+            </div>
+
+            {studyMaterials.length === 0 ? (
+              <div className="p-6 text-center bg-white border border-slate-200 rounded-2xl text-slate-400">
+                Nenhuma apostila cadastrada ainda. Clique em &quot;Publicar Apostila&quot; para subir um PDF ou slide ao Google Drive.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {studyMaterials.map((mat) => (
+                  <div
+                    key={mat.id}
+                    className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs flex flex-col justify-between space-y-3"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold text-[10px] uppercase">
+                          {mat.fileType}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                          {mat.uploadDate}
+                        </span>
+                      </div>
+                      <h4 className="font-bold text-slate-900 text-sm">{mat.title}</h4>
+                      <p className="text-[11px] text-indigo-600 font-semibold">{mat.className}</p>
+                      <p className="text-slate-600 text-xs line-clamp-2">{mat.description}</p>
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadFileSmart({
+                            fileUrl: mat.fileUrl,
+                            downloadUrl: mat.downloadUrl,
+                            driveFileId: mat.driveFileId,
+                            fileName: mat.title,
+                          }).then((r) => {
+                            if (r.ok && r.message) toast.success(r.message);
+                            else if (!r.ok && r.message) toast.error(r.message);
+                          })
+                        }
+                        className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Baixar Arquivo</span>
+                      </button>
+
+                      {onDeleteStudyMaterial && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteStudyMaterial(mat.id);
+                            toast.success('Apostila removida.');
+                          }}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition"
+                          title="Excluir Apostila"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1591,9 +1973,21 @@ export const Professores: React.FC<Props> = ({
             <div className="p-6 bg-slate-900 rounded-2xl text-white space-y-4">
               <div className="flex items-center justify-between p-3 bg-slate-800 rounded-xl border border-slate-700">
                 <span className="font-bold font-mono text-xs">{previewingSubmission.fileName || 'exercicio_resolvido.pdf'}</span>
-                <span className="px-2 py-0.5 bg-blue-500/30 text-blue-300 rounded text-[10px] font-bold uppercase">
-                  Drive /Exercicios
-                </span>
+                {previewingSubmission.fileUrl && previewingSubmission.fileUrl !== '#' ? (
+                  <a
+                    href={previewingSubmission.fileUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-2.5 py-1 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 rounded text-[11px] font-bold flex items-center gap-1 transition"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Abrir no Google Drive</span>
+                  </a>
+                ) : (
+                  <span className="px-2 py-0.5 bg-blue-500/30 text-blue-300 rounded text-[10px] font-bold uppercase">
+                    Drive /Correcoes
+                  </span>
+                )}
               </div>
 
               <div className="p-4 bg-white/10 rounded-xl border border-white/10 text-xs space-y-2">
@@ -1783,14 +2177,89 @@ export const Professores: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Material de Apoio (Drive /Exercicios)</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-semibold text-slate-700">Material de Apoio (Drive /Exercicios)</label>
+                  <span className="text-[10px] text-indigo-600 font-bold bg-indigo-50 px-2 py-0.5 rounded-full">
+                    PDF, DOCX, XLSX, PPTX, PNG, JPEG
+                  </span>
+                </div>
+
                 <input
-                  type="text"
-                  placeholder="Ex: lista_exercicios_modulo.pdf"
-                  value={asgAttachmentName}
-                  onChange={(e) => setAsgAttachmentName(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5"
+                  type="file"
+                  ref={exerciseFileInputRef}
+                  accept=".pdf,.docx,.xlsx,.pptx,.png,.jpg,.jpeg,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,image/png,image/jpeg"
+                  onChange={handleFileUploadToDrive}
+                  className="hidden"
                 />
+
+                <div className="p-3 border-2 border-dashed border-slate-200 hover:border-indigo-400 rounded-xl bg-slate-50 transition text-center space-y-2">
+                  {asgUploading ? (
+                    <div className="py-2 flex items-center justify-center gap-2 text-indigo-600">
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                      <span className="font-semibold text-xs">Sincronizando com a pasta Google Drive /exercicios...</span>
+                    </div>
+                  ) : asgAttachmentName ? (
+                    <div className="flex items-center justify-between bg-white p-2.5 rounded-lg border border-indigo-100 shadow-2xs">
+                      <div className="flex items-center gap-2 overflow-hidden text-left">
+                        <Paperclip className="w-4 h-4 text-indigo-600 shrink-0" />
+                        <div className="truncate">
+                          <p className="font-bold text-slate-800 truncate">{asgAttachmentName}</p>
+                          <p className="text-[10px] text-emerald-600 font-semibold">
+                            {asgAttachmentUrl && asgAttachmentUrl !== '#' ? '✓ Pronto no Google Drive' : '✓ Arquivo anexado'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {asgAttachmentUrl && asgAttachmentUrl !== '#' && (
+                          <a
+                            href={asgAttachmentUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg text-[10px] font-bold"
+                            title="Abrir no Google Drive"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAsgAttachmentName('');
+                            setAsgAttachmentUrl('');
+                          }}
+                          className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg text-[10px]"
+                          title="Remover anexo"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="py-1">
+                      <button
+                        type="button"
+                        onClick={() => exerciseFileInputRef.current?.click()}
+                        className="px-3.5 py-1.5 bg-white border border-slate-300 hover:bg-indigo-50 hover:border-indigo-300 text-indigo-700 rounded-lg font-bold text-xs shadow-2xs inline-flex items-center gap-1.5"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Escolher Arquivo para o Google Drive</span>
+                      </button>
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        Ou digite o nome do arquivo abaixo se já estiver no Drive
+                      </p>
+                    </div>
+                  )}
+
+                  {!asgUploading && (
+                    <input
+                      type="text"
+                      placeholder="Nome do arquivo (ex: apostila_modulo_03.pdf)"
+                      value={asgAttachmentName}
+                      onChange={(e) => setAsgAttachmentName(e.target.value)}
+                      className="w-full bg-white border border-slate-200 rounded-lg p-2 text-xs font-mono"
+                    />
+                  )}
+                </div>
               </div>
 
               <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
@@ -1799,6 +2268,138 @@ export const Professores: React.FC<Props> = ({
                 </button>
                 <button type="submit" className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-xs">
                   Publicar Exercício
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4B: PUBLICAR APOSTILA / MATERIAL DE ESTUDO */}
+      {showAddMaterialModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">Publicar Apostila ou Material (Drive /Apostilas)</h3>
+              <button onClick={() => setShowAddMaterialModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+
+            <form onSubmit={handleSaveStudyMaterial} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Turma Destino *</label>
+                  <select
+                    value={matClassId}
+                    onChange={(e) => setMatClassId(e.target.value)}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-semibold"
+                  >
+                    {classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Tipo de Mídia</label>
+                  <select
+                    value={matFileType}
+                    onChange={(e) => setMatFileType(e.target.value as StudyMaterial['fileType'])}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-semibold"
+                  >
+                    <option value="PDF">Apostila / PDF / Slides</option>
+                    <option value="Audio">Áudio / Listening</option>
+                    <option value="Video">Vídeo / Aula Gravada</option>
+                    <option value="Link">Link / Recurso Externo</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Título da Apostila / Material *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: Apostila Completa Módulo 02 - Gramática & Diálogos"
+                  value={matTitle}
+                  onChange={(e) => setMatTitle(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Resumo / Conteúdo</label>
+                <textarea
+                  rows={2}
+                  placeholder="Breve descrição do conteúdo para orientar o aluno..."
+                  value={matDesc}
+                  onChange={(e) => setMatDesc(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2.5"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Arquivo da Apostila (salvo em /apostilas offline &amp; Drive)
+                </label>
+                <input
+                  type="file"
+                  ref={materialFileInputRef}
+                  accept=".pdf,.docx,.pptx,.xlsx,.mp3,.mp4,.png,.jpg,.jpeg"
+                  onChange={handleUploadStudyMaterialToDrive}
+                  className="hidden"
+                />
+                <div className="p-3 border-2 border-dashed border-slate-200 hover:border-emerald-400 rounded-xl bg-slate-50 text-center space-y-2">
+                  {matUploading ? (
+                    <div className="py-2 flex items-center justify-center gap-2 text-emerald-700">
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                      <span className="font-semibold">Salvando apostila na pasta /apostilas...</span>
+                    </div>
+                  ) : matFileUrl ? (
+                    <div className="flex items-center justify-between bg-white p-2.5 rounded-lg border border-emerald-200">
+                      <span className="font-semibold text-slate-800 truncate">
+                        ✓ {matFileName || matTitle || 'Arquivo anexado'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMatFileName('');
+                          setMatFileUrl('');
+                          setMatDownloadUrl('');
+                          setMatDriveFileId('');
+                        }}
+                        className="p-1 text-rose-600 hover:bg-rose-50 rounded"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => materialFileInputRef.current?.click()}
+                      className="px-3.5 py-2 bg-white border border-slate-300 hover:bg-emerald-50 hover:border-emerald-300 text-emerald-700 rounded-lg font-bold inline-flex items-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Selecionar Apostila / PDF para Upload</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddMaterialModal(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-xs"
+                >
+                  Publicar Apostila
                 </button>
               </div>
             </form>

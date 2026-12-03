@@ -25,6 +25,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { Lead, LeadStage, ClassItem, Course, Student, Billet, Contract, UserProfile } from '../../types';
+import { maskPhone } from '../../utils/masks';
 import { CRMKanban } from './CRMKanban';
 import { calculateLeadSLA } from './CRMCard';
 
@@ -1244,7 +1245,7 @@ export const Comercial: React.FC<Props> = ({
                       required
                       placeholder="(11) 98888-7777"
                       value={macroPhone}
-                      onChange={(e) => setMacroPhone(e.target.value)}
+                      onChange={(e) => setMacroPhone(maskPhone(e.target.value))}
                       className="w-full p-2.5 bg-white border border-slate-300 rounded-xl focus:ring-1 focus:ring-purple-500 font-semibold text-slate-900 font-mono"
                     />
                   </div>
@@ -1303,7 +1304,7 @@ export const Comercial: React.FC<Props> = ({
                         required
                         placeholder="(11) 98888-7777"
                         value={newPhone}
-                        onChange={(e) => setNewPhone(e.target.value)}
+                        onChange={(e) => setNewPhone(maskPhone(e.target.value))}
                         className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-1 focus:ring-indigo-500 font-medium font-mono"
                       />
                     </div>

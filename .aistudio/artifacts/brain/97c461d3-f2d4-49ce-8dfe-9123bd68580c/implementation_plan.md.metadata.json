@@ -1,6 +1,0 @@
-{
-  "summary":  "Plano de Implementação Arquitetural e Funcional em 4 Etapas:\n1. Módulo Pedagógico Avançado do Professor (Matérias, Provas, Exercícios e Correção com Nota/Feedback)\n2. Gestão de Contratos com Assinatura Digital na Tela e Impressão Instantânea\n3. Portal do Aluno & Portal da Família 2.0 (Submissão de Tarefas, Boletim Modular e Documentos)\n4. Dashboard Central Multi-Abas da Direção (Visão Isolada por Perfil e Visão Executiva 360°)\nAdaptado da análise profunda do repositório GUIE para Escolas de Cursos Livres, Idiomas e Profissionalizantes.",
-  "updatedAt":  "2026-10-25T03:14:27.175039910Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}

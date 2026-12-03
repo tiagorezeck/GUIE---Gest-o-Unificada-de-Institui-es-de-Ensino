@@ -25,11 +25,63 @@ import {
   Megaphone,
   DollarSign,
   UserCheck,
+  Cloud,
+  CloudUpload,
+  CloudDownload,
+  KeyRound,
+  ExternalLink,
+  Copy,
+  Pin,
+  History,
+  RotateCcw,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  Save,
+  HardDrive,
+  FolderCheck,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import { useSchoolStore } from '../../services/store';
+import { APPS_SCRIPT_SOURCE_CODE } from '../../services/appsScriptTemplate';
+import {
+  configureDriveApiSecret,
+  createDriveCheckpoint,
+  DriveEngineConfig,
+  DriveFileEntry,
+  getDriveConfig,
+  getRuntimeServerConfig,
+  getSavedDrives,
+  listDriveFiles,
+  removeSavedDriveProfile,
+  restoreDriveCheckpoint,
+  saveAndPinDriveProfile,
+  saveDriveConfig,
+  saveServerConfigOnBackend,
+  SavedDriveProfile,
+  selectSavedDriveProfile,
+  subscribeDriveConfig,
+  subscribeRuntimeConfig,
+  testDriveConnection,
+  validateGasUrlClient,
+} from '../../services/driveDatabase';
+import {
+  disconnectDesktopFolder,
+  downloadFileSmart,
+  flushOfflineQueue,
+  OFFLINE_CATEGORIES,
+  pickLocalDesktopFolder,
+  reauthorizeDesktopFolder,
+  useOfflineStorageStatus,
+} from '../../services/offlineStorage';
+import { UserAccessManagementTab } from './UserAccessManagementTab';
+import { syncAuthStoreToDrive } from '../../services/authService';
 
 interface ConfiguracoesProps {
   onNavigate?: (route: string) => void;
+  initialTab?: 'modulos' | 'rbac' | 'bd' | 'acessos';
+  sessionRole?: import('../../types').UserProfile['role'];
 }
 
 interface ModuleToggle {
@@ -47,12 +99,61 @@ interface RolePermission {
   modules: Record<string, boolean>;
 }
 
-export const Configuracoes: React.FC<ConfiguracoesProps> = ({ onNavigate }) => {
+export const Configuracoes: React.FC<ConfiguracoesProps> = ({
+  onNavigate,
+  initialTab,
+  sessionRole,
+}) => {
   const store = useSchoolStore();
-  const [activeTab, setActiveTab] = useState<'modulos' | 'rbac' | 'bd'>('modulos');
+  const [activeTab, setActiveTab] = useState<'modulos' | 'rbac' | 'bd' | 'acessos'>(
+    initialTab || 'modulos'
+  );
   const [searchTerm, setSearchTerm] = useState('');
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
+
+  React.useEffect(() => {
+    if (initialTab) setActiveTab(initialTab);
+  }, [initialTab]);
+
+  // Google Workspace Engine v2.1-Fast State
+  const [driveConfig, setDriveConfig] = useState<DriveEngineConfig>(() => getDriveConfig());
+  const [runtimeInfo, setRuntimeInfo] = useState(() => getRuntimeServerConfig());
+  const [appsScriptUrl, setAppsScriptUrl] = useState(() => getDriveConfig().webappUrl);
+  const [apiTokenInput, setApiTokenInput] = useState(() => getDriveConfig().apiToken || '');
+  const [showSecretInput, setShowSecretInput] = useState(false);
+  const [isTestingAppsScript, setIsTestingAppsScript] = useState(false);
+  const [isSyncingSheets, setIsSyncingSheets] = useState(false);
+  const [isApplyingSecret, setIsApplyingSecret] = useState(false);
+  const offlineStatus = useOfflineStorageStatus();
+  const [isPickingFolder, setIsPickingFolder] = useState(false);
+  const [isFlushingOffline, setIsFlushingOffline] = useState(false);
+  const [isPullConfirmOpen, setIsPullConfirmOpen] = useState(false);
+  const [showAppsScriptModal, setShowAppsScriptModal] = useState(false);
+  const [driveFiles, setDriveFiles] = useState<DriveFileEntry[]>([]);
+  const [isLoadingFiles, setIsLoadingFiles] = useState(false);
+  const [checkpointLabel, setCheckpointLabel] = useState('');
+  const [pendingRestoreFile, setPendingRestoreFile] = useState<string | null>(null);
+  const [savedDrives, setSavedDrives] = useState<SavedDriveProfile[]>(() => getSavedDrives());
+  const [profileLabelInput, setProfileLabelInput] = useState('');
+
+  React.useEffect(() => {
+    const unsubCfg = subscribeDriveConfig(() => {
+      const next = getDriveConfig();
+      setDriveConfig(next);
+    });
+    const unsubRt = subscribeRuntimeConfig(() => {
+      const rt = getRuntimeServerConfig();
+      setRuntimeInfo(rt);
+      if (rt.webappUrl && !getDriveConfig().webappUrl) {
+        setAppsScriptUrl(rt.webappUrl);
+      }
+    });
+    return () => {
+      unsubCfg();
+      unsubRt();
+    };
+  }, []);
 
   // System Modules Toggles State (for testing feature visibility)
   const [modules, setModules] = useState<ModuleToggle[]>([
@@ -284,26 +385,13 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({ onNavigate }) => {
   };
 
   // Database operations
-  const handleExportJSON = () => {
+
+  const handleExportFullJSON = () => {
     try {
       const dbData = {
         exportedAt: new Date().toISOString(),
-        schoolInfo: store.schoolInfo,
-        students: store.students,
-        leads: store.leads,
-        classes: store.classes,
-        courses: store.courses,
-        billets: store.billets,
-        contracts: store.contracts,
-        teachers: store.teachers,
-        financialTransactions: store.transactions,
-        financialAccounts: store.financialAccounts,
-        planoContas: store.planoContas,
-        contractTemplates: store.contractTemplates,
-        schoolRepresentatives: store.schoolRepresentatives,
-        campaigns: store.campaigns,
+        ...store.getFullDatabaseSnapshot(),
       };
-
       const jsonString = `data:text/json;charset=utf-8,${encodeURIComponent(
         JSON.stringify(dbData, null, 2)
       )}`;
@@ -311,14 +399,13 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({ onNavigate }) => {
       downloadAnchor.setAttribute('href', jsonString);
       downloadAnchor.setAttribute(
         'download',
-        `backup-bd-escola-${new Date().toISOString().slice(0, 10)}.json`
+        `backup-completo-escola-${new Date().toISOString().slice(0, 10)}.json`
       );
       document.body.appendChild(downloadAnchor);
       downloadAnchor.click();
       downloadAnchor.remove();
-
       showNotification('Backup completo do Banco de Dados baixado com sucesso!');
-    } catch (err) {
+    } catch {
       showNotification('Erro ao exportar banco de dados.', 'error');
     }
   };
@@ -331,16 +418,205 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({ onNavigate }) => {
     reader.onload = (event) => {
       try {
         const parsed = JSON.parse(event.target?.result as string);
-        if (parsed.students && Array.isArray(parsed.students)) {
-          showNotification('Backup do Banco de Dados restaurado com sucesso!');
+        const applied = store.applyDatabaseSnapshot(parsed);
+        if (applied > 0) {
+          showNotification(`Backup restaurado com sucesso (${applied} coleções carregadas)!`);
         } else {
-          showNotification('Formato JSON inválido. Verifique o arquivo de backup.', 'error');
+          showNotification('Formato JSON inválido ou sem coleções reconhecidas.', 'error');
         }
-      } catch (err) {
+      } catch {
         showNotification('Erro ao ler arquivo de backup JSON.', 'error');
       }
     };
     reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const urlCheck = appsScriptUrl.trim() ? validateGasUrlClient(appsScriptUrl) : null;
+
+  const handleRefreshFiles = async (customUrl?: string, customToken?: string) => {
+    const url = customUrl || appsScriptUrl;
+    if (!url || !validateGasUrlClient(url).valid) return;
+    setIsLoadingFiles(true);
+    try {
+      const res = await listDriveFiles(url, customToken ?? apiTokenInput);
+      setDriveFiles(Array.isArray(res.files) ? res.files : []);
+    } catch {
+      // silent refresh error
+    } finally {
+      setIsLoadingFiles(false);
+    }
+  };
+
+  const handleSaveAndTestConnection = async (saveServerAlso = false) => {
+    const validation = validateGasUrlClient(appsScriptUrl);
+    if (!validation.valid) {
+      showNotification(validation.error || 'URL inválida.', 'error');
+      return;
+    }
+
+    setAppsScriptUrl(validation.normalizedUrl);
+    saveDriveConfig({
+      webappUrl: validation.normalizedUrl,
+      apiToken: apiTokenInput.trim(),
+    });
+
+    if (saveServerAlso) {
+      saveServerConfigOnBackend({
+        webappUrl: validation.normalizedUrl,
+        apiToken: apiTokenInput.trim(),
+        autoSync: driveConfig.autoSync,
+      }).catch(() => {});
+    }
+
+    setIsTestingAppsScript(true);
+    try {
+      const res = await testDriveConnection(validation.normalizedUrl, apiTokenInput.trim());
+      showNotification(res.message || 'Conexão confirmada com o Google Drive e Sheets!', 'success');
+      if ((sessionRole || store.currentUser.role) === 'master') {
+        syncAuthStoreToDrive().catch(() => {});
+      }
+      await handleRefreshFiles(validation.normalizedUrl, apiTokenInput.trim());
+    } catch (err: any) {
+      showNotification(err?.message || 'Falha ao conectar ao Google Apps Script.', 'error');
+    } finally {
+      setIsTestingAppsScript(false);
+    }
+  };
+
+  const handleApplyApiSecret = async () => {
+    const validation = validateGasUrlClient(appsScriptUrl);
+    if (!validation.valid) {
+      showNotification(validation.error || 'Informe e valide a URL /exec primeiro.', 'error');
+      return;
+    }
+    setIsApplyingSecret(true);
+    try {
+      const previousToken = driveConfig.apiToken || '';
+      const res = await configureDriveApiSecret(validation.normalizedUrl, apiTokenInput.trim(), previousToken);
+      await saveServerConfigOnBackend({
+        webappUrl: validation.normalizedUrl,
+        apiToken: apiTokenInput.trim(),
+      }).catch(() => {});
+      showNotification(res.message || 'API_SECRET atualizado no Google Apps Script!', 'success');
+    } catch (err: any) {
+      showNotification(err?.message || 'Erro ao aplicar API_SECRET.', 'error');
+    } finally {
+      setIsApplyingSecret(false);
+    }
+  };
+
+  const handlePushNow = async () => {
+    const validation = validateGasUrlClient(appsScriptUrl);
+    if (!validation.valid) {
+      showNotification(validation.error || 'Configure uma URL /exec válida antes de enviar.', 'error');
+      return;
+    }
+    saveDriveConfig({ webappUrl: validation.normalizedUrl, apiToken: apiTokenInput.trim() });
+    setIsSyncingSheets(true);
+    try {
+      const res = await store.pushToCloud();
+      showNotification(
+        `Sincronizado! ${res?.collectionsSynced || 36} tabelas (${res?.rowsWritten || 0} linhas) espelhadas no Drive e Sheets.`,
+        'success'
+      );
+      await handleRefreshFiles(validation.normalizedUrl, apiTokenInput.trim());
+    } catch (err: any) {
+      showNotification(err?.message || 'Falha ao sincronizar com a nuvem.', 'error');
+    } finally {
+      setIsSyncingSheets(false);
+    }
+  };
+
+  const handlePullNow = async () => {
+    setIsPullConfirmOpen(false);
+    setIsSyncingSheets(true);
+    try {
+      const res = await store.pullFromCloud(true);
+      showNotification(
+        `Dados baixados da nuvem (${res?.source || 'drive-json'})! ${res?.appliedCount || 0} coleções atualizadas.`,
+        'success'
+      );
+    } catch (err: any) {
+      showNotification(err?.message || 'Falha ao baixar dados da nuvem.', 'error');
+    } finally {
+      setIsSyncingSheets(false);
+    }
+  };
+
+  const handleCreateDriveCheckpointNow = async () => {
+    const validation = validateGasUrlClient(appsScriptUrl);
+    if (!validation.valid) {
+      showNotification('Configure a URL /exec antes de criar um checkpoint.', 'error');
+      return;
+    }
+    setIsLoadingFiles(true);
+    try {
+      const snapshot = store.getFullDatabaseSnapshot();
+      const res = await createDriveCheckpoint(
+        validation.normalizedUrl,
+        snapshot,
+        apiTokenInput.trim(),
+        checkpointLabel.trim() || undefined
+      );
+      setCheckpointLabel('');
+      showNotification(res.message || `Checkpoint salvo: ${res.fileName}`, 'success');
+      await handleRefreshFiles(validation.normalizedUrl, apiTokenInput.trim());
+    } catch (err: any) {
+      showNotification(err?.message || 'Erro ao criar checkpoint no Google Drive.', 'error');
+    } finally {
+      setIsLoadingFiles(false);
+    }
+  };
+
+  const handleRestoreCheckpoint = async (fileName: string) => {
+    setPendingRestoreFile(null);
+    setIsLoadingFiles(true);
+    try {
+      await restoreDriveCheckpoint(appsScriptUrl, fileName, apiTokenInput.trim());
+      await store.pullFromCloud(true);
+      showNotification(`Checkpoint "${fileName}" restaurado como Banco Mestre e carregado no sistema!`, 'success');
+      await handleRefreshFiles();
+    } catch (err: any) {
+      showNotification(err?.message || 'Erro ao restaurar checkpoint.', 'error');
+    } finally {
+      setIsLoadingFiles(false);
+    }
+  };
+
+  const handlePinDriveProfile = () => {
+    const validation = validateGasUrlClient(appsScriptUrl);
+    if (!validation.valid) {
+      showNotification(validation.error || 'Informe uma URL /exec válida.', 'error');
+      return;
+    }
+    const updated = saveAndPinDriveProfile({
+      label: profileLabelInput.trim() || driveConfig.spreadsheetName || 'Banco Escola Principal',
+      webappUrl: validation.normalizedUrl,
+      apiToken: apiTokenInput.trim(),
+      spreadsheetName: driveConfig.spreadsheetName,
+      spreadsheetUrl: driveConfig.spreadsheetUrl,
+      exportXlsxUrl: driveConfig.exportXlsxUrl,
+    });
+    setSavedDrives(updated);
+    setProfileLabelInput('');
+    showNotification('Conexão salva na lista de bancos favoritos!', 'success');
+  };
+
+  const handleSelectSavedProfile = async (id: string) => {
+    const next = selectSavedDriveProfile(id);
+    if (!next) return;
+    setAppsScriptUrl(next.webappUrl);
+    setApiTokenInput(next.apiToken || '');
+    setDriveConfig(next);
+    showNotification('Banco selecionado. Sincronizando dados da nuvem...', 'info');
+    try {
+      await store.pullFromCloud(true);
+      await handleRefreshFiles(next.webappUrl, next.apiToken);
+      showNotification('Banco conectado e sincronizado com sucesso!', 'success');
+    } catch (err: any) {
+      showNotification(err?.message || 'Perfil carregado, mas houve erro ao buscar dados.', 'error');
+    }
   };
 
   const handleResetDatabase = () => {
@@ -447,7 +723,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({ onNavigate }) => {
 
           <button
             onClick={() => setActiveTab('bd')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition whitespace-nowrap shrink-0 ${
               activeTab === 'bd'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-100'
@@ -455,6 +731,25 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({ onNavigate }) => {
           >
             <Database className="w-4 h-4" />
             <span>3. Banco de Dados (BD)</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('acessos')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition whitespace-nowrap shrink-0 ${
+              activeTab === 'acessos'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <UserCheck className="w-4 h-4" />
+            <span>
+              4. Usuários, Aprovações & Links
+              {(store.userAccounts || []).filter((u) => u.status === 'pendente').length > 0 && (
+                <span className="ml-1.5 font-mono tabular-nums text-amber-300">
+                  ({(store.userAccounts || []).filter((u) => u.status === 'pendente').length})
+                </span>
+              )}
+            </span>
           </button>
         </div>
 
@@ -651,105 +946,753 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({ onNavigate }) => {
           <div>
             <h3 className="font-bold text-sm text-slate-900 mb-3 flex items-center gap-2">
               <Database className="w-4 h-4 text-indigo-600" />
-              Visão Geral de Tabelas & Registros no Banco de Dados (BD)
+              Visão Geral de Tabelas & Registros no Banco de Dados (38 Coleções)
             </h3>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-1">
                 <span className="text-[10px] font-bold text-slate-400 uppercase block">Alunos</span>
-                <p className="text-xl font-black text-slate-900 font-mono">{store.students.length}</p>
-                <span className="text-[10px] text-emerald-600 font-semibold">Ativos no sistema</span>
+                <p className="text-xl font-black text-slate-900 font-mono tabular-nums">{store.students.length}</p>
+                <span className="text-[10px] text-emerald-600 font-semibold">Matrículas</span>
               </div>
 
               <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-1">
                 <span className="text-[10px] font-bold text-slate-400 uppercase block">Leads / Funil</span>
-                <p className="text-xl font-black text-slate-900 font-mono">{store.leads.length}</p>
-                <span className="text-[10px] text-indigo-600 font-semibold">Candidatos no CRM</span>
+                <p className="text-xl font-black text-slate-900 font-mono tabular-nums">{store.leads.length}</p>
+                <span className="text-[10px] text-indigo-600 font-semibold">CRM Comercial</span>
               </div>
 
               <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-1">
                 <span className="text-[10px] font-bold text-slate-400 uppercase block">Turmas</span>
-                <p className="text-xl font-black text-slate-900 font-mono">{store.classes.length}</p>
+                <p className="text-xl font-black text-slate-900 font-mono tabular-nums">{store.classes.length}</p>
                 <span className="text-[10px] text-amber-600 font-semibold">Classes ativas</span>
               </div>
 
               <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-1">
-                <span className="text-[10px] font-bold text-slate-400 uppercase block">Contratos</span>
-                <p className="text-xl font-black text-slate-900 font-mono">{store.contracts.length}</p>
-                <span className="text-[10px] text-purple-600 font-semibold">Contratos gerados</span>
-              </div>
-
-              <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-1">
                 <span className="text-[10px] font-bold text-slate-400 uppercase block">Boletos</span>
-                <p className="text-xl font-black text-slate-900 font-mono">{store.billets.length}</p>
+                <p className="text-xl font-black text-slate-900 font-mono tabular-nums">{store.billets.length}</p>
                 <span className="text-[10px] text-cyan-600 font-semibold">Mensalidades</span>
               </div>
 
               <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-1">
-                <span className="text-[10px] font-bold text-slate-400 uppercase block">Transações DRE</span>
-                <p className="text-xl font-black text-slate-900 font-mono">
-                  {store.transactions.length}
-                </p>
-                <span className="text-[10px] text-emerald-600 font-semibold">Lançamentos</span>
+                <span className="text-[10px] font-bold text-slate-400 uppercase block">Transações</span>
+                <p className="text-xl font-black text-slate-900 font-mono tabular-nums">{store.transactions.length}</p>
+                <span className="text-[10px] text-emerald-600 font-semibold">Fluxo & DRE</span>
               </div>
-            </div>
 
-            {/* Subseção de Tabelas do Financeiro & ADM */}
-            <div className="p-4 bg-indigo-50/70 border border-indigo-100 rounded-2xl space-y-3">
-              <h4 className="font-bold text-xs uppercase tracking-wider text-indigo-900 flex items-center gap-1.5">
-                <DollarSign className="w-4 h-4 text-indigo-600" />
-                Tabelas e Cadastros Específicos do Financeiro & ADM
-              </h4>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                <div className="p-3 bg-white rounded-xl border border-indigo-100">
-                  <span className="text-[10px] text-slate-400 uppercase font-bold block">Contas Bancárias</span>
-                  <p className="font-bold text-slate-900 font-mono text-sm">{store.financialAccounts.length} contas</p>
-                  <span className="text-[10px] text-indigo-600">Caixa, Itaú, Bradesco...</span>
-                </div>
-
-                <div className="p-3 bg-white rounded-xl border border-indigo-100">
-                  <span className="text-[10px] text-slate-400 uppercase font-bold block">Plano de Contas</span>
-                  <p className="font-bold text-slate-900 font-mono text-sm">{store.planoContas.length} categorias</p>
-                  <span className="text-[10px] text-indigo-600">Receita, Custo, Despesa</span>
-                </div>
-
-                <div className="p-3 bg-white rounded-xl border border-indigo-100">
-                  <span className="text-[10px] text-slate-400 uppercase font-bold block">Despesas / A Pagar</span>
-                  <p className="font-bold text-slate-900 font-mono text-sm">
-                    {store.transactions.filter((t) => t.type === 'despesa').length} registros
-                  </p>
-                  <span className="text-[10px] text-amber-600">Contas a pagar</span>
-                </div>
-
-                <div className="p-3 bg-white rounded-xl border border-indigo-100">
-                  <span className="text-[10px] text-slate-400 uppercase font-bold block">Modelos Contratuais</span>
-                  <p className="font-bold text-slate-900 font-mono text-sm">{store.contractTemplates.length} minutas</p>
-                  <span className="text-[10px] text-purple-600">Minutas configuradas</span>
-                </div>
+              <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-1">
+                <span className="text-[10px] font-bold text-slate-400 uppercase block">Time / Pontos</span>
+                <p className="text-xl font-black text-slate-900 font-mono tabular-nums">
+                  {store.colaboradores.length} / {store.pontos.length}
+                </p>
+                <span className="text-[10px] text-purple-600 font-semibold">Colaboradores & RH</span>
               </div>
             </div>
           </div>
 
-          {/* Database Operations */}
+          {/* MOTOR GOOGLE DRIVE + SHEETS v2.1-FAST (Padrão Agenda-Ativa) */}
+          <div className="p-6 bg-slate-900 text-white rounded-2xl shadow-lg border border-slate-800 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center border border-emerald-500/30 shrink-0">
+                  <Cloud className="w-6 h-6" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-bold text-base text-white tracking-tight">
+                      Motor Google Drive & Sheets v2.1-Fast
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                      Híbrido em Tempo Real
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300 mt-1">
+                    Opera igual Supabase/Firebase usando apenas Google Drive (<code className="text-emerald-300">database_root.json</code>) + Cache em Blocos + Espelhamento completo de todas as tabelas no Google Sheets.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowAppsScriptModal(true)}
+                className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Ver Código Code.gs</span>
+              </button>
+            </div>
+
+            {/* Status Telemetry Row (Single Clean Bar) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-xl">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Status da Nuvem</span>
+                <p className="font-semibold mt-1 text-white">
+                  {store.cloudState.syncing
+                    ? 'Sincronizando alterações...'
+                    : store.cloudState.bootstrapping
+                    ? 'Hidratando cache da nuvem...'
+                    : driveConfig.syncStatus === 'connected' || store.cloudState.loadedFromCloud
+                    ? 'Conectado e operacional'
+                    : urlCheck?.valid
+                    ? 'URL válida (clique em Testar)'
+                    : 'Aguardando URL /exec'}
+                </p>
+              </div>
+
+              <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-xl">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Última Sincronização</span>
+                <p className="font-mono tabular-nums font-semibold mt-1 text-slate-200">
+                  {store.cloudState.lastSyncTimestamp || driveConfig.lastSyncTimestamp
+                    ? new Date(store.cloudState.lastSyncTimestamp || driveConfig.lastSyncTimestamp!).toLocaleString('pt-BR')
+                    : 'Ainda não sincronizado'}
+                </p>
+              </div>
+
+              <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-xl">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Multi-dispositivo (Vercel Env)</span>
+                <p className="font-semibold mt-1 text-slate-200">
+                  {runtimeInfo.source === 'env'
+                    ? 'Ativo via GAS_WEBAPP_URL'
+                    : runtimeInfo.source === 'server-config'
+                    ? 'Ativo via servidor local'
+                    : 'Modo navegador (cole a URL abaixo)'}
+                </p>
+              </div>
+            </div>
+
+            {/* URL + API_SECRET Form */}
+            <div className="space-y-4">
+              <div>
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-300 block mb-1.5">
+                  URL do Web App do Google Apps Script (/exec)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    placeholder="https://script.google.com/macros/s/AKfycbx.../exec"
+                    value={appsScriptUrl}
+                    onChange={(e) => setAppsScriptUrl(e.target.value)}
+                    className="flex-1 px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => handleSaveAndTestConnection(true)}
+                    disabled={isTestingAppsScript}
+                    className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl text-xs transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isTestingAppsScript ? 'animate-spin' : ''}`} />
+                    <span>{isTestingAppsScript ? 'Testando...' : 'Salvar & Testar (Ping)'}</span>
+                  </button>
+                </div>
+                {urlCheck && !urlCheck.valid && (
+                  <p className="text-xs text-rose-400 font-medium mt-1.5">{urlCheck.error}</p>
+                )}
+              </div>
+
+              {/* API SECRET + Auto Sync Toggle */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
+                <div>
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5 mb-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                    <span>API_SECRET (Proteção do Proxy & Script)</span>
+                  </label>
+                  <div className="flex gap-2">
+                    <div className="relative flex-1">
+                      <input
+                        type={showSecretInput ? 'text' : 'password'}
+                        placeholder={
+                          runtimeInfo.hasToken
+                            ? 'Secret configurado no servidor (DRIVE_API_SECRET)'
+                            : 'Digite uma chave secreta forte...'
+                        }
+                        value={apiTokenInput}
+                        onChange={(e) => setApiTokenInput(e.target.value)}
+                        className="w-full pl-3.5 pr-9 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSecretInput((v) => !v)}
+                        className="absolute right-2.5 top-2.5 text-slate-400 hover:text-white"
+                      >
+                        {showSecretInput ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isApplyingSecret || !urlCheck?.valid}
+                      onClick={handleApplyApiSecret}
+                      className="px-3.5 py-2.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-semibold rounded-xl text-xs transition whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      {isApplyingSecret ? 'Aplicando...' : 'Aplicar Secret no Script'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-xl flex items-center justify-between gap-3">
+                  <div>
+                    <span className="text-xs font-semibold text-white block">Auto-sync Reativo</span>
+                    <span className="text-[11px] text-slate-400">
+                      Sincroniza automaticamente após cada edição no sistema
+                    </span>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={driveConfig.autoSync}
+                      onChange={(e) => {
+                        const updated = saveDriveConfig({ autoSync: e.target.checked });
+                        setDriveConfig(updated);
+                        showNotification(
+                          e.target.checked
+                            ? 'Auto-sync em tempo real ativado!'
+                            : 'Auto-sync pausado (use Push/Pull manual).',
+                          'info'
+                        );
+                      }}
+                      className="sr-only peer"
+                    />
+                    <div className="w-10 h-5 bg-slate-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500"></div>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {/* Action Bar: Push, Pull, Open Sheets, Download XLSX */}
+            <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSyncingSheets || !urlCheck?.valid}
+                  onClick={handlePushNow}
+                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl text-xs flex items-center gap-2 transition whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <CloudUpload className="w-4 h-4" />
+                  <span>{isSyncingSheets ? 'Sincronizando...' : 'Enviar para Nuvem (Push Agora)'}</span>
+                </button>
+
+                {!isPullConfirmOpen ? (
+                  <button
+                    type="button"
+                    disabled={isSyncingSheets || !urlCheck?.valid}
+                    onClick={() => setIsPullConfirmOpen(true)}
+                    className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl text-xs flex items-center gap-2 transition whitespace-nowrap shrink-0 disabled:opacity-50"
+                  >
+                    <CloudDownload className="w-4 h-4" />
+                    <span>Puxar da Nuvem (Sem Cache)</span>
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5 bg-slate-800 px-3 py-1.5 rounded-xl border border-indigo-500/40">
+                    <span className="text-[11px] text-slate-200">Sobrescrever cache local?</span>
+                    <button
+                      type="button"
+                      onClick={handlePullNow}
+                      className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-[11px] font-semibold"
+                    >
+                      Confirmar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsPullConfirmOpen(false)}
+                      className="px-2 py-1 text-slate-400 hover:text-white text-[11px]"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {driveConfig.spreadsheetUrl && (
+                  <a
+                    href={driveConfig.spreadsheetUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Abrir Google Sheets</span>
+                  </a>
+                )}
+
+                {driveConfig.exportXlsxUrl && (
+                  <a
+                    href={driveConfig.exportXlsxUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>Baixar Excel (.xlsx)</span>
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* ARMAZENAMENTO OFFLINE NO DISPOSITIVO (PC C:\ / CELULAR COFRE OPFS) */}
+          <div className="p-6 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center border border-indigo-100 shrink-0">
+                  <HardDrive className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-bold text-base text-slate-900 tracking-tight">
+                      Pasta Offline no Dispositivo (PC / Celular)
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${
+                        offlineStatus.isOnline
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                      }`}
+                    >
+                      {offlineStatus.isOnline ? 'Online + Espelhado' : 'Offline Gravando Local'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    No notebook/PC escolha uma pasta real (ex: <code className="font-mono text-slate-700">C:\SistemaEscolar_Offline</code>); no celular ou PWA instalado usa o cofre interno seguro (OPFS + IndexedDB) com envio automático assim que a internet voltar.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {offlineStatus.supportsDesktopPicker && (
+                  <button
+                    type="button"
+                    disabled={isPickingFolder}
+                    onClick={async () => {
+                      setIsPickingFolder(true);
+                      const res = await pickLocalDesktopFolder();
+                      setIsPickingFolder(false);
+                      showNotification(
+                        res.success
+                          ? `Pasta "${res.folderName}" vinculada! Subpastas e database_root.json criados.`
+                          : res.error || 'Não foi possível vincular a pasta local.',
+                        res.success ? 'success' : 'error'
+                      );
+                    }}
+                    className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                  >
+                    <FolderCheck className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>
+                      {offlineStatus.desktopFolderName
+                        ? 'Alterar Pasta no PC'
+                        : 'Vincular Pasta no PC (C:\\)'}
+                    </span>
+                  </button>
+                )}
+
+                {offlineStatus.desktopPermissionState === 'prompt' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await reauthorizeDesktopFolder();
+                      showNotification(
+                        ok
+                          ? 'Permissão da pasta local reativada e espelhada!'
+                          : 'Permissão negada para gravar na pasta local.',
+                        ok ? 'success' : 'error'
+                      );
+                    }}
+                    className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition"
+                  >
+                    Reautorizar Pasta
+                  </button>
+                )}
+
+                {offlineStatus.desktopFolderName && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await disconnectDesktopFolder();
+                      showNotification('Pasta de desktop desvinculada. Usando cofre interno do navegador.', 'info');
+                    }}
+                    className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition"
+                  >
+                    Desvincular
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 4 Metrics Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                  Modo de Gravação Local
+                </span>
+                <p className="font-bold text-slate-900 mt-1 truncate">
+                  {offlineStatus.storageMode === 'desktop-folder'
+                    ? `Pasta PC: ${offlineStatus.desktopFolderName || 'Vinculada'}`
+                    : offlineStatus.storageMode === 'opfs-vault'
+                    ? 'Cofre Interno Celular/PWA (OPFS)'
+                    : 'Cofre IndexedDB (Navegador)'}
+                </p>
+              </div>
+
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                  Arquivos &amp; Mídias Locais
+                </span>
+                <p className="text-lg font-black text-slate-900 font-mono tabular-nums mt-0.5">
+                  {offlineStatus.cachedMediaCount}
+                </p>
+              </div>
+
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                  Fila de Envio Pendente
+                </span>
+                <p className="text-lg font-black text-slate-900 font-mono tabular-nums mt-0.5">
+                  {offlineStatus.pendingUploadsCount}{' '}
+                  <span className="text-[11px] font-semibold text-slate-500 font-sans">
+                    {offlineStatus.pendingDatabaseSync ? '+ Banco JSON' : 'arquivos'}
+                  </span>
+                </p>
+              </div>
+
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                    Auto-Flush Fila
+                  </span>
+                  <p className="font-semibold text-slate-800 mt-1 flex items-center gap-1 truncate">
+                    {offlineStatus.isOnline ? (
+                      <>
+                        <Wifi className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>Pronto</span>
+                      </>
+                    ) : (
+                      <>
+                        <WifiOff className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>Aguardando rede</span>
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!offlineStatus.isOnline || isFlushingOffline || offlineStatus.isFlushing}
+                  onClick={async () => {
+                    setIsFlushingOffline(true);
+                    const res = await flushOfflineQueue();
+                    setIsFlushingOffline(false);
+                    showNotification(
+                      `Fila processada: ${res.uploadedCount} arquivo(s) enviado(s) ao Drive${
+                        res.syncedDatabase ? ' + banco JSON atualizado no Sheets' : ''
+                      }.`,
+                      'success'
+                    );
+                  }}
+                  className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  {isFlushingOffline || offlineStatus.isFlushing ? 'Enviando...' : 'Sincronizar Fila'}
+                </button>
+              </div>
+            </div>
+
+            {/* 7 Categorized Drive & Local Folders */}
+            <div className="pt-2 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-bold text-slate-900 text-sm">
+                    Pastas Separadas no Google Drive &amp; Disco Local (7 Categorias)
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Cada tipo de arquivo vai para sua subpasta própria em <code className="font-mono">SistemaEscolar_DB/Arquivos/</code> e no disco offline.
+                  </p>
+                </div>
+                {driveConfig.folders?.arquivosUrl && (
+                  <a
+                    href={driveConfig.folders.arquivosUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Abrir Raiz /Arquivos no Drive</span>
+                  </a>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                {OFFLINE_CATEGORIES.map((cat) => {
+                  const localCount = offlineStatus.categoryCounts[cat.id] || 0;
+                  const remoteCount = driveFiles.filter(
+                    (f) => f.category === cat.id || f.folder?.toLowerCase().includes(cat.id)
+                  ).length;
+                  const folderUrl = (driveConfig.folders as Record<string, string | undefined> | undefined)?.[
+                    `${cat.id}Url`
+                  ];
+
+                  return (
+                    <div
+                      key={cat.id}
+                      className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-2.5"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900">{cat.label}</span>
+                          <span className="text-[10px] font-mono text-slate-500">/{cat.id}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-1 line-clamp-2">{cat.description}</p>
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-mono tabular-nums text-slate-600">
+                          Local: {localCount} • Drive: {remoteCount}
+                        </span>
+                        {folderUrl && (
+                          <a
+                            href={folderUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-indigo-600 hover:text-indigo-800 font-semibold text-[11px] flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <span>Abrir</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* BANCOS CONECTADOS (PERFIS SALVOS) + CHECKPOINTS REMOTOS NO GOOGLE DRIVE */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Saved Drive Profiles */}
+            <div className="p-5 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-slate-900 font-bold text-sm">
+                  <Pin className="w-4 h-4 text-indigo-600" />
+                  <span>Bancos Google Drive Salvos ({savedDrives.length})</span>
+                </div>
+              </div>
+              <p className="text-xs text-slate-500">
+                Salve múltiplas unidades ou ambientes (Produção, Homologação) para alternar rapidamente entre planilhas sem reconfigurar.
+              </p>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="Nome do perfil (ex: Matriz Produção)"
+                  value={profileLabelInput}
+                  onChange={(e) => setProfileLabelInput(e.target.value)}
+                  className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                />
+                <button
+                  type="button"
+                  disabled={!urlCheck?.valid}
+                  onClick={handlePinDriveProfile}
+                  className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Fixar Conexão</span>
+                </button>
+              </div>
+
+              {savedDrives.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                  Nenhuma conexão fixada ainda.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-56 overflow-y-auto">
+                  {savedDrives.map((prof) => {
+                    const isCurrent = prof.webappUrl === appsScriptUrl.trim();
+                    return (
+                      <div
+                        key={prof.id}
+                        className={`p-3 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                          isCurrent ? 'bg-indigo-50/70 border-indigo-200' : 'bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 truncate">{prof.label}</p>
+                          <p className="text-[11px] font-mono text-slate-500 truncate">{prof.webappUrl}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectSavedProfile(prof.id)}
+                            className={`px-2.5 py-1.5 rounded-lg font-semibold text-[11px] whitespace-nowrap ${
+                              isCurrent
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {isCurrent ? 'Ativo' : 'Usar'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSavedDrives(removeSavedDriveProfile(prof.id))}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Remote Checkpoints & Drive Files */}
+            <div className="p-5 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-slate-900 font-bold text-sm">
+                  <History className="w-4 h-4 text-indigo-600" />
+                  <span>Checkpoints & Backups no Drive ({driveFiles.length})</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={!urlCheck?.valid || isLoadingFiles}
+                  onClick={() => handleRefreshFiles()}
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingFiles ? 'animate-spin' : ''}`} />
+                  <span>Listar Drive</span>
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="Rótulo do checkpoint (opcional, ex: pre_virada)"
+                  value={checkpointLabel}
+                  onChange={(e) => setCheckpointLabel(e.target.value)}
+                  className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                />
+                <button
+                  type="button"
+                  disabled={!urlCheck?.valid || isLoadingFiles}
+                  onClick={handleCreateDriveCheckpointNow}
+                  className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Criar Checkpoint</span>
+                </button>
+              </div>
+
+              {driveFiles.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                  Clique em &quot;Listar Drive&quot; para visualizar <code className="font-mono">database_root.json</code>, backups noturnos e checkpoints salvos.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-56 overflow-y-auto">
+                  {driveFiles.map((file) => (
+                    <div
+                      key={file.id}
+                      className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-slate-900 truncate">{file.name}</span>
+                          {file.isRoot && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">
+                              ROOT
+                            </span>
+                          )}
+                          {file.folder && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-medium shrink-0">
+                              {file.folder}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
+                          {(file.size / 1024).toFixed(1)} KB • {new Date(file.lastUpdated).toLocaleString('pt-BR')}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!file.isRoot && file.name.endsWith('.json') && (
+                          pendingRestoreFile === file.name ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleRestoreCheckpoint(file.name)}
+                                className="px-2 py-1 bg-amber-600 text-white rounded text-[10px] font-bold"
+                              >
+                                Restaurar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPendingRestoreFile(null)}
+                                className="px-1.5 py-1 text-slate-500 text-[10px]"
+                              >
+                                Não
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setPendingRestoreFile(file.name)}
+                              className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-[11px] font-semibold flex items-center gap-1"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Promover a Root</span>
+                            </button>
+                          )
+                        )}
+                        {file.downloadUrl && !file.name.endsWith('.json') && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadFileSmart({
+                                fileUrl: file.url,
+                                downloadUrl: file.downloadUrl,
+                                driveFileId: file.id,
+                                fileName: file.name,
+                              })
+                            }
+                            className="p-1.5 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 rounded-lg"
+                            title="Baixar arquivo"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <a
+                          href={file.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="p-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 rounded-lg"
+                          title="Abrir no Google Drive"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Local Backup & Reset */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Backup Export/Import */}
             <div className="p-5 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-4">
               <div className="flex items-center gap-2 text-slate-900 font-bold text-sm">
                 <FileSpreadsheet className="w-5 h-5 text-indigo-600" />
-                <span>Exportar & Importar Backup JSON</span>
+                <span>Exportar & Importar Backup JSON Local</span>
               </div>
               <p className="text-xs text-slate-500 leading-relaxed">
-                Baixe o estado atual do banco de dados completo em arquivo `.json` para segurança, ou importe um arquivo salvo previamente para restaurar os dados.
+                Baixe todas as 36 coleções do banco de dados em um único arquivo `.json` ou importe um backup anterior para restaurar o sistema imediatamente.
               </p>
 
               <div className="flex flex-col sm:flex-row gap-2 pt-2">
                 <button
-                  onClick={handleExportJSON}
+                  onClick={handleExportFullJSON}
                   className="flex-1 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 shadow-2xs"
                 >
                   <Download className="w-4 h-4" />
-                  <span>Exportar Backup JSON</span>
+                  <span>Exportar Backup Completo (.json)</span>
                 </button>
 
                 <label className="flex-1 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer">
@@ -765,14 +1708,13 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({ onNavigate }) => {
               </div>
             </div>
 
-            {/* Seed & Reset Operations */}
             <div className="p-5 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-4">
               <div className="flex items-center gap-2 text-slate-900 font-bold text-sm">
                 <RefreshCw className="w-5 h-5 text-amber-600" />
                 <span>Resetar ou Semear Dados Demonstrativos</span>
               </div>
               <p className="text-xs text-slate-500 leading-relaxed">
-                Restaure o banco de dados com a carga inicial com matrículas fictícias, turmas, boletos de teste e leads prontos para homologação.
+                Restaure o banco de dados local com os dados de demonstração prontos para testes e apresentações.
               </p>
 
               <div className="flex flex-col sm:flex-row gap-2 pt-2">
@@ -800,6 +1742,20 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({ onNavigate }) => {
         </div>
       )}
 
+      {/* TAB 4: USUÁRIOS, APROVAÇÕES & LINKS DE CADASTRO */}
+      {activeTab === 'acessos' && (
+        <UserAccessManagementTab
+          currentUserRole={sessionRole || store.currentUser.role}
+          userAccounts={store.userAccounts || []}
+          inviteLinks={store.inviteLinks || []}
+          students={store.students}
+          teachers={store.teachers}
+          schoolName={store.schoolInfo.name}
+          onUpdateAuthCollections={(payload) => store.setAuthCollections(payload, true)}
+          onNotify={(text, type) => showNotification(text, type || 'info')}
+        />
+      )}
+
       {/* Reset Confirmation Modal */}
       {isResetConfirmOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
@@ -810,12 +1766,12 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({ onNavigate }) => {
               </div>
               <div>
                 <h3 className="font-bold text-base text-slate-900">Confirmar Reset do Banco de Dados?</h3>
-                <p className="text-xs text-rose-600 font-medium">Ação irreversível de limpeza</p>
+                <p className="text-xs text-rose-600 font-medium">Ação de restauração do estado inicial</p>
               </div>
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Você está prestes a apagar todos os lançamentos criados manualmente e restaurar o estado original da aplicação. Deseja prosseguir?
+              Você está prestes a apagar os lançamentos locais atuais e restaurar os dados demonstrativos originais. Deseja prosseguir?
             </p>
 
             <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
@@ -830,6 +1786,79 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({ onNavigate }) => {
                 className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs transition shadow-xs"
               >
                 Sim, Resetar Banco de Dados
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Google Apps Script Code Modal */}
+      {showAppsScriptModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-3xl w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95 my-8 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold">
+                  <Database className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base text-slate-900">
+                    Código Completo do Google Apps Script (v2.1-Fast)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Cache em blocos, LockService, Checkpoints, Backup Noturno e Espelhamento Completo no Sheets
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAppsScriptModal(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2 text-xs text-slate-700">
+              <span className="font-bold text-slate-900 uppercase text-[10px] tracking-wider block">
+                Como publicar em 3 minutos:
+              </span>
+              <ol className="list-decimal pl-4 space-y-1 text-slate-600 text-[11px]">
+                <li>Acesse <strong>script.new</strong> logado na sua conta Google.</li>
+                <li>Substitua todo o conteúdo de <code className="font-mono">Code.gs</code> pelo código copiado abaixo e salve.</li>
+                <li>Clique em <strong>Implantar</strong> &gt; <strong>Nova implantação</strong> &gt; Tipo: <strong>App da Web</strong>.</li>
+                <li>Em <em>Executar como</em> escolha <strong>Eu</strong> e em <em>Quem tem acesso</em> selecione <strong>Qualquer pessoa</strong>.</li>
+                <li>Copie a URL terminada em <code className="font-mono">/exec</code> e cole no painel acima (ou em <code className="font-mono">GAS_WEBAPP_URL</code> na Vercel).</li>
+              </ol>
+            </div>
+
+            <div className="flex-1 overflow-hidden flex flex-col space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <span className="font-mono text-[11px]">apps-script/Code.gs ({APPS_SCRIPT_SOURCE_CODE.split('\n').length} linhas)</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(APPS_SCRIPT_SOURCE_CODE);
+                    showNotification('Código completo Code.gs (v2.1-Fast) copiado para a área de transferência!', 'success');
+                  }}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs flex items-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copiar Código Completo</span>
+                </button>
+              </div>
+              <pre className="p-3.5 bg-slate-900 text-emerald-300 rounded-xl font-mono text-[11px] overflow-y-auto max-h-72 leading-relaxed select-all">
+                {APPS_SCRIPT_SOURCE_CODE}
+              </pre>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowAppsScriptModal(false)}
+                className="px-5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition"
+              >
+                Fechar
               </button>
             </div>
           </div>

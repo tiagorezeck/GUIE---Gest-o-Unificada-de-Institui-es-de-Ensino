@@ -28,8 +28,10 @@ interface Props {
   billets: Billet[];
   currentUser: UserProfile;
   schoolInfo: SchoolInfo;
+  pendingUsersCount?: number;
   onNavigate: (route: string) => void;
   onOpenNewStudent: () => void;
+  onOpenAccessManagement?: () => void;
 }
 
 export const Home: React.FC<Props> = ({
@@ -39,8 +41,10 @@ export const Home: React.FC<Props> = ({
   billets,
   currentUser,
   schoolInfo,
+  pendingUsersCount = 0,
   onNavigate,
   onOpenNewStudent,
+  onOpenAccessManagement,
 }) => {
   const activeStudents = students.filter((s) => s.status === 'Ativo');
   const pendingPreEnrollments = preEnrollments.filter((p) => p.status === 'Pendente');
@@ -118,6 +122,31 @@ export const Home: React.FC<Props> = ({
         {/* Decorative backdrop shapes */}
         <div className="absolute right-0 top-0 -mt-10 -mr-10 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl pointer-events-none" />
       </div>
+
+      {/* Pending First-Access Approvals Banner (Admin Only) */}
+      {currentUser.role === 'master' && pendingUsersCount > 0 && onOpenAccessManagement && (
+        <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+            <div>
+              <p className="text-sm font-bold text-amber-950 font-mono tabular-nums">
+                {pendingUsersCount} solicitação(ões) de primeiro acesso aguardando autorização
+              </p>
+              <p className="text-xs text-amber-800">
+                Novos usuários cadastrados precisam da sua aprovação para entrar no sistema.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenAccessManagement}
+            className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <span>Revisar & Aprovar Acessos</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* KPI Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">

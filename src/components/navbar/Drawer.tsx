@@ -115,6 +115,14 @@ export const Drawer: React.FC<Props> = ({
           roles: ['master'],
           badge: 'BI & Balanço',
         },
+        {
+          label: 'Time',
+          route: '/rh',
+          icon: UserCheck,
+          desc: 'Cadastro de equipe, ponto eletrônico, cargos, pausas e recibos',
+          roles: ['master', 'secretaria'],
+          badge: 'Ponto & RH',
+        },
       ],
     },
 

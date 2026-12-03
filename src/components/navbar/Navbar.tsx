@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Menu,
   Bell,
@@ -14,16 +14,23 @@ import {
   School,
   Maximize,
   Minimize,
+  LogOut,
+  UserCheck,
 } from 'lucide-react';
 import { UserProfile, NotificationItem } from '../../types';
 import { INITIAL_PROFILES } from '../../services/mockData';
+import { PWAInstallButton } from '../pwa/PWAInstallButton';
 
 interface Props {
   currentUser: UserProfile;
+  sessionRole: UserProfile['role'];
+  pendingUsersCount?: number;
   notifications: NotificationItem[];
   onOpenDrawer: () => void;
   onSwitchUser: (user: UserProfile) => void;
   onResetData: () => void;
+  onLogout: () => void;
+  onOpenAccessManagement?: () => void;
   onMarkNotificationRead: (id: string) => void;
   onClearNotifications: () => void;
   onNavigate: (route: string) => void;
@@ -31,10 +38,14 @@ interface Props {
 
 export const Navbar: React.FC<Props> = ({
   currentUser,
+  sessionRole,
+  pendingUsersCount = 0,
   notifications,
   onOpenDrawer,
   onSwitchUser,
   onResetData,
+  onLogout,
+  onOpenAccessManagement,
   onMarkNotificationRead,
   onClearNotifications,
   onNavigate,
@@ -42,6 +53,43 @@ export const Navbar: React.FC<Props> = ({
   const [showNotifications, setShowNotifications] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const notificationsRef = useRef<HTMLDivElement>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+
+      if (
+        notificationsRef.current &&
+        !notificationsRef.current.contains(target)
+      ) {
+        setShowNotifications(false);
+      }
+
+      if (userMenuRef.current && !userMenuRef.current.contains(target)) {
+        setShowUserMenu(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowNotifications(false);
+        setShowUserMenu(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside, true);
+    document.addEventListener('touchstart', handleClickOutside, true);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside, true);
+      document.removeEventListener('touchstart', handleClickOutside, true);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -119,6 +167,9 @@ export const Navbar: React.FC<Props> = ({
 
           {/* Right: Quick Links, Notifications, Profile */}
           <div className="flex items-center space-x-2 sm:space-x-4">
+            {/* PWA Install CTA (visible when installable) */}
+            <PWAInstallButton />
+
             {/* Direct Link to External Enrollment */}
             <button
               onClick={() => onNavigate('/estudante/matricula')}
@@ -143,15 +194,18 @@ export const Navbar: React.FC<Props> = ({
             </button>
 
             {/* Notifications Popover */}
-            <div className="relative">
+            <div ref={notificationsRef} className="relative">
               <button
-                onClick={() => setShowNotifications(!showNotifications)}
+                onClick={() => {
+                  setShowNotifications((prev) => !prev);
+                  setShowUserMenu(false);
+                }}
                 className="relative p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition"
                 title="Notificações"
               >
                 <Bell className="w-5 h-5" />
                 {unreadCount > 0 && (
-                  <span className="absolute top-1.5 right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-[10px] font-bold text-white shadow animate-pulse">
+                  <span className="absolute top-1.5 right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-[10px] font-bold font-mono tabular-nums text-white shadow">
                     {unreadCount}
                   </span>
                 )}
@@ -212,9 +266,12 @@ export const Navbar: React.FC<Props> = ({
             </div>
 
             {/* Profile Dropdown */}
-            <div className="relative">
+            <div ref={userMenuRef} className="relative">
               <button
-                onClick={() => setShowUserMenu(!showUserMenu)}
+                onClick={() => {
+                  setShowUserMenu((prev) => !prev);
+                  setShowNotifications(false);
+                }}
                 className="flex items-center space-x-2.5 p-1.5 rounded-lg hover:bg-slate-800 transition"
               >
                 <img
@@ -251,42 +308,82 @@ export const Navbar: React.FC<Props> = ({
                     </span>
                   </div>
 
-                  {/* Switch Profile Quick Selector */}
-                  <div className="p-3 bg-slate-50 border-b border-slate-200">
-                    <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-2">
-                      Trocar Perfil / Cargo (Demo)
-                    </span>
-                    <div className="space-y-1">
-                      {INITIAL_PROFILES.map((profile) => (
+                  {/* Admin-only Quick Controls */}
+                  {sessionRole === 'master' && (
+                    <div className="p-3 bg-slate-50 border-b border-slate-200 space-y-2.5">
+                      {onOpenAccessManagement && (
                         <button
-                          key={profile.id}
+                          type="button"
                           onClick={() => {
-                            onSwitchUser(profile);
+                            onOpenAccessManagement();
                             setShowUserMenu(false);
                           }}
-                          className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition ${
-                            currentUser.id === profile.id
-                              ? 'bg-indigo-600 text-white font-medium'
-                              : 'text-slate-700 hover:bg-slate-200'
-                          }`}
+                          className="w-full px-3 py-2 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-800 flex items-center justify-between transition"
                         >
-                          <span className="truncate">{profile.name}</span>
-                          {currentUser.id === profile.id && <Check className="w-3.5 h-3.5" />}
+                          <span className="flex items-center gap-1.5">
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>Acessos & Links de Cadastro</span>
+                          </span>
+                          {pendingUsersCount > 0 && (
+                            <span className="font-mono tabular-nums text-[11px] font-bold text-amber-700">
+                              {pendingUsersCount} pend.
+                            </span>
+                          )}
                         </button>
-                      ))}
+                      )}
+
+                      <div>
+                        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1.5">
+                          Simular Visão de Área (Admin)
+                        </span>
+                        <div className="space-y-1 max-h-44 overflow-y-auto">
+                          {INITIAL_PROFILES.map((profile) => (
+                            <button
+                              key={profile.id}
+                              onClick={() => {
+                                onSwitchUser(profile);
+                                setShowUserMenu(false);
+                              }}
+                              className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition ${
+                                currentUser.role === profile.role && currentUser.id === profile.id
+                                  ? 'bg-indigo-600 text-white font-medium'
+                                  : 'text-slate-700 hover:bg-slate-200'
+                              }`}
+                            >
+                              <span className="truncate">{profile.name}</span>
+                              {currentUser.role === profile.role && currentUser.id === profile.id && (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   <div className="p-2 space-y-1 text-xs">
+                    {sessionRole === 'master' && (
+                      <button
+                        onClick={() => {
+                          onResetData();
+                          setShowUserMenu(false);
+                        }}
+                        className="w-full text-left px-3 py-2 text-amber-700 hover:bg-amber-50 rounded-lg flex items-center space-x-2 transition"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Restaurar Dados de Exemplo</span>
+                      </button>
+                    )}
+
                     <button
                       onClick={() => {
-                        onResetData();
                         setShowUserMenu(false);
+                        onLogout();
                       }}
-                      className="w-full text-left px-3 py-2 text-rose-600 hover:bg-rose-50 rounded-lg flex items-center space-x-2 transition"
+                      className="w-full text-left px-3 py-2 text-rose-700 hover:bg-rose-50 rounded-lg flex items-center space-x-2 font-semibold transition"
                     >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Restaurar Dados de Exemplo</span>
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Sair do Sistema</span>
                     </button>
                   </div>
                 </div>

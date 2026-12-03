@@ -1,0 +1,1141 @@
+import { useEffect, useState } from 'react';
+import {
+  buildDriveDownloadUrl,
+  DriveFolderCategory,
+  getDriveConfig,
+  getEffectiveDriveUrl,
+  isCloudActive,
+  uploadFileToGoogleDrive,
+  validateGasUrlClient,
+} from './driveDatabase';
+
+export type OfflineMediaCategory = Exclude<DriveFolderCategory, 'midia'>;
+
+export const OFFLINE_CATEGORIES: {
+  id: OfflineMediaCategory;
+  label: string;
+  driveFolderName: string;
+  description: string;
+}[] = [
+  {
+    id: 'imagens',
+    label: 'Imagens & Fotos',
+    driveFolderName: 'Imagens',
+    description: 'Fotos da equipe, fotos dos alunos e logotipo da instituição.',
+  },
+  {
+    id: 'documentos',
+    label: 'Documentos',
+    driveFolderName: 'Documentos',
+    description: 'Declarações escolares, históricos, atestados e comprovantes.',
+  },
+  {
+    id: 'contratos',
+    label: 'Contratos',
+    driveFolderName: 'Contratos',
+    description: 'Contratos educacionais, aditivos e minutas assinadas.',
+  },
+  {
+    id: 'boletos',
+    label: 'Boletos',
+    driveFolderName: 'Boletos',
+    description: 'Carnês, boletos bancários e segunda via em PDF.',
+  },
+  {
+    id: 'apostilas',
+    label: 'Apostilas',
+    driveFolderName: 'Apostilas',
+    description: 'PDFs, áudios e slides para download direto no Portal do Aluno.',
+  },
+  {
+    id: 'exercicios',
+    label: 'Exercícios',
+    driveFolderName: 'Exercicios',
+    description: 'Atividades e listas anexadas pelos professores.',
+  },
+  {
+    id: 'correcoes',
+    label: 'Correções & Entregas',
+    driveFolderName: 'Correcoes',
+    description: 'Arquivos enviados pelos alunos nas tarefas e devolutivas.',
+  },
+];
+
+export interface PatchRecordTarget {
+  collection: 'colaboradores' | 'students' | 'schoolInfo' | 'studyMaterials' | 'assignments' | 'submissions';
+  recordId: string;
+  field: string;
+  downloadField?: string;
+  driveFileIdField?: string;
+}
+
+export interface StoredMediaEntry {
+  mediaId: string;
+  category: OfflineMediaCategory;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  blob: Blob;
+  createdAt: number;
+  syncedDriveUrl?: string;
+  syncedDownloadUrl?: string;
+  driveFileId?: string;
+}
+
+export interface SyncOutboxItem {
+  id: string;
+  kind: 'media_upload';
+  mediaId: string;
+  category: OfflineMediaCategory;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  createdAt: number;
+  attempts: number;
+  lastError?: string;
+  patchTarget?: PatchRecordTarget;
+}
+
+export interface OfflineStorageStatus {
+  isOnline: boolean;
+  storageMode: 'desktop-folder' | 'opfs-vault' | 'indexeddb';
+  desktopFolderName: string | null;
+  desktopPermissionState: 'granted' | 'prompt' | 'denied' | 'none';
+  supportsDesktopPicker: boolean;
+  supportsOpfs: boolean;
+  pendingUploadsCount: number;
+  pendingDatabaseSync: boolean;
+  cachedMediaCount: number;
+  categoryCounts: Record<string, number>;
+  isFlushing: boolean;
+  lastFlushTimestamp: number | null;
+  lastLocalWriteTimestamp: number | null;
+  lastError: string | null;
+}
+
+const IDB_NAME = 'sistema_escolar_offline_db';
+const IDB_VERSION = 1;
+const STORE_HANDLES = 'handles';
+const STORE_MEDIA = 'media_blobs';
+const STORE_QUEUE = 'sync_queue';
+const DIR_HANDLE_KEY = 'desktop_dir_handle';
+const DB_DIRTY_KEY = 'sistema_escolar_offline_db_dirty_v1';
+const LAST_FLUSH_KEY = 'sistema_escolar_offline_last_flush_v1';
+const OFFLINE_ROOT_SUBFOLDER = 'SistemaEscolar_Offline';
+const OFFLINE_MEDIA_PREFIX = 'offline-media://';
+
+export function isOfflineMediaRef(value?: string): boolean {
+  return Boolean(value && value.startsWith(OFFLINE_MEDIA_PREFIX));
+}
+
+export function extractOfflineMediaId(value?: string): string | null {
+  if (!value || !value.startsWith(OFFLINE_MEDIA_PREFIX)) return null;
+  return value.slice(OFFLINE_MEDIA_PREFIX.length).trim() || null;
+}
+
+export function normalizeCategory(cat?: DriveFolderCategory): OfflineMediaCategory {
+  if (!cat || cat === 'midia') return 'imagens';
+  return cat;
+}
+
+interface SyncBridge {
+  getSnapshot: () => Record<string, any>;
+  pushSnapshot: () => Promise<any>;
+  patchRecordMediaUrl: (
+    target: PatchRecordTarget,
+    fileUrl: string,
+    downloadUrl?: string,
+    driveFileId?: string
+  ) => void;
+}
+
+let syncBridge: SyncBridge | null = null;
+
+export function registerOfflineSyncBridge(bridge: SyncBridge) {
+  syncBridge = bridge;
+}
+
+const blobUrlCache = new Map<string, string>();
+const statusListeners = new Set<() => void>();
+
+let statusSnapshot: OfflineStorageStatus = {
+  isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+  storageMode: 'indexeddb',
+  desktopFolderName: null,
+  desktopPermissionState: 'none',
+  supportsDesktopPicker:
+    typeof window !== 'undefined' && typeof (window as any).showDirectoryPicker === 'function',
+  supportsOpfs:
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.storage && typeof navigator.storage.getDirectory === 'function'),
+  pendingUploadsCount: 0,
+  pendingDatabaseSync:
+    typeof localStorage !== 'undefined' && localStorage.getItem(DB_DIRTY_KEY) === '1',
+  cachedMediaCount: 0,
+  categoryCounts: {},
+  isFlushing: false,
+  lastFlushTimestamp: (() => {
+    try {
+      const v = localStorage.getItem(LAST_FLUSH_KEY);
+      return v ? Number(v) : null;
+    } catch {
+      return null;
+    }
+  })(),
+  lastLocalWriteTimestamp: null,
+  lastError: null,
+};
+
+function notifyStatusListeners() {
+  statusListeners.forEach((cb) => cb());
+}
+
+export function subscribeOfflineStorage(cb: () => void): () => void {
+  statusListeners.add(cb);
+  return () => statusListeners.delete(cb);
+}
+
+export function getOfflineStorageStatus(): OfflineStorageStatus {
+  return statusSnapshot;
+}
+
+export function useOfflineStorageStatus(): OfflineStorageStatus {
+  const [snap, setSnap] = useState<OfflineStorageStatus>(() => getOfflineStorageStatus());
+  useEffect(() => {
+    refreshOfflineStorageStatus().catch(() => {});
+    return subscribeOfflineStorage(() => {
+      setSnap({ ...getOfflineStorageStatus() });
+    });
+  }, []);
+  return snap;
+}
+
+// =========================================================================
+// IndexedDB Core Helpers
+// =========================================================================
+let idbPromise: Promise<IDBDatabase> | null = null;
+
+function openOfflineDB(): Promise<IDBDatabase> {
+  if (idbPromise) return idbPromise;
+  idbPromise = new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB indisponível neste navegador.'));
+      return;
+    }
+    const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_HANDLES)) {
+        db.createObjectStore(STORE_HANDLES);
+      }
+      if (!db.objectStoreNames.contains(STORE_MEDIA)) {
+        const mediaStore = db.createObjectStore(STORE_MEDIA, { keyPath: 'mediaId' });
+        mediaStore.createIndex('category', 'category', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_QUEUE)) {
+        db.createObjectStore(STORE_QUEUE, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Erro ao abrir IndexedDB offline.'));
+  });
+  return idbPromise;
+}
+
+async function idbGet<T>(storeName: string, key: string): Promise<T | undefined> {
+  const db = await openOfflineDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readonly');
+    const req = tx.objectStore(storeName).get(key);
+    req.onsuccess = () => resolve(req.result as T | undefined);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbPut(storeName: string, value: any, explicitKey?: string): Promise<void> {
+  const db = await openOfflineDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    if (explicitKey !== undefined) {
+      tx.objectStore(storeName).put(value, explicitKey);
+    } else {
+      tx.objectStore(storeName).put(value);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function idbDelete(storeName: string, key: string): Promise<void> {
+  const db = await openOfflineDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    tx.objectStore(storeName).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function idbGetAll<T>(storeName: string): Promise<T[]> {
+  const db = await openOfflineDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readonly');
+    const req = tx.objectStore(storeName).getAll();
+    req.onsuccess = () => resolve((req.result as T[]) || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+// =========================================================================
+// File System Access API (PC C:\...) + OPFS (Celular/Mobile Cofre Interno)
+// =========================================================================
+async function getSavedDesktopHandle(): Promise<any | null> {
+  try {
+    const rec = await idbGet<{ handle: any; name: string }>(STORE_HANDLES, DIR_HANDLE_KEY);
+    return rec?.handle || null;
+  } catch {
+    return null;
+  }
+}
+
+async function queryHandlePermission(handle: any, promptIfNeeded = false): Promise<'granted' | 'prompt' | 'denied'> {
+  if (!handle) return 'denied';
+  try {
+    const opts = { mode: 'readwrite' };
+    if (typeof handle.queryPermission === 'function') {
+      const current = await handle.queryPermission(opts);
+      if (current === 'granted') return 'granted';
+      if (promptIfNeeded && typeof handle.requestPermission === 'function') {
+        return await handle.requestPermission(opts);
+      }
+      return current;
+    }
+    return 'granted';
+  } catch {
+    return 'denied';
+  }
+}
+
+async function ensureOfflineRootDirectory(baseDir: any): Promise<any> {
+  const targetDir =
+    baseDir.name === OFFLINE_ROOT_SUBFOLDER
+      ? baseDir
+      : await baseDir.getDirectoryHandle(OFFLINE_ROOT_SUBFOLDER, { create: true });
+
+  for (const cat of OFFLINE_CATEGORIES) {
+    await targetDir.getDirectoryHandle(cat.id, { create: true });
+  }
+  return targetDir;
+}
+
+async function writeFileInDirectory(dirHandle: any, fileName: string, content: Blob | string) {
+  const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(content);
+  await writable.close();
+}
+
+async function getActiveWritableRoot(): Promise<{
+  mode: 'desktop-folder' | 'opfs-vault' | 'indexeddb';
+  rootDir: any | null;
+  folderName: string | null;
+  perm: 'granted' | 'prompt' | 'denied' | 'none';
+}> {
+  const desktopHandle = await getSavedDesktopHandle();
+  if (desktopHandle) {
+    const perm = await queryHandlePermission(desktopHandle, false);
+    if (perm === 'granted') {
+      try {
+        const rootDir = await ensureOfflineRootDirectory(desktopHandle);
+        return {
+          mode: 'desktop-folder',
+          rootDir,
+          folderName: desktopHandle.name || 'Pasta Local',
+          perm: 'granted',
+        };
+      } catch {
+        // Fallback OPFS if disk handle temporarily unreachable
+      }
+    } else {
+      // Permission needs 1-click re-grant; fall back to OPFS temporarily while surfacing status
+      if (statusSnapshot.supportsOpfs) {
+        try {
+          const opfsRoot = await navigator.storage.getDirectory();
+          const rootDir = await ensureOfflineRootDirectory(opfsRoot);
+          return {
+            mode: 'opfs-vault',
+            rootDir,
+            folderName: desktopHandle.name || null,
+            perm,
+          };
+        } catch {
+          // ignore
+        }
+      }
+      return {
+        mode: 'indexeddb',
+        rootDir: null,
+        folderName: desktopHandle.name || null,
+        perm,
+      };
+    }
+  }
+
+  if (statusSnapshot.supportsOpfs) {
+    try {
+      const opfsRoot = await navigator.storage.getDirectory();
+      const rootDir = await ensureOfflineRootDirectory(opfsRoot);
+      return {
+        mode: 'opfs-vault',
+        rootDir,
+        folderName: null,
+        perm: 'none',
+      };
+    } catch {
+      // OPFS blocked in private browsing/iframe
+    }
+  }
+
+  return {
+    mode: 'indexeddb',
+    rootDir: null,
+    folderName: null,
+    perm: 'none',
+  };
+}
+
+export async function pickLocalDesktopFolder(): Promise<{
+  success: boolean;
+  folderName?: string;
+  error?: string;
+}> {
+  if (typeof window === 'undefined' || typeof (window as any).showDirectoryPicker !== 'function') {
+    return {
+      success: false,
+      error:
+        'Este navegador/dispositivo usa automaticamente o Cofre Interno Seguro (OPFS + IndexedDB) para salvar dados offline.',
+    };
+  }
+
+  try {
+    const dirHandle = await (window as any).showDirectoryPicker({
+      id: 'sistema_escolar_offline_dir',
+      mode: 'readwrite',
+    });
+
+    const perm = await queryHandlePermission(dirHandle, true);
+    if (perm !== 'granted') {
+      return {
+        success: false,
+        error: 'Permissão de leitura e gravação não concedida para a pasta selecionada.',
+      };
+    }
+
+    await idbPut(
+      STORE_HANDLES,
+      {
+        handle: dirHandle,
+        name: dirHandle.name,
+        updatedAt: Date.now(),
+      },
+      DIR_HANDLE_KEY
+    );
+
+    const offlineRoot = await ensureOfflineRootDirectory(dirHandle);
+    await writeFileInDirectory(
+      offlineRoot,
+      'LEIA-ME_PASTA_OFFLINE.txt',
+      [
+        'SISTEMA ESCOLAR / LEARNUP - PASTA OFFLINE DO DISPOSITIVO',
+        `Pasta vinculada: ${dirHandle.name}/${OFFLINE_ROOT_SUBFOLDER}`,
+        `Criada/atualizada em: ${new Date().toLocaleString('pt-BR')}`,
+        '',
+        'Estrutura automatica:',
+        '- database_root.json : Espelho completo das 36 tabelas do sistema offline',
+        '- sync_queue.json    : Fila pendente aguardando retorno da internet',
+        '- imagens/           : Fotos de colaboradores, alunos e logo da escola',
+        '- documentos/        : Declaracoes e documentos escolares',
+        '- contratos/         : Contratos educacionais',
+        '- boletos/           : Boletos e carnes',
+        '- apostilas/         : Apostilas e materiais de estudo',
+        '- exercicios/        : Exercicios publicados pelos professores',
+        '- correcoes/         : Entregas enviadas pelos alunos',
+      ].join('\n')
+    );
+
+    // Immediately mirror current DB + cached media to the newly chosen Desktop folder
+    if (syncBridge) {
+      await writeDatabaseSnapshotToLocal(syncBridge.getSnapshot());
+    }
+    const allMedia = await idbGetAll<StoredMediaEntry>(STORE_MEDIA);
+    for (const item of allMedia) {
+      try {
+        const catDir = await offlineRoot.getDirectoryHandle(item.category, { create: true });
+        await writeFileInDirectory(catDir, item.fileName, item.blob);
+      } catch {
+        // ignore individual write failures
+      }
+    }
+    await mirrorQueueJsonToDisk();
+    await refreshOfflineStorageStatus();
+
+    return { success: true, folderName: dirHandle.name };
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      return { success: false, error: 'Seleção de pasta cancelada.' };
+    }
+    return {
+      success: false,
+      error: err?.message || 'Não foi possível vincular a pasta selecionada.',
+    };
+  }
+}
+
+export async function reauthorizeDesktopFolder(): Promise<boolean> {
+  const handle = await getSavedDesktopHandle();
+  if (!handle) return false;
+  const perm = await queryHandlePermission(handle, true);
+  if (perm === 'granted') {
+    if (syncBridge) {
+      await writeDatabaseSnapshotToLocal(syncBridge.getSnapshot());
+    }
+    await mirrorQueueJsonToDisk();
+    await refreshOfflineStorageStatus();
+    return true;
+  }
+  await refreshOfflineStorageStatus();
+  return false;
+}
+
+export async function disconnectDesktopFolder(): Promise<void> {
+  await idbDelete(STORE_HANDLES, DIR_HANDLE_KEY);
+  await refreshOfflineStorageStatus();
+}
+
+// =========================================================================
+// Database & Sync Queue Disk Mirroring
+// =========================================================================
+let dbWriteTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function scheduleDatabaseSnapshotMirror(snapshot: Record<string, any>) {
+  if (dbWriteTimer) clearTimeout(dbWriteTimer);
+  dbWriteTimer = setTimeout(() => {
+    dbWriteTimer = null;
+    writeDatabaseSnapshotToLocal(snapshot).catch(() => {});
+  }, 250);
+}
+
+export async function writeDatabaseSnapshotToLocal(snapshot: Record<string, any>): Promise<void> {
+  try {
+    const target = await getActiveWritableRoot();
+    if (!target.rootDir) return;
+    const payload = {
+      _meta: {
+        updatedAt: new Date().toISOString(),
+        storageMode: target.mode,
+        pendingSync: statusSnapshot.pendingDatabaseSync,
+      },
+      ...snapshot,
+    };
+    await writeFileInDirectory(target.rootDir, 'database_root.json', JSON.stringify(payload, null, 2));
+    statusSnapshot = {
+      ...statusSnapshot,
+      lastLocalWriteTimestamp: Date.now(),
+    };
+    notifyStatusListeners();
+  } catch (err: any) {
+    console.warn('[OfflineStorage] Falha ao gravar database_root.json local:', err);
+  }
+}
+
+async function mirrorQueueJsonToDisk(): Promise<void> {
+  try {
+    const target = await getActiveWritableRoot();
+    if (!target.rootDir) return;
+    const queue = await idbGetAll<SyncOutboxItem>(STORE_QUEUE);
+    const out = {
+      updatedAt: new Date().toISOString(),
+      pendingDatabaseSync: statusSnapshot.pendingDatabaseSync,
+      pendingUploadsCount: queue.length,
+      items: queue,
+    };
+    await writeFileInDirectory(target.rootDir, 'sync_queue.json', JSON.stringify(out, null, 2));
+  } catch {
+    // ignore
+  }
+}
+
+export function markDatabaseSyncDirty(dirty = true) {
+  try {
+    if (dirty) localStorage.setItem(DB_DIRTY_KEY, '1');
+    else localStorage.removeItem(DB_DIRTY_KEY);
+  } catch {
+    // ignore
+  }
+  statusSnapshot = { ...statusSnapshot, pendingDatabaseSync: dirty };
+  mirrorQueueJsonToDisk().catch(() => {});
+  notifyStatusListeners();
+}
+
+export async function refreshOfflineStorageStatus(): Promise<OfflineStorageStatus> {
+  let queue: SyncOutboxItem[] = [];
+  let media: StoredMediaEntry[] = [];
+  try {
+    queue = await idbGetAll<SyncOutboxItem>(STORE_QUEUE);
+    media = await idbGetAll<StoredMediaEntry>(STORE_MEDIA);
+  } catch {
+    // ignore
+  }
+
+  const categoryCounts: Record<string, number> = {};
+  for (const cat of OFFLINE_CATEGORIES) {
+    categoryCounts[cat.id] = 0;
+  }
+  for (const m of media) {
+    categoryCounts[m.category] = (categoryCounts[m.category] || 0) + 1;
+  }
+
+  const desktopHandle = await getSavedDesktopHandle();
+  let desktopPerm: 'granted' | 'prompt' | 'denied' | 'none' = 'none';
+  if (desktopHandle) {
+    desktopPerm = await queryHandlePermission(desktopHandle, false);
+  }
+
+  const storageMode: OfflineStorageStatus['storageMode'] =
+    desktopHandle && desktopPerm === 'granted'
+      ? 'desktop-folder'
+      : statusSnapshot.supportsOpfs
+      ? 'opfs-vault'
+      : 'indexeddb';
+
+  statusSnapshot = {
+    ...statusSnapshot,
+    isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    storageMode,
+    desktopFolderName: desktopHandle?.name || null,
+    desktopPermissionState: desktopPerm,
+    pendingUploadsCount: queue.length,
+    pendingDatabaseSync:
+      typeof localStorage !== 'undefined' && localStorage.getItem(DB_DIRTY_KEY) === '1',
+    cachedMediaCount: media.length,
+    categoryCounts,
+  };
+  notifyStatusListeners();
+  return statusSnapshot;
+}
+
+// =========================================================================
+// Media Conversion, Saving Offline-First & Instant Resolution
+// =========================================================================
+function dataUrlToBlob(dataUrl: string): { blob: Blob; mimeType: string; extension: string } {
+  const parts = dataUrl.split(',');
+  const mimeMatch = parts[0]?.match(/:(.*?);/);
+  const mimeType = mimeMatch?.[1] || 'image/jpeg';
+  const bstr = atob(parts[1] || '');
+  const len = bstr.length;
+  const u8arr = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    u8arr[i] = bstr.charCodeAt(i);
+  }
+  const ext = mimeType.split('/')[1]?.split('+')[0] || 'jpg';
+  return { blob: new Blob([u8arr], { type: mimeType }), mimeType, extension: ext };
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || '');
+      const idx = res.indexOf(',');
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+function sanitizeFileName(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9._-]/g, '_');
+}
+
+export interface SaveMediaOfflineResult {
+  success: boolean;
+  mediaId: string;
+  url: string;
+  localRef: string;
+  previewUrl: string;
+  downloadUrl: string;
+  driveFileId?: string;
+  fileName: string;
+  category: OfflineMediaCategory;
+  size: number;
+  queued: boolean;
+  uploadedToDrive: boolean;
+}
+
+export async function saveMediaOfflineFirst(
+  input: File | string,
+  categoryRaw: DriveFolderCategory,
+  options?: {
+    customName?: string;
+    patchTarget?: PatchRecordTarget;
+  }
+): Promise<SaveMediaOfflineResult> {
+  const category = normalizeCategory(categoryRaw);
+
+  // External HTTP URLs don't need local binary caching unless already a file/dataUrl
+  if (typeof input === 'string' && !input.startsWith('data:')) {
+    return {
+      success: true,
+      mediaId: `ext-${Date.now()}`,
+      url: input,
+      localRef: input,
+      previewUrl: input,
+      downloadUrl: buildDriveDownloadUrl(input) || input,
+      fileName: options?.customName || 'arquivo_externo',
+      category,
+      size: 0,
+      queued: false,
+      uploadedToDrive: false,
+    };
+  }
+
+  let blob: Blob;
+  let mimeType: string;
+  let fileName: string;
+
+  if (input instanceof File) {
+    blob = input;
+    mimeType = input.type || 'application/octet-stream';
+    fileName = sanitizeFileName(options?.customName || input.name || `arquivo_${Date.now()}`);
+  } else {
+    const converted = dataUrlToBlob(input);
+    blob = converted.blob;
+    mimeType = converted.mimeType;
+    fileName = sanitizeFileName(
+      options?.customName || `imagem_${Date.now()}.${converted.extension}`
+    );
+  }
+
+  const mediaId = `med-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const localRef = `${OFFLINE_MEDIA_PREFIX}${mediaId}`;
+  const previewUrl = URL.createObjectURL(blob);
+  blobUrlCache.set(mediaId, previewUrl);
+
+  const entry: StoredMediaEntry = {
+    mediaId,
+    category,
+    fileName,
+    mimeType,
+    size: blob.size,
+    blob,
+    createdAt: Date.now(),
+  };
+
+  // 1. Always save into IndexedDB vault + Desktop/OPFS categorized folder first!
+  await idbPut(STORE_MEDIA, entry);
+  try {
+    const activeRoot = await getActiveWritableRoot();
+    if (activeRoot.rootDir) {
+      const catDir = await activeRoot.rootDir.getDirectoryHandle(category, { create: true });
+      await writeFileInDirectory(catDir, fileName, blob);
+    }
+  } catch (err) {
+    console.warn('[OfflineStorage] Erro ao gravar arquivo na pasta local:', err);
+  }
+
+  // 2. If online and Drive Engine configured, upload immediately to Google Drive
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  const gasUrl = getEffectiveDriveUrl();
+  const canTryCloud = isOnline && Boolean(gasUrl && validateGasUrlClient(gasUrl).valid && isCloudActive());
+
+  if (canTryCloud) {
+    try {
+      const base64Data = await blobToBase64(blob);
+      const cfg = getDriveConfig();
+      const uploadRes = await uploadFileToGoogleDrive(
+        gasUrl,
+        {
+          folder: category,
+          fileName,
+          mimeType,
+          base64Data,
+        },
+        cfg.apiToken
+      );
+
+      if (uploadRes?.fileUrl) {
+        const updatedEntry: StoredMediaEntry = {
+          ...entry,
+          syncedDriveUrl: uploadRes.fileUrl,
+          syncedDownloadUrl: uploadRes.downloadUrl || buildDriveDownloadUrl(uploadRes.fileId) || uploadRes.fileUrl,
+          driveFileId: uploadRes.fileId,
+        };
+        await idbPut(STORE_MEDIA, updatedEntry);
+        await refreshOfflineStorageStatus();
+
+        return {
+          success: true,
+          mediaId,
+          url: uploadRes.fileUrl,
+          localRef,
+          previewUrl,
+          downloadUrl: updatedEntry.syncedDownloadUrl!,
+          driveFileId: uploadRes.fileId,
+          fileName: uploadRes.fileName || fileName,
+          category,
+          size: blob.size,
+          queued: false,
+          uploadedToDrive: true,
+        };
+      }
+    } catch (err) {
+      console.warn('[OfflineStorage] Drive offline/falhou no envio; enfileirando para auto-sync:', err);
+    }
+  }
+
+  // 3. Offline or Drive unavailable: add to persistent sync queue for automatic upload upon reconnect
+  const queueItem: SyncOutboxItem = {
+    id: `q-${mediaId}`,
+    kind: 'media_upload',
+    mediaId,
+    category,
+    fileName,
+    mimeType,
+    size: blob.size,
+    createdAt: Date.now(),
+    attempts: 0,
+    patchTarget: options?.patchTarget,
+  };
+  await idbPut(STORE_QUEUE, queueItem);
+  await mirrorQueueJsonToDisk();
+  await refreshOfflineStorageStatus();
+
+  return {
+    success: true,
+    mediaId,
+    url: localRef,
+    localRef,
+    previewUrl,
+    downloadUrl: localRef,
+    fileName,
+    category,
+    size: blob.size,
+    queued: true,
+    uploadedToDrive: false,
+  };
+}
+
+export async function attachPatchTargetToQueuedMedia(
+  localRefOrMediaId: string | undefined,
+  patchTarget: PatchRecordTarget
+): Promise<void> {
+  if (!localRefOrMediaId) return;
+  const mediaId = extractOfflineMediaId(localRefOrMediaId) || localRefOrMediaId;
+  try {
+    const qId = `q-${mediaId}`;
+    const item = await idbGet<SyncOutboxItem>(STORE_QUEUE, qId);
+    if (item) {
+      await idbPut(STORE_QUEUE, { ...item, patchTarget });
+      await mirrorQueueJsonToDisk();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function resolveMediaUrl(rawUrl?: string): Promise<string> {
+  if (!rawUrl) return '';
+  if (!isOfflineMediaRef(rawUrl)) return rawUrl;
+
+  const mediaId = extractOfflineMediaId(rawUrl);
+  if (!mediaId) return '';
+
+  const cached = blobUrlCache.get(mediaId);
+  if (cached) return cached;
+
+  try {
+    const entry = await idbGet<StoredMediaEntry>(STORE_MEDIA, mediaId);
+    if (!entry) return '';
+    if (entry.blob) {
+      const objUrl = URL.createObjectURL(entry.blob);
+      blobUrlCache.set(mediaId, objUrl);
+      return objUrl;
+    }
+    return entry.syncedDriveUrl || '';
+  } catch {
+    return '';
+  }
+}
+
+export function useResolvedMediaUrl(rawUrl?: string): string {
+  const [resolved, setResolved] = useState<string>(() => {
+    if (!rawUrl) return '';
+    if (!isOfflineMediaRef(rawUrl)) return rawUrl;
+    const id = extractOfflineMediaId(rawUrl);
+    return (id && blobUrlCache.get(id)) || '';
+  });
+
+  useEffect(() => {
+    let active = true;
+    if (!rawUrl) {
+      setResolved('');
+      return;
+    }
+    if (!isOfflineMediaRef(rawUrl)) {
+      setResolved(rawUrl);
+      return;
+    }
+    resolveMediaUrl(rawUrl).then((url) => {
+      if (active) setResolved(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [rawUrl]);
+
+  return resolved;
+}
+
+export async function listLocalMediaEntries(
+  categoryFilter?: OfflineMediaCategory
+): Promise<StoredMediaEntry[]> {
+  try {
+    const all = await idbGetAll<StoredMediaEntry>(STORE_MEDIA);
+    return categoryFilter ? all.filter((m) => m.category === categoryFilter) : all;
+  } catch {
+    return [];
+  }
+}
+
+// =========================================================================
+// Direct Download Helper (Drive + Local Offline Vault)
+// =========================================================================
+export async function downloadFileSmart(opts: {
+  fileUrl?: string;
+  downloadUrl?: string;
+  driveFileId?: string;
+  fileName?: string;
+}): Promise<{ ok: boolean; mode: 'offline' | 'drive' | 'external' | 'none'; message?: string }> {
+  const fileName = opts.fileName || 'arquivo_sistema_escolar';
+  const rawRef = opts.fileUrl || opts.downloadUrl || '';
+
+  // 1. Offline local cache resolution
+  if (isOfflineMediaRef(rawRef)) {
+    const mediaId = extractOfflineMediaId(rawRef);
+    if (mediaId) {
+      const entry = await idbGet<StoredMediaEntry>(STORE_MEDIA, mediaId);
+      if (entry?.blob) {
+        const blobUrl = URL.createObjectURL(entry.blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = entry.fileName || fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+        return { ok: true, mode: 'offline', message: `Arquivo "${entry.fileName}" baixado do cofre offline.` };
+      }
+    }
+  }
+
+  // 2. Drive direct download URL
+  const directUrl =
+    opts.downloadUrl ||
+    (opts.driveFileId ? buildDriveDownloadUrl(opts.driveFileId) : null) ||
+    buildDriveDownloadUrl(opts.fileUrl);
+
+  if (directUrl && directUrl !== '#') {
+    const a = document.createElement('a');
+    a.href = directUrl;
+    a.download = fileName;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    const isDrive = directUrl.includes('drive.google.com') || directUrl.includes('docs.google.com');
+    return {
+      ok: true,
+      mode: isDrive ? 'drive' : 'external',
+      message: isDrive
+        ? `Download direto iniciado do Google Drive (${fileName}).`
+        : `Abrindo arquivo "${fileName}".`,
+    };
+  }
+
+  return {
+    ok: false,
+    mode: 'none',
+    message: 'Este item ainda não possui arquivo anexado no Google Drive ou pasta local.',
+  };
+}
+
+// =========================================================================
+// Auto-Flush Sync Engine (Reconecta -> Envia Fila + DB + Sheets)
+// =========================================================================
+let flushingLock = false;
+let connectivityListenersRegistered = false;
+
+export async function flushOfflineQueue(): Promise<{
+  uploadedCount: number;
+  syncedDatabase: boolean;
+  remainingCount: number;
+}> {
+  if (flushingLock) {
+    return { uploadedCount: 0, syncedDatabase: false, remainingCount: statusSnapshot.pendingUploadsCount };
+  }
+
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  const gasUrl = getEffectiveDriveUrl();
+  if (!isOnline || !gasUrl || !validateGasUrlClient(gasUrl).valid || !isCloudActive()) {
+    return { uploadedCount: 0, syncedDatabase: false, remainingCount: statusSnapshot.pendingUploadsCount };
+  }
+
+  flushingLock = true;
+  statusSnapshot = { ...statusSnapshot, isFlushing: true, lastError: null };
+  notifyStatusListeners();
+
+  let uploadedCount = 0;
+  let syncedDatabase = false;
+
+  try {
+    const queue = await idbGetAll<SyncOutboxItem>(STORE_QUEUE);
+    const cfg = getDriveConfig();
+
+    for (const item of queue) {
+      if (!navigator.onLine) break;
+      try {
+        const mediaEntry = await idbGet<StoredMediaEntry>(STORE_MEDIA, item.mediaId);
+        if (!mediaEntry) {
+          await idbDelete(STORE_QUEUE, item.id);
+          continue;
+        }
+
+        const base64Data = await blobToBase64(mediaEntry.blob);
+        const res = await uploadFileToGoogleDrive(
+          gasUrl,
+          {
+            folder: item.category,
+            fileName: item.fileName,
+            mimeType: item.mimeType,
+            base64Data,
+          },
+          cfg.apiToken
+        );
+
+        if (res?.fileUrl) {
+          const permanentDownload =
+            res.downloadUrl || buildDriveDownloadUrl(res.fileId) || res.fileUrl;
+
+          await idbPut(STORE_MEDIA, {
+            ...mediaEntry,
+            syncedDriveUrl: res.fileUrl,
+            syncedDownloadUrl: permanentDownload,
+            driveFileId: res.fileId,
+          });
+
+          if (item.patchTarget && syncBridge) {
+            syncBridge.patchRecordMediaUrl(
+              item.patchTarget,
+              res.fileUrl,
+              permanentDownload,
+              res.fileId
+            );
+          }
+
+          await idbDelete(STORE_QUEUE, item.id);
+          uploadedCount++;
+        }
+      } catch (err: any) {
+        await idbPut(STORE_QUEUE, {
+          ...item,
+          attempts: (item.attempts || 0) + 1,
+          lastError: err?.message || 'Falha temporária no upload.',
+        });
+        statusSnapshot = {
+          ...statusSnapshot,
+          lastError: err?.message || 'Erro ao enviar arquivo pendente ao Drive.',
+        };
+      }
+    }
+
+    const needsDbSync =
+      uploadedCount > 0 ||
+      statusSnapshot.pendingDatabaseSync ||
+      (typeof localStorage !== 'undefined' && localStorage.getItem(DB_DIRTY_KEY) === '1');
+
+    if (needsDbSync && syncBridge) {
+      try {
+        await syncBridge.pushSnapshot();
+        markDatabaseSyncDirty(false);
+        syncedDatabase = true;
+      } catch (err: any) {
+        statusSnapshot = {
+          ...statusSnapshot,
+          lastError: err?.message || 'Erro ao sincronizar banco JSON com a nuvem.',
+        };
+      }
+    }
+
+    if (uploadedCount > 0 || syncedDatabase) {
+      const now = Date.now();
+      try {
+        localStorage.setItem(LAST_FLUSH_KEY, String(now));
+      } catch {
+        // ignore
+      }
+      statusSnapshot = { ...statusSnapshot, lastFlushTimestamp: now };
+    }
+
+    await mirrorQueueJsonToDisk();
+    const refreshed = await refreshOfflineStorageStatus();
+    return {
+      uploadedCount,
+      syncedDatabase,
+      remainingCount: refreshed.pendingUploadsCount,
+    };
+  } finally {
+    flushingLock = false;
+    statusSnapshot = { ...statusSnapshot, isFlushing: false };
+    notifyStatusListeners();
+  }
+}
+
+export function initOfflineConnectivityWatcher() {
+  if (connectivityListenersRegistered || typeof window === 'undefined') return;
+  connectivityListenersRegistered = true;
+
+  const handleOnline = () => {
+    statusSnapshot = { ...statusSnapshot, isOnline: true };
+    notifyStatusListeners();
+    setTimeout(() => {
+      flushOfflineQueue().catch(() => {});
+    }, 800);
+  };
+
+  const handleOffline = () => {
+    statusSnapshot = { ...statusSnapshot, isOnline: false };
+    notifyStatusListeners();
+  };
+
+  window.addEventListener('online', handleOnline);
+  window.addEventListener('offline', handleOffline);
+
+  // Periodic background flush check when there are pending items and connectivity is present
+  setInterval(() => {
+    if (
+      navigator.onLine &&
+      !flushingLock &&
+      (statusSnapshot.pendingUploadsCount > 0 || statusSnapshot.pendingDatabaseSync)
+    ) {
+      flushOfflineQueue().catch(() => {});
+    }
+  }, 15000);
+
+  refreshOfflineStorageStatus().then((st) => {
+    if (st.isOnline && (st.pendingUploadsCount > 0 || st.pendingDatabaseSync)) {
+      flushOfflineQueue().catch(() => {});
+    }
+  });
+}

@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Student, ClassItem } from '../../types';
 import { X, Save, Camera, Upload, QrCode, CheckCircle, Link as LinkIcon } from 'lucide-react';
 import { StudentPhotoModal } from '../estudante/StudentPhotoModal';
+import { ResolvedImage } from './ResolvedImage';
+import { attachPatchTargetToQueuedMedia } from '../../services/offlineStorage';
 
 interface Props {
   student: Student | null;
@@ -87,6 +89,13 @@ export const EditStudentModal: React.FC<Props> = ({ student, classes, onClose, o
       },
       notes,
     });
+    if (photoUrl && photoUrl.startsWith('offline-media://')) {
+      void attachPatchTargetToQueuedMedia(photoUrl, {
+        collection: 'students',
+        recordId: student.id,
+        field: 'photoUrl',
+      });
+    }
     onClose();
   };
 
@@ -98,7 +107,7 @@ export const EditStudentModal: React.FC<Props> = ({ student, classes, onClose, o
             <div className="flex items-center space-x-3">
               <div className="w-8 h-8 rounded-full overflow-hidden bg-slate-700 border border-slate-600 shrink-0">
                 {photoUrl ? (
-                  <img src={photoUrl} alt={student.name} className="w-full h-full object-cover" />
+                  <ResolvedImage src={photoUrl} alt={student.name} className="w-full h-full object-cover" />
                 ) : (
                   <div className="w-full h-full flex items-center justify-center text-slate-300">
                     <Camera className="w-4 h-4" />
@@ -118,7 +127,7 @@ export const EditStudentModal: React.FC<Props> = ({ student, classes, onClose, o
               <div className="relative group shrink-0">
                 <div className="w-24 h-24 rounded-full border-4 border-white shadow-md overflow-hidden bg-slate-200 flex items-center justify-center">
                   {photoUrl ? (
-                    <img src={photoUrl} alt="Foto do Aluno" className="w-full h-full object-cover" />
+                    <ResolvedImage src={photoUrl} alt="Foto do Aluno" className="w-full h-full object-cover" />
                   ) : (
                     <Camera className="w-9 h-9 text-slate-400 group-hover:scale-110 transition duration-200" />
                   )}

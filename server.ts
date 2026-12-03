@@ -1,85 +1,66 @@
+import 'dotenv/config';
 import express from 'express';
+import http from 'http';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import driveProxyHandler from './api/drive-proxy';
+import runtimeConfigHandler from './api/runtime-config';
+import serverConfigHandler from './api/server-config';
+import healthHandler from './api/health';
+import authHandler from './api/auth';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+const httpServer = http.createServer(app);
 const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-// ROTA PROXY BACKEND PARA O MOTOR GOOGLE APPS SCRIPT / DRIVE / SHEETS
-app.all('/api/drive-proxy', async (req, res) => {
-  try {
-    const params = { ...(req.query || {}), ...(req.body || {}) };
-    const { targetUrl, action, apiToken, token } = params;
-
-    if (!targetUrl || typeof targetUrl !== 'string') {
-      return res.status(400).json({ status: 'error', message: 'URL do WebApp Google Apps Script ausente.' });
-    }
-
-    const effectiveToken =
-      apiToken ||
-      token ||
-      (req.headers['authorization'] ? (req.headers['authorization'] as string).replace(/^Bearer\s+/i, '') : '');
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 35000);
-
-    let fetchUrl = targetUrl;
-    let fetchOptions: RequestInit = {
-      redirect: 'follow',
-      signal: controller.signal,
-    };
-
-    if (action === 'ping' || action === 'get' || action === 'list_files' || action === 'get_file') {
-      const urlObj = new URL(targetUrl);
-      urlObj.searchParams.set('action', action);
-      if (effectiveToken) urlObj.searchParams.set('token', String(effectiveToken));
-      urlObj.searchParams.set('t', Date.now().toString());
-      fetchUrl = urlObj.toString();
-      fetchOptions.method = 'GET';
-      fetchOptions.headers = {
-        'Accept': 'application/json, text/plain, */*',
-        ...(effectiveToken ? { 'Authorization': `Bearer ${effectiveToken}` } : {}),
-      };
-    } else {
-      fetchOptions.method = 'POST';
-      fetchOptions.headers = {
-        'Content-Type': 'text/plain;charset=utf-8',
-        'Accept': 'application/json, text/plain, */*',
-        ...(effectiveToken ? { 'Authorization': `Bearer ${effectiveToken}` } : {}),
-      };
-      const payload: any = { ...req.body, action: action || 'save' };
-      delete payload.targetUrl;
-      if (effectiveToken && !payload.token) payload.token = effectiveToken;
-      fetchOptions.body = JSON.stringify(payload);
-    }
-
-    const response = await fetch(fetchUrl, fetchOptions);
-    clearTimeout(timeout);
-    const text = await response.text();
-
-    try {
-      return res.json(JSON.parse(text));
-    } catch {
-      return res.json({ status: 'success', raw: text });
-    }
-  } catch (err: any) {
-    return res.status(500).json({ status: 'error', message: err.message || 'Erro no proxy do servidor.' });
-  }
-});
+// Rotas API unificadas com as Serverless Functions da Vercel
+app.all('/api/auth', (req, res) => authHandler(req, res));
+app.all('/api/drive-proxy', (req, res) => driveProxyHandler(req, res));
+app.all('/api/runtime-config', (req, res) => runtimeConfigHandler(req, res));
+app.all('/api/server-config', (req, res) => serverConfigHandler(req, res));
+app.all('/api/health', (req, res) => healthHandler(req, res));
 
 // Dev / Prod static server routing
 if (process.env.NODE_ENV !== 'production') {
   const vite = await createViteServer({
-    server: { middlewareMode: true },
+    server: {
+      middlewareMode: true,
+      ws: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+    },
     appType: 'spa',
   });
+  if (process.env.DISABLE_HMR === 'true') {
+    let cachedNoHmrClient: string | null = null;
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        if (!cachedNoHmrClient) {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (transformed?.code) {
+            cachedNoHmrClient = transformed.code.replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* HMR WebSocket disabled via DISABLE_HMR=true */'
+            );
+          }
+        }
+        if (cachedNoHmrClient) {
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          return res.send(cachedNoHmrClient);
+        }
+      } catch {
+        // Fallback para vite.middlewares caso falhe
+      }
+      return next();
+    });
+  }
+
   app.use(vite.middlewares);
 } else {
   app.use(express.static(path.join(__dirname, 'dist')));
@@ -88,6 +69,6 @@ if (process.env.NODE_ENV !== 'production') {
   });
 }
 
-app.listen(PORT, '0.0.0.0', () => {
+httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`Server listening on http://0.0.0.0:${PORT}`);
 });

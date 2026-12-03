@@ -35,6 +35,13 @@ import {
   ContractTemplateVersion,
   SchoolRepresentative,
   SchoolCalendarEvent,
+  Colaborador,
+  PontoRecord,
+  OcorrenciaRH,
+  CargoRH,
+  PontoPausa,
+  UserAccount,
+  InviteLinkRecord,
 } from '../types';
 import {
   INITIAL_ATTENDANCE,
@@ -70,10 +77,90 @@ import {
   INITIAL_CONTRACT_TEMPLATE_VERSIONS,
   INITIAL_REPRESENTATIVES,
   INITIAL_CALENDAR_EVENTS,
+  INITIAL_COLABORADORES,
+  INITIAL_CARGOS_RH,
+  INITIAL_PONTOS,
+  INITIAL_OCORRENCIAS_RH,
 } from './mockData';
-
+import {
+  fetchFromGoogleDrive,
+  hydrateRuntimeConfig,
+  isCloudActive,
+  pushToGoogleDrive,
+  saveDriveConfig,
+} from './driveDatabase';
+import {
+  initOfflineConnectivityWatcher,
+  markDatabaseSyncDirty,
+  PatchRecordTarget,
+  registerOfflineSyncBridge,
+  scheduleDatabaseSnapshotMirror,
+} from './offlineStorage';
 
 const PREFIX = 'sistema_escolar_v2_';
+
+const PERSISTED_COLLECTIONS = [
+  'schoolInfo',
+  'courses',
+  'teachers',
+  'rooms',
+  'classes',
+  'students',
+  'preEnrollments',
+  'billets',
+  'transactions',
+  'contracts',
+  'attendance',
+  'grades',
+  'lessonLogs',
+  'studyMaterials',
+  'announcements',
+  'notifications',
+  'documentRequests',
+  'notificationLogs',
+  'leads',
+  'campaigns',
+  'occurrences',
+  'subjects',
+  'assignments',
+  'submissions',
+  'contractDocs',
+  'financialAccounts',
+  'planoContas',
+  'metasFinanceiras',
+  'contractTemplates',
+  'contractTemplateVersions',
+  'schoolRepresentatives',
+  'events',
+  'colaboradores',
+  'cargosRH',
+  'pontos',
+  'ocorrenciasRH',
+  'userAccounts',
+  'inviteLinks',
+] as const;
+
+export interface CloudSyncState {
+  bootstrapping: boolean;
+  loadedFromCloud: boolean;
+  syncing: boolean;
+  lastSyncTimestamp: number | null;
+  lastError: string | null;
+  source: string | null;
+}
+
+let cloudState: CloudSyncState = {
+  bootstrapping: false,
+  loadedFromCloud: false,
+  syncing: false,
+  lastSyncTimestamp: null,
+  lastError: null,
+  source: null,
+};
+
+let isApplyingCloudSnapshot = false;
+let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let bootstrapPromise: Promise<boolean> | null = null;
 
 function getStored<T>(key: string, fallback: T): T {
   try {
@@ -84,12 +171,43 @@ function getStored<T>(key: string, fallback: T): T {
   }
 }
 
-function setStored<T>(key: string, value: T): void {
+function setStored<T>(key: string, value: T, skipAutoSync = false): void {
   try {
     localStorage.setItem(PREFIX + key, JSON.stringify(value));
   } catch (e) {
     console.error('Storage error', e);
   }
+  if (key !== 'currentUser') {
+    // Always mirror database_root.json locally (PC C:\... or mobile OPFS)
+    scheduleDatabaseSnapshotMirror(buildSnapshotFromState());
+  }
+  if (!skipAutoSync && !isApplyingCloudSnapshot && key !== 'currentUser') {
+    scheduleCloudAutoSync();
+  }
+}
+
+function buildSnapshotFromState(): Record<string, any> {
+  const snapshot: Record<string, any> = {};
+  if (typeof state === 'undefined') return snapshot;
+  for (const key of PERSISTED_COLLECTIONS) {
+    snapshot[key] = (state as any)[key];
+  }
+  return snapshot;
+}
+
+function scheduleCloudAutoSync() {
+  if (!isCloudActive()) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    markDatabaseSyncDirty(true);
+    return;
+  }
+  if (autoSyncTimer) clearTimeout(autoSyncTimer);
+  autoSyncTimer = setTimeout(() => {
+    autoSyncTimer = null;
+    SchoolStore.pushToCloud({ silent: true }).catch(() => {
+      markDatabaseSyncDirty(true);
+    });
+  }, 350);
 }
 
 let state = {
@@ -126,6 +244,12 @@ let state = {
   contractTemplateVersions: getStored<import('../types').ContractTemplateVersion[]>('contractTemplateVersions', INITIAL_CONTRACT_TEMPLATE_VERSIONS),
   schoolRepresentatives: getStored<import('../types').SchoolRepresentative[]>('schoolRepresentatives', INITIAL_REPRESENTATIVES),
   events: getStored<SchoolCalendarEvent[]>('events', INITIAL_CALENDAR_EVENTS),
+  colaboradores: getStored<Colaborador[]>('colaboradores', INITIAL_COLABORADORES),
+  cargosRH: getStored<CargoRH[]>('cargosRH', INITIAL_CARGOS_RH),
+  pontos: getStored<PontoRecord[]>('pontos', INITIAL_PONTOS),
+  ocorrenciasRH: getStored<OcorrenciaRH[]>('ocorrenciasRH', INITIAL_OCORRENCIAS_RH),
+  userAccounts: getStored<UserAccount[]>('userAccounts', []),
+  inviteLinks: getStored<InviteLinkRecord[]>('inviteLinks', []),
 };
 
 type Listener = () => void;
@@ -182,10 +306,16 @@ export const SchoolStore = {
       contractTemplateVersions: INITIAL_CONTRACT_TEMPLATE_VERSIONS,
       schoolRepresentatives: INITIAL_REPRESENTATIVES,
       events: INITIAL_CALENDAR_EVENTS,
+      colaboradores: INITIAL_COLABORADORES,
+      cargosRH: INITIAL_CARGOS_RH,
+      pontos: INITIAL_PONTOS,
+      ocorrenciasRH: INITIAL_OCORRENCIAS_RH,
+      userAccounts: state.userAccounts || [],
+      inviteLinks: state.inviteLinks || [],
     };
 
     Object.keys(state).forEach((k) => {
-      setStored(k, (state as any)[k]);
+      setStored(k, (state as any)[k], true);
     });
     this.addNotification({
       title: 'Sistema Restaurado',
@@ -195,9 +325,224 @@ export const SchoolStore = {
     notify();
   },
 
+  getCloudState(): CloudSyncState {
+    return cloudState;
+  },
+
+  getFullDatabaseSnapshot(): Record<string, any> {
+    const snapshot: Record<string, any> = {};
+    for (const key of PERSISTED_COLLECTIONS) {
+      snapshot[key] = (state as any)[key];
+    }
+    return snapshot;
+  },
+
+  applyDatabaseSnapshot(rawData: Record<string, any>): number {
+    if (!rawData || typeof rawData !== 'object') return 0;
+    isApplyingCloudSnapshot = true;
+    let appliedCount = 0;
+    try {
+      for (const key of PERSISTED_COLLECTIONS) {
+        const candidate = rawData[key] !== undefined ? rawData[key] : rawData[PREFIX + key];
+        if (candidate !== undefined) {
+          let parsed = candidate;
+          if (typeof parsed === 'string') {
+            try {
+              parsed = JSON.parse(parsed);
+            } catch {
+              // keep raw if not JSON
+            }
+          }
+          if (parsed !== undefined && parsed !== null) {
+            (state as any)[key] = parsed;
+            setStored(key, parsed, true);
+            appliedCount++;
+          }
+        }
+      }
+      if (appliedCount > 0) {
+        notify();
+      }
+    } finally {
+      isApplyingCloudSnapshot = false;
+    }
+    return appliedCount;
+  },
+
+  patchRecordMediaUrl(
+    target: PatchRecordTarget,
+    fileUrl: string,
+    downloadUrl?: string,
+    driveFileId?: string
+  ) {
+    if (target.collection === 'schoolInfo') {
+      state.schoolInfo = { ...state.schoolInfo, [target.field]: fileUrl };
+      setStored('schoolInfo', state.schoolInfo, true);
+      notify();
+      return;
+    }
+
+    const arr = (state as any)[target.collection];
+    if (!Array.isArray(arr)) return;
+
+    let changed = false;
+    const updated = arr.map((item: any) => {
+      if (item && item.id === target.recordId) {
+        changed = true;
+        const patch: Record<string, any> = { [target.field]: fileUrl };
+        if (target.downloadField && downloadUrl) {
+          patch[target.downloadField] = downloadUrl;
+        }
+        if (target.driveFileIdField && driveFileId) {
+          patch[target.driveFileIdField] = driveFileId;
+        }
+        return { ...item, ...patch };
+      }
+      return item;
+    });
+
+    if (changed) {
+      (state as any)[target.collection] = updated;
+      setStored(target.collection, updated, true);
+      notify();
+    }
+  },
+
+  async bootstrapFromCloud(): Promise<boolean> {
+    if (bootstrapPromise) return bootstrapPromise;
+
+    bootstrapPromise = (async () => {
+      await hydrateRuntimeConfig();
+      scheduleDatabaseSnapshotMirror(this.getFullDatabaseSnapshot());
+      if (!isCloudActive()) {
+        return false;
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return false;
+      }
+
+      cloudState = { ...cloudState, bootstrapping: true, lastError: null };
+      notify();
+
+      try {
+        const res = await fetchFromGoogleDrive(undefined, undefined, { nocache: false });
+        const cloudData = res?.data;
+        if (cloudData && typeof cloudData === 'object' && Object.keys(cloudData).length > 0) {
+          this.applyDatabaseSnapshot(cloudData);
+        }
+        cloudState = {
+          bootstrapping: false,
+          loadedFromCloud: true,
+          syncing: false,
+          lastSyncTimestamp: Date.now(),
+          lastError: null,
+          source: res?.source || 'cloud',
+        };
+        notify();
+        return true;
+      } catch (err: any) {
+        cloudState = {
+          ...cloudState,
+          bootstrapping: false,
+          syncing: false,
+          lastError: err?.message || 'Erro ao hidratar banco da nuvem.',
+        };
+        saveDriveConfig({ syncStatus: 'error', lastMessage: cloudState.lastError || undefined });
+        notify();
+        return false;
+      }
+    })();
+
+    return bootstrapPromise;
+  },
+
+  async pushToCloud(options?: { silent?: boolean }): Promise<any> {
+    if (!isCloudActive() && options?.silent) return null;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      markDatabaseSyncDirty(true);
+      if (options?.silent) return null;
+      throw new Error('Sem conexão com a internet. Dados salvos na pasta local e marcados para envio automático.');
+    }
+
+    cloudState = { ...cloudState, syncing: true, lastError: null };
+    notify();
+
+    try {
+      const snapshot = this.getFullDatabaseSnapshot();
+      const res = await pushToGoogleDrive(undefined, snapshot, undefined);
+      markDatabaseSyncDirty(false);
+      cloudState = {
+        ...cloudState,
+        syncing: false,
+        loadedFromCloud: true,
+        lastSyncTimestamp: Date.now(),
+        lastError: null,
+        source: 'cloud-push',
+      };
+      notify();
+      return res;
+    } catch (err: any) {
+      const msg = err?.message || 'Erro ao enviar banco de dados para o Google Drive.';
+      markDatabaseSyncDirty(true);
+      cloudState = { ...cloudState, syncing: false, lastError: msg };
+      saveDriveConfig({ syncStatus: 'error', lastMessage: msg });
+      notify();
+      if (!options?.silent) throw err;
+      return null;
+    }
+  },
+
+  async pullFromCloud(nocache = true): Promise<any> {
+    cloudState = { ...cloudState, syncing: true, lastError: null };
+    notify();
+
+    try {
+      const res = await fetchFromGoogleDrive(undefined, undefined, { nocache });
+      const cloudData = res?.data;
+      let appliedCount = 0;
+      if (cloudData && typeof cloudData === 'object') {
+        appliedCount = this.applyDatabaseSnapshot(cloudData);
+      }
+      cloudState = {
+        bootstrapping: false,
+        loadedFromCloud: true,
+        syncing: false,
+        lastSyncTimestamp: Date.now(),
+        lastError: null,
+        source: res?.source || 'drive-json',
+      };
+      notify();
+      return { ...res, appliedCount };
+    } catch (err: any) {
+      const msg = err?.message || 'Erro ao puxar dados do Google Drive.';
+      cloudState = { ...cloudState, syncing: false, lastError: msg };
+      saveDriveConfig({ syncStatus: 'error', lastMessage: msg });
+      notify();
+      throw err;
+    }
+  },
+
   setCurrentUser(user: UserProfile) {
     state.currentUser = user;
     setStored('currentUser', user);
+    notify();
+  },
+
+  setAuthCollections(
+    payload: { userAccounts?: UserAccount[]; inviteLinks?: InviteLinkRecord[] },
+    skipCloudSync = true
+  ) {
+    if (Array.isArray(payload.userAccounts)) {
+      state.userAccounts = payload.userAccounts.map((acc: any) => {
+        const { passwordHash: _ignored, ...safe } = acc || {};
+        return safe as UserAccount;
+      });
+      setStored('userAccounts', state.userAccounts, skipCloudSync);
+    }
+    if (Array.isArray(payload.inviteLinks)) {
+      state.inviteLinks = payload.inviteLinks;
+      setStored('inviteLinks', state.inviteLinks, skipCloudSync);
+    }
     notify();
   },
 
@@ -523,6 +868,7 @@ export const SchoolStore = {
     const newTx: Transaction = { ...txData, id: 'tx-' + Date.now() };
     state.transactions = [newTx, ...state.transactions];
     setStored('transactions', state.transactions);
+
     notify();
   },
 
@@ -577,7 +923,7 @@ export const SchoolStore = {
     notify();
   },
 
-  addStudyMaterial(materialData: Omit<StudyMaterial, 'id' | 'uploadDate'>) {
+  addStudyMaterial(materialData: Omit<StudyMaterial, 'id' | 'uploadDate'>): StudyMaterial {
     const newMat: StudyMaterial = {
       ...materialData,
       id: 'mat-' + Date.now(),
@@ -592,6 +938,7 @@ export const SchoolStore = {
       link: '/aluno',
     });
     notify();
+    return newMat;
   },
 
   deleteStudyMaterial(id: string) {
@@ -717,6 +1064,7 @@ export const SchoolStore = {
       type: 'info',
       link: '/comercial',
     });
+
     notify();
     return newLead;
   },
@@ -1228,7 +1576,310 @@ export const SchoolStore = {
     setStored('events', state.events);
     notify();
   },
+
+  addColaborador(data: Omit<Colaborador, 'id'>): Colaborador {
+    const newColab: Colaborador = {
+      ...data,
+      id: `colab-${Date.now()}`,
+    };
+    state.colaboradores = [newColab, ...(state.colaboradores || [])];
+    setStored('colaboradores', state.colaboradores);
+    this.addNotification({
+      title: 'Novo Colaborador Cadastrado',
+      message: `${newColab.name} foi adicionado(a) como ${newColab.jobTitle}.`,
+      type: 'success',
+      link: '/rh',
+    });
+    notify();
+    return newColab;
+  },
+
+  updateColaborador(id: string, updates: Partial<Colaborador>) {
+    state.colaboradores = (state.colaboradores || []).map((c) =>
+      c.id === id ? { ...c, ...updates } : c
+    );
+    setStored('colaboradores', state.colaboradores);
+    notify();
+  },
+
+  deleteColaborador(id: string) {
+    state.colaboradores = (state.colaboradores || []).filter((c) => c.id !== id);
+    setStored('colaboradores', state.colaboradores);
+    notify();
+  },
+
+  iniciarPontoTurma(
+    colaboradorId: string,
+    colaboradorNome: string,
+    classId: string,
+    className: string,
+    startTime: string,
+    expectedEndTime: string
+  ): PontoRecord {
+    const today = new Date().toISOString().split('T')[0];
+    const newPonto: PontoRecord = {
+      id: `ponto-${Date.now()}`,
+      colaboradorId,
+      colaboradorNome,
+      date: today,
+      tipo: 'aula_turma',
+      classId,
+      className,
+      startTime,
+      expectedEndTime,
+      realEndTime: undefined,
+      durationMinutes: 0,
+      status: 'em_andamento',
+      discountMinutes: 0,
+    };
+    state.pontos = [newPonto, ...(state.pontos || [])];
+    setStored('pontos', state.pontos);
+    this.addNotification({
+      title: 'Ponto de Aula Aberto',
+      message: `${colaboradorNome} iniciou a aula de ${className} às ${startTime}.`,
+      type: 'info',
+      link: '/rh',
+    });
+    notify();
+    return newPonto;
+  },
+
+  finalizarPontoTurma(pontoId: string, realEndTime: string): PontoRecord | undefined {
+    const existing = [...(state.pontos || [])];
+    const idx = existing.findIndex((p) => p.id === pontoId);
+    if (idx >= 0) {
+      const p = existing[idx];
+      const [startH, startM] = p.startTime.split(':').map(Number);
+      const [endH, endM] = realEndTime.split(':').map(Number);
+      const totalMin = Math.max(0, (endH * 60 + endM) - (startH * 60 + startM));
+
+      const updated: PontoRecord = {
+        ...p,
+        realEndTime,
+        durationMinutes: totalMin,
+        status: p.status === 'ajustado_gestor' ? 'ajustado_gestor' : 'finalizado',
+      };
+      existing[idx] = updated;
+      state.pontos = existing;
+      setStored('pontos', existing);
+      notify();
+      return updated;
+    }
+    return undefined;
+  },
+
+  registrarPontoManual(pontoData: Omit<PontoRecord, 'id'>): PontoRecord {
+    const newPonto: PontoRecord = {
+      ...pontoData,
+      id: `ponto-${Date.now()}`,
+    };
+    state.pontos = [newPonto, ...(state.pontos || [])];
+    setStored('pontos', state.pontos);
+    notify();
+    return newPonto;
+  },
+
+  ajustarPontoGestor(
+    pontoId: string,
+    adjustments: {
+      realEndTime?: string;
+      discountMinutes?: number;
+      discountReason?: string;
+      adjustedBy: string;
+      notes?: string;
+    }
+  ) {
+    const existing = [...(state.pontos || [])];
+    const idx = existing.findIndex((p) => p.id === pontoId);
+    if (idx >= 0) {
+      const target = existing[idx];
+      const realEnd = adjustments.realEndTime || target.realEndTime || target.expectedEndTime || target.startTime;
+      const [startH, startM] = target.startTime.split(':').map(Number);
+      const [endH, endM] = realEnd.split(':').map(Number);
+      const baseDuration = Math.max(0, (endH * 60 + endM) - (startH * 60 + startM));
+      const discount = adjustments.discountMinutes ?? target.discountMinutes ?? 0;
+      const finalDuration = Math.max(0, baseDuration - discount);
+
+      const updated: PontoRecord = {
+        ...target,
+        realEndTime: realEnd,
+        durationMinutes: finalDuration,
+        discountMinutes: discount,
+        discountReason: adjustments.discountReason || target.discountReason,
+        adjustedBy: adjustments.adjustedBy,
+        adjustedAt: new Date().toISOString(),
+        notes: adjustments.notes !== undefined ? adjustments.notes : target.notes,
+        status: 'ajustado_gestor',
+      };
+      existing[idx] = updated;
+      state.pontos = existing;
+      setStored('pontos', existing);
+      this.addNotification({
+        title: 'Ponto Ajustado pelo Gestor',
+        message: `Ponto de ${target.colaboradorNome} ajustado por ${adjustments.adjustedBy}. Desconto: ${discount} min.`,
+        type: 'warning',
+        link: '/rh',
+      });
+      notify();
+    }
+  },
+
+  addOcorrenciaRH(data: Omit<OcorrenciaRH, 'id'>): OcorrenciaRH {
+    const newOc: OcorrenciaRH = {
+      ...data,
+      id: `oc-rh-${Date.now()}`,
+    };
+    state.ocorrenciasRH = [newOc, ...(state.ocorrenciasRH || [])];
+    setStored('ocorrenciasRH', state.ocorrenciasRH);
+    notify();
+    return newOc;
+  },
+
+  updateOcorrenciaRH(id: string, updates: Partial<OcorrenciaRH>) {
+    state.ocorrenciasRH = (state.ocorrenciasRH || []).map((o) =>
+      o.id === id ? { ...o, ...updates } : o
+    );
+    setStored('ocorrenciasRH', state.ocorrenciasRH);
+    notify();
+  },
+
+  deleteOcorrenciaRH(id: string) {
+    state.ocorrenciasRH = (state.ocorrenciasRH || []).filter((o) => o.id !== id);
+    setStored('ocorrenciasRH', state.ocorrenciasRH);
+    notify();
+  },
+
+  // Gerenciamento Dinâmico de Cargos RH
+  addCargoRH(cargo: Omit<CargoRH, 'id'>): CargoRH {
+    const newCargo: CargoRH = {
+      ...cargo,
+      id: `cargo-${Date.now()}`,
+    };
+    state.cargosRH = [...(state.cargosRH || []), newCargo];
+    setStored('cargosRH', state.cargosRH);
+    this.addNotification({
+      title: 'Novo Cargo Cadastrado',
+      message: `Cargo "${newCargo.title}" cadastrado com sucesso no departamento ${newCargo.department}.`,
+      type: 'info',
+      link: '/rh',
+    });
+    notify();
+    return newCargo;
+  },
+
+  updateCargoRH(id: string, updates: Partial<CargoRH>) {
+    state.cargosRH = (state.cargosRH || []).map((c) =>
+      c.id === id ? { ...c, ...updates } : c
+    );
+    setStored('cargosRH', state.cargosRH);
+    notify();
+  },
+
+  deleteCargoRH(id: string) {
+    state.cargosRH = (state.cargosRH || []).filter((c) => c.id !== id);
+    setStored('cargosRH', state.cargosRH);
+    notify();
+  },
+
+  // Pausas e Encerramento de Ponto do Colaborador
+  iniciarPausaPonto(pontoId: string, tipo: PontoPausa['tipo'], motivo?: string): PontoPausa | undefined {
+    const existing = [...(state.pontos || [])];
+    const idx = existing.findIndex((p) => p.id === pontoId);
+    if (idx >= 0) {
+      const now = new Date();
+      const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const novaPausa: PontoPausa = {
+        id: `pausa-${Date.now()}`,
+        tipo,
+        startTime: timeStr,
+        motivo,
+      };
+      const p = existing[idx];
+      const pausas = [...(p.pausas || []), novaPausa];
+      existing[idx] = { ...p, pausas };
+      state.pontos = existing;
+      setStored('pontos', existing);
+      notify();
+      return novaPausa;
+    }
+    return undefined;
+  },
+
+  finalizarPausaPonto(pontoId: string, pausaId: string): PontoRecord | undefined {
+    const existing = [...(state.pontos || [])];
+    const idx = existing.findIndex((p) => p.id === pontoId);
+    if (idx >= 0) {
+      const p = existing[idx];
+      const now = new Date();
+      const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const pausas = (p.pausas || []).map((pausa) => {
+        if (pausa.id === pausaId && !pausa.endTime) {
+          const [sH, sM] = pausa.startTime.split(':').map(Number);
+          const [eH, eM] = timeStr.split(':').map(Number);
+          const dur = Math.max(0, (eH * 60 + eM) - (sH * 60 + sM));
+          return {
+            ...pausa,
+            endTime: timeStr,
+            durationMinutes: dur,
+          };
+        }
+        return pausa;
+      });
+
+      const updated = { ...p, pausas };
+      existing[idx] = updated;
+      state.pontos = existing;
+      setStored('pontos', existing);
+      notify();
+      return updated;
+    }
+    return undefined;
+  },
+
+  fecharPontoColaborador(pontoId: string, realEndTime?: string, notes?: string): PontoRecord | undefined {
+    const existing = [...(state.pontos || [])];
+    const idx = existing.findIndex((p) => p.id === pontoId);
+    if (idx >= 0) {
+      const p = existing[idx];
+      const now = new Date();
+      const endTime = realEndTime || `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const [sH, sM] = p.startTime.split(':').map(Number);
+      const [eH, eM] = endTime.split(':').map(Number);
+      let totalMin = Math.max(0, (eH * 60 + eM) - (sH * 60 + sM));
+
+      // Descontar tempo de pausas não remuneradas (ex: almoço)
+      const pausasDuration = (p.pausas || []).reduce((acc, pausa) => {
+        return acc + (pausa.durationMinutes || 0);
+      }, 0);
+
+      const netDuration = Math.max(0, totalMin - (p.discountMinutes || 0));
+
+      const updated: PontoRecord = {
+        ...p,
+        realEndTime: endTime,
+        durationMinutes: netDuration,
+        status: p.status === 'ajustado_gestor' ? 'ajustado_gestor' : 'finalizado',
+        notes: notes !== undefined ? notes : p.notes,
+      };
+      existing[idx] = updated;
+      state.pontos = existing;
+      setStored('pontos', existing);
+      notify();
+      return updated;
+    }
+    return undefined;
+  },
 };
+
+if (typeof window !== 'undefined') {
+  registerOfflineSyncBridge({
+    getSnapshot: () => SchoolStore.getFullDatabaseSnapshot(),
+    pushSnapshot: () => SchoolStore.pushToCloud({ silent: false }),
+    patchRecordMediaUrl: (target, fileUrl, downloadUrl, driveFileId) =>
+      SchoolStore.patchRecordMediaUrl(target, fileUrl, downloadUrl, driveFileId),
+  });
+  initOfflineConnectivityWatcher();
+}
 
 export function useSchoolStore() {
   const [, setTick] = useState(0);
@@ -1312,6 +1963,50 @@ export function useSchoolStore() {
     addEvent: (e: Omit<SchoolCalendarEvent, 'id'>) => SchoolStore.addEvent(e),
     updateEvent: (id: string, u: Partial<SchoolCalendarEvent>) => SchoolStore.updateEvent(id, u),
     deleteEvent: (id: string) => SchoolStore.deleteEvent(id),
+    // RH & Colaboradores
+    addColaborador: (c: Omit<Colaborador, 'id'>) => SchoolStore.addColaborador(c),
+    updateColaborador: (id: string, u: Partial<Colaborador>) => SchoolStore.updateColaborador(id, u),
+    deleteColaborador: (id: string) => SchoolStore.deleteColaborador(id),
+    iniciarPontoTurma: (
+      colabId: string,
+      colabNome: string,
+      classId: string,
+      className: string,
+      startTime: string,
+      expectedEndTime: string
+    ) => SchoolStore.iniciarPontoTurma(colabId, colabNome, classId, className, startTime, expectedEndTime),
+    finalizarPontoTurma: (pontoId: string, realEndTime: string) =>
+      SchoolStore.finalizarPontoTurma(pontoId, realEndTime),
+    registrarPontoManual: (p: Omit<PontoRecord, 'id'>) => SchoolStore.registrarPontoManual(p),
+    ajustarPontoGestor: (
+      pontoId: string,
+      adjustments: {
+        realEndTime?: string;
+        discountMinutes?: number;
+        discountReason?: string;
+        adjustedBy: string;
+        notes?: string;
+      }
+    ) => SchoolStore.ajustarPontoGestor(pontoId, adjustments),
+    addOcorrenciaRH: (o: Omit<OcorrenciaRH, 'id'>) => SchoolStore.addOcorrenciaRH(o),
+    updateOcorrenciaRH: (id: string, u: Partial<OcorrenciaRH>) => SchoolStore.updateOcorrenciaRH(id, u),
+    deleteOcorrenciaRH: (id: string) => SchoolStore.deleteOcorrenciaRH(id),
+    addCargoRH: (c: Omit<CargoRH, 'id'>) => SchoolStore.addCargoRH(c),
+    updateCargoRH: (id: string, u: Partial<CargoRH>) => SchoolStore.updateCargoRH(id, u),
+    deleteCargoRH: (id: string) => SchoolStore.deleteCargoRH(id),
+    iniciarPausaPonto: (pontoId: string, tipo: PontoPausa['tipo'], motivo?: string) => SchoolStore.iniciarPausaPonto(pontoId, tipo, motivo),
+    finalizarPausaPonto: (pontoId: string, pausaId: string) => SchoolStore.finalizarPausaPonto(pontoId, pausaId),
+    fecharPontoColaborador: (pontoId: string, realEndTime?: string, notes?: string) => SchoolStore.fecharPontoColaborador(pontoId, realEndTime, notes),
+    cloudState: SchoolStore.getCloudState(),
+    bootstrapFromCloud: () => SchoolStore.bootstrapFromCloud(),
+    pushToCloud: (options?: { silent?: boolean }) => SchoolStore.pushToCloud(options),
+    pullFromCloud: (nocache?: boolean) => SchoolStore.pullFromCloud(nocache),
+    getFullDatabaseSnapshot: () => SchoolStore.getFullDatabaseSnapshot(),
+    applyDatabaseSnapshot: (raw: Record<string, any>) => SchoolStore.applyDatabaseSnapshot(raw),
+    setAuthCollections: (
+      payload: { userAccounts?: UserAccount[]; inviteLinks?: InviteLinkRecord[] },
+      skipCloudSync = true
+    ) => SchoolStore.setAuthCollections(payload, skipCloudSync),
   };
 }
 

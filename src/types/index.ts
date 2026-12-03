@@ -396,6 +396,8 @@ export interface StudyMaterial {
   description: string;
   fileType: 'PDF' | 'Link' | 'Audio' | 'Video';
   fileUrl: string;
+  downloadUrl?: string;
+  driveFileId?: string;
   uploadDate: string;
   uploadedBy: string;
 }
@@ -439,15 +441,53 @@ export interface NotificationItem {
   link?: string;
 }
 
+export type AccountStatus = 'pendente' | 'ativo' | 'bloqueado' | 'rejeitado';
+
 export interface UserProfile {
   id: string;
   name: string;
   email: string;
+  phone?: string;
   role: 'master' | 'secretaria' | 'comercial' | 'marketing' | 'professor' | 'aluno' | 'familia';
   avatar: string;
   teacherId?: string;
   studentId?: string;
   linkedStudentIds?: string[];
+  colaboradorId?: string;
+}
+
+export interface UserAccount {
+  id: string;
+  name: string;
+  email: string;
+  phone?: string;
+  role: UserProfile['role'];
+  requestedRole?: UserProfile['role'];
+  status: AccountStatus;
+  avatar?: string;
+  teacherId?: string;
+  studentId?: string;
+  linkedStudentIds?: string[];
+  colaboradorId?: string;
+  inviteCodeUsed?: string;
+  accessNotes?: string;
+  createdAt: string;
+  approvedAt?: string;
+  approvedBy?: string;
+}
+
+export interface InviteLinkRecord {
+  id: string;
+  code: string;
+  label: string;
+  defaultRole: UserProfile['role'];
+  allowRoleSelection: boolean;
+  requiresApproval: boolean;
+  createdBy: string;
+  createdAt: string;
+  expiresAt?: string;
+  active: boolean;
+  usageCount: number;
 }
 
 export interface SchoolInfo {
@@ -461,6 +501,7 @@ export interface SchoolInfo {
   state: string;
   directorName: string;
   pedagogicalCoordinator: string;
+  logoUrl?: string;
 }
 
 export type LeadStage =
@@ -562,6 +603,8 @@ export interface CourseAssignment {
   maxScore: number;
   attachmentName?: string;
   attachmentUrl?: string;
+  downloadUrl?: string;
+  driveFileId?: string;
   allowFileUpload: boolean;
   createdAt: string;
 }
@@ -578,6 +621,8 @@ export interface StudentSubmission {
   textContent?: string;
   fileName?: string;
   fileUrl?: string;
+  downloadUrl?: string;
+  driveFileId?: string;
   externalLink?: string;
   status: 'Pendente' | 'Corrigido';
   score?: number;
@@ -624,5 +669,91 @@ export interface SchoolCalendarEvent {
   isRecurring?: boolean;
   audience?: 'todos' | 'turma' | 'professores' | 'responsaveis';
   createdAt?: string;
+}
+
+export interface CargoRH {
+  id: string;
+  title: string;
+  department: 'Pedagógico' | 'Comercial' | 'Secretaria' | 'Financeiro' | 'Direção' | 'Marketing' | 'Operacional & Manutenção' | 'Geral';
+  contractModels: ('CLT' | 'PJ' | 'Horista' | 'Freelancer' | 'Estágio')[];
+  suggestedSalaryOrRate?: number;
+  rateType?: 'mensal' | 'hora' | 'diaria';
+  description?: string;
+  active: boolean;
+}
+
+export interface PontoPausa {
+  id: string;
+  tipo: 'Almoço' | 'Lanche' | 'Médico' | 'Serviço Externo' | 'Outros';
+  startTime: string; // HH:mm
+  endTime?: string; // HH:mm
+  durationMinutes?: number;
+  motivo?: string;
+}
+
+export interface Colaborador {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  cpf: string;
+  rg?: string;
+  birthDate?: string;
+  role: 'master' | 'secretaria' | 'comercial' | 'marketing' | 'professor' | 'coordenador' | 'financeiro' | 'operacional';
+  jobTitle: string;
+  department: 'Pedagógico' | 'Comercial' | 'Secretaria' | 'Financeiro' | 'Direção' | 'Marketing' | 'Operacional & Manutenção' | 'Geral';
+  contractType: 'CLT' | 'PJ' | 'Horista' | 'Freelancer' | 'Estágio';
+  baseSalary?: number;
+  hourlyRate?: number;
+  weeklyHours?: number;
+  hireDate: string;
+  status: 'Ativo' | 'Férias' | 'Afastado' | 'Desligado';
+  avatar?: string;
+  teacherId?: string;
+  userProfileId?: string;
+  paymentDay?: '5º dia útil' | '01' | '05' | '10' | '15' | '30';
+  pixKey?: string;
+  bankInfo?: string;
+  notes?: string;
+}
+
+export interface PontoRecord {
+  id: string;
+  colaboradorId: string;
+  colaboradorNome: string;
+  date: string;
+  tipo: 'aula_turma' | 'manual' | 'escola_presencial';
+  classId?: string;
+  className?: string;
+  startTime: string; // HH:mm
+  expectedEndTime?: string; // HH:mm
+  realEndTime?: string; // HH:mm
+  durationMinutes: number;
+  status: 'em_andamento' | 'finalizado' | 'ajustado_gestor';
+  discountMinutes: number;
+  discountReason?: string;
+  adjustedBy?: string;
+  adjustedAt?: string;
+  latitude?: number;
+  longitude?: number;
+  locationName?: string;
+  locationStatus?: 'Escola Confirmada' | 'GPS Registrado' | 'Local Externo' | 'Sem Localização';
+  pausas?: PontoPausa[];
+  notes?: string;
+}
+
+export interface OcorrenciaRH {
+  id: string;
+  colaboradorId: string;
+  colaboradorNome: string;
+  date: string;
+  type: 'Falta' | 'Atraso' | 'Atestado Médico' | 'Advertência' | 'Hora Extra' | 'Elogio';
+  description: string;
+  hoursOrMinutes?: string;
+  isAbonado: boolean;
+  deductFromPayroll: boolean;
+  documentUrl?: string;
+  status: 'Pendente' | 'Aprovado' | 'Recusado';
+  registeredBy: string;
 }
 

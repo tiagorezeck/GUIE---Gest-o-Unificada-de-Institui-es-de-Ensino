@@ -1,6 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Camera, Upload, QrCode, X, Check, Smartphone, Video, Link as LinkIcon, Image as ImageIcon } from 'lucide-react';
 import { toast } from 'sonner';
+import { saveMediaOfflineFirst } from '../../services/offlineStorage';
+import { ResolvedImage } from '../shared/ResolvedImage';
 
 interface Props {
   currentPhoto?: string;
@@ -62,7 +64,7 @@ export function StudentPhotoModal({ currentPhoto, initialTab = 'webcam', onSaveP
     }
   };
 
-  const captureSnapshot = () => {
+  const captureSnapshot = async () => {
     if (videoRef.current && canvasRef.current) {
       const video = videoRef.current;
       const canvas = canvasRef.current;
@@ -72,23 +74,30 @@ export function StudentPhotoModal({ currentPhoto, initialTab = 'webcam', onSaveP
       if (ctx) {
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
         const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
-        setPhoto(dataUrl);
-        toast.success('Foto capturada com sucesso pela câmera!');
+        const saved = await saveMediaOfflineFirst(dataUrl, 'imagens', {
+          customName: `aluno_webcam_${Date.now()}.jpg`,
+        });
+        setPhoto(saved.url);
+        toast.success(
+          saved.uploadedToDrive
+            ? 'Foto capturada e salva no Google Drive (/Imagens)!'
+            : 'Foto capturada na pasta offline e agendada para envio ao Drive!'
+        );
       }
     }
   };
 
   // Handle file upload
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const result = reader.result as string;
-        setPhoto(result);
-        toast.success('Arquivo carregado com sucesso!');
-      };
-      reader.readAsDataURL(file);
+      const saved = await saveMediaOfflineFirst(file, 'imagens');
+      setPhoto(saved.url);
+      toast.success(
+        saved.uploadedToDrive
+          ? 'Foto enviada para o Google Drive (/Imagens)!'
+          : 'Foto salva na pasta offline e agendada para envio ao Drive!'
+      );
     }
   };
 
@@ -130,12 +139,12 @@ export function StudentPhotoModal({ currentPhoto, initialTab = 'webcam', onSaveP
         <div className="p-4 flex flex-col items-center justify-center border-b border-slate-100 bg-slate-50/70">
           <div className="w-28 h-28 rounded-full border-4 border-white shadow-md overflow-hidden bg-slate-200 flex items-center justify-center relative group">
             {photo ? (
-              <img
+              <ResolvedImage
                 src={photo}
                 alt="Aluno"
                 className="w-full h-full object-cover"
                 onError={() => {
-                  toast.error('Erro ao carregar prévia da imagem da URL.');
+                  toast.error('Erro ao carregar prévia da imagem.');
                 }}
               />
             ) : (

@@ -33,7 +33,15 @@ import {
   AlertCircle,
   Paperclip,
   PenTool,
+  Upload,
+  RefreshCw,
+  FolderOpen,
+  Loader2,
 } from 'lucide-react';
+import { toast } from 'sonner';
+import { DriveFileEntry } from '../../services/driveDatabase';
+import { googleAppsScriptService } from '../../services/googleAppsScriptService';
+import { downloadFileSmart, useResolvedMediaUrl } from '../../services/offlineStorage';
 
 interface Props {
   student: Student;
@@ -85,7 +93,78 @@ export const PortalAluno: React.FC<Props> = ({
   const [submissionType, setSubmissionType] = useState<'text' | 'file' | 'mixed'>('mixed');
   const [textContent, setTextContent] = useState('');
   const [fileName, setFileName] = useState('');
+  const [fileUrl, setFileUrl] = useState('');
+  const [downloadUrl, setDownloadUrl] = useState('');
+  const [driveFileId, setDriveFileId] = useState('');
   const [externalLink, setExternalLink] = useState('');
+  const [uploadingSubmissionFile, setUploadingSubmissionFile] = useState(false);
+
+  // Direct Drive files discovery (Apostilas & Exercicios)
+  const [driveApostilas, setDriveApostilas] = useState<DriveFileEntry[]>([]);
+  const [driveExercicios, setDriveExercicios] = useState<DriveFileEntry[]>([]);
+  const [loadingDriveLibrary, setLoadingDriveLibrary] = useState(false);
+
+  const resolvedStudentPhoto = useResolvedMediaUrl(student.photoUrl);
+
+  const refreshDriveLibrary = async () => {
+    if (!googleAppsScriptService.isConfigured() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      return;
+    }
+    setLoadingDriveLibrary(true);
+    try {
+      const [aposRes, exRes] = await Promise.all([
+        googleAppsScriptService.listCategoryFiles('apostilas'),
+        googleAppsScriptService.listCategoryFiles('exercicios'),
+      ]);
+      setDriveApostilas(aposRes.files || []);
+      setDriveExercicios(exRes.files || []);
+    } finally {
+      setLoadingDriveLibrary(false);
+    }
+  };
+
+  React.useEffect(() => {
+    refreshDriveLibrary().catch(() => {});
+  }, []);
+
+  const handleDirectDownload = async (opts: {
+    fileUrl?: string;
+    downloadUrl?: string;
+    driveFileId?: string;
+    fileName?: string;
+  }) => {
+    const res = await downloadFileSmart(opts);
+    if (res.ok) {
+      toast.success(res.message || `Download iniciado: ${opts.fileName || 'arquivo'}`);
+    } else {
+      toast.info(res.message || 'Nenhum anexo vinculado no Drive para este item.');
+    }
+  };
+
+  const handleUploadSubmissionFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingSubmissionFile(true);
+    const toastId = toast.loading(`Salvando entrega "${file.name}"...`);
+    try {
+      const res = await googleAppsScriptService.uploadFileToDrive(file, 'correcoes');
+      setFileName(res.fileName || file.name);
+      setFileUrl(res.fileUrl || '');
+      setDownloadUrl(res.downloadUrl || '');
+      setDriveFileId(res.fileId || '');
+      toast.dismiss(toastId);
+      if (res.queuedOffline) {
+        toast.info('Salvo na pasta offline! Será enviado ao Drive automaticamente quando a internet voltar.');
+      } else {
+        toast.success('Arquivo salvo direto na pasta /Correcoes do Google Drive!');
+      }
+    } catch (err: any) {
+      toast.dismiss(toastId);
+      toast.error(err?.message || 'Erro ao anexar arquivo.');
+    } finally {
+      setUploadingSubmissionFile(false);
+    }
+  };
 
   const studentDocRequests = documentRequests.filter((d) => d.studentId === student.id);
   const studentClass = classes.find((c) => c.id === student.classId);
@@ -122,8 +201,8 @@ export const PortalAluno: React.FC<Props> = ({
     e.preventDefault();
     if (!selectedAssignmentForSub) return;
 
-    if (!textContent.trim() && !externalLink.trim()) {
-      alert('Por favor, informe a resposta em texto ou um link/arquivo.');
+    if (!textContent.trim() && !externalLink.trim() && !fileUrl.trim()) {
+      toast.error('Informe a resposta em texto, anexe um arquivo ou informe um link.');
       return;
     }
 
@@ -136,12 +215,18 @@ export const PortalAluno: React.FC<Props> = ({
       submissionType,
       textContent: textContent.trim(),
       fileName: fileName.trim() || undefined,
+      fileUrl: fileUrl.trim() || undefined,
+      downloadUrl: downloadUrl.trim() || undefined,
+      driveFileId: driveFileId.trim() || undefined,
       externalLink: externalLink.trim() || undefined,
     });
 
     setSelectedAssignmentForSub(null);
     setTextContent('');
     setFileName('');
+    setFileUrl('');
+    setDownloadUrl('');
+    setDriveFileId('');
     setExternalLink('');
   };
 
@@ -152,7 +237,7 @@ export const PortalAluno: React.FC<Props> = ({
         <div className="flex items-center space-x-4">
           <img
             src={
-              student.photoUrl ||
+              resolvedStudentPhoto ||
               `https://ui-avatars.com/api/?name=${encodeURIComponent(student.name)}&background=4f46e5&color=fff`
             }
             alt={student.name}
@@ -358,16 +443,31 @@ export const PortalAluno: React.FC<Props> = ({
                           <h4 className="font-bold text-slate-900 text-base">{assignment.title}</h4>
                           <p className="text-xs text-slate-600 leading-relaxed">{assignment.description}</p>
 
-                          {assignment.attachmentUrl && (
-                            <div className="pt-1">
+                          {assignment.attachmentUrl && assignment.attachmentUrl !== '#' && (
+                            <div className="pt-1.5 flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleDirectDownload({
+                                    fileUrl: assignment.attachmentUrl,
+                                    downloadUrl: assignment.downloadUrl,
+                                    driveFileId: assignment.driveFileId,
+                                    fileName: assignment.attachmentName || assignment.title,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold transition"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Baixar Exercício ({assignment.attachmentName || 'Drive'})</span>
+                              </button>
                               <a
                                 href={assignment.attachmentUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="inline-flex items-center gap-1.5 text-xs text-indigo-600 hover:text-indigo-800 font-semibold"
+                                className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-indigo-700 font-medium"
                               >
-                                <Paperclip className="w-3.5 h-3.5" />
-                                <span>{assignment.attachmentName || 'Material / Exercício Anexo pelo Professor'}</span>
+                                <ExternalLink className="w-3.5 h-3.5" />
+                                <span>Abrir no Drive</span>
                               </a>
                             </div>
                           )}
@@ -458,6 +558,66 @@ export const PortalAluno: React.FC<Props> = ({
                 })}
               </div>
             )}
+
+            {/* Arquivos Diretos da Pasta /Exercicios no Google Drive */}
+            <div className="pt-4 border-t border-slate-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FolderOpen className="w-4 h-4 text-emerald-600" />
+                  <h4 className="font-bold text-xs uppercase tracking-wider text-slate-700">
+                    Pasta Direta do Google Drive (/Exercicios)
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => refreshDriveLibrary()}
+                  disabled={loadingDriveLibrary}
+                  className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingDriveLibrary ? 'animate-spin' : ''}`} />
+                  <span>Atualizar do Drive</span>
+                </button>
+              </div>
+
+              {driveExercicios.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  {googleAppsScriptService.isConfigured()
+                    ? 'Nenhum arquivo adicional encontrado na pasta /Exercicios do Drive.'
+                    : 'Motor Google Drive aguardando configuração em Configurações > Banco de Dados.'}
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  {driveExercicios.map((f) => (
+                    <div
+                      key={f.id}
+                      className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-900 truncate">{f.name}</p>
+                        <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                          {(f.size / 1024).toFixed(1)} KB • Drive /Exercicios
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleDirectDownload({
+                            fileUrl: f.url,
+                            downloadUrl: f.downloadUrl,
+                            driveFileId: f.id,
+                            fileName: f.name,
+                          })
+                        }
+                        className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Baixar</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -477,31 +637,127 @@ export const PortalAluno: React.FC<Props> = ({
 
         {/* MATERIAIS */}
         {activeTab === 'materiais' && (
-          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
-            <h3 className="font-bold text-sm text-slate-900">Biblioteca Digital & Materiais de Estudo</h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-              {classMaterials.length === 0 ? (
-                <p className="text-slate-400 col-span-2">Nenhum material postado recentemente.</p>
-              ) : (
-                classMaterials.map((mat) => (
-                  <div key={mat.id} className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
-                    <div className="space-y-1">
-                      <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 font-bold rounded text-[10px]">
-                        {mat.fileType}
-                      </span>
-                      <h4 className="font-bold text-slate-900 text-sm mt-1">{mat.title}</h4>
-                      <p className="text-slate-500">{mat.description}</p>
-                      <p className="text-[11px] text-slate-400">Postado por {mat.uploadedBy} em {mat.uploadDate}</p>
+          <div className="space-y-6">
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900">Biblioteca Digital & Apostilas da Turma</h3>
+                  <p className="text-xs text-slate-500">
+                    Baixe apostilas e arquivos diretamente da pasta do Google Drive ou do cofre offline.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => refreshDriveLibrary()}
+                  disabled={loadingDriveLibrary}
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingDriveLibrary ? 'animate-spin' : ''}`} />
+                  <span>Puxar do Google Drive</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                {classMaterials.length === 0 ? (
+                  <p className="text-slate-400 col-span-2">Nenhum material postado para esta turma recentemente.</p>
+                ) : (
+                  classMaterials.map((mat) => (
+                    <div key={mat.id} className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 font-bold rounded text-[10px]">
+                          {mat.fileType}
+                        </span>
+                        <h4 className="font-bold text-slate-900 text-sm mt-1 truncate">{mat.title}</h4>
+                        <p className="text-slate-500">{mat.description}</p>
+                        <p className="text-[11px] text-slate-400">Postado por {mat.uploadedBy} em {mat.uploadDate}</p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDirectDownload({
+                              fileUrl: mat.fileUrl,
+                              downloadUrl: mat.downloadUrl,
+                              driveFileId: mat.driveFileId,
+                              fileName: mat.title,
+                            })
+                          }
+                          className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap"
+                          title="Baixar direto do Google Drive"
+                        >
+                          <Download className="w-4 h-4" />
+                          <span>Baixar</span>
+                        </button>
+                      </div>
                     </div>
-                    <button
-                      onClick={() => alert(`Baixando arquivo: ${mat.title}`)}
-                      className="p-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition"
-                      title="Baixar Material"
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Arquivos Diretos da Pasta /Apostilas no Google Drive */}
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FolderOpen className="w-4 h-4 text-emerald-600" />
+                  <h4 className="font-bold text-sm text-slate-900">
+                    Acervo Direto do Google Drive (/Apostilas)
+                  </h4>
+                </div>
+                <span className="text-xs font-mono tabular-nums text-slate-500">
+                  {driveApostilas.length} arquivo(s)
+                </span>
+              </div>
+
+              {driveApostilas.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  {googleAppsScriptService.isConfigured()
+                    ? 'Nenhum arquivo publicado na pasta /Apostilas do Google Drive no momento.'
+                    : 'Conecte o motor Google Drive para listar apostilas diretamente da nuvem.'}
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  {driveApostilas.map((file) => (
+                    <div
+                      key={file.id}
+                      className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-3"
                     >
-                      <Download className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-bold text-slate-900 truncate">{file.name}</p>
+                        <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                          {(file.size / 1024).toFixed(1)} KB • Atualizado em{' '}
+                          {new Date(file.lastUpdated).toLocaleDateString('pt-BR')}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDirectDownload({
+                              fileUrl: file.url,
+                              downloadUrl: file.downloadUrl,
+                              driveFileId: file.id,
+                              fileName: file.name,
+                            })
+                          }
+                          className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Baixar do Drive</span>
+                        </button>
+                        <a
+                          href={file.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="p-2 bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 rounded-lg"
+                          title="Visualizar no Google Drive"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           </div>
@@ -795,24 +1051,40 @@ export const PortalAluno: React.FC<Props> = ({
               {(submissionType === 'file' || submissionType === 'mixed') && (
                 <div className="space-y-3">
                   <div>
-                    <label className="block font-medium text-slate-700 mb-1">Link Externo do Trabalho (Google Drive, GitHub, Canva, PDF)</label>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      Enviar Arquivo para Pasta /Correcoes (Drive ou Offline)
+                    </label>
+                    <label className="flex items-center justify-center gap-2 p-3 border-2 border-dashed border-slate-300 hover:border-indigo-400 rounded-xl bg-slate-50 cursor-pointer transition">
+                      {uploadingSubmissionFile ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                          <span className="text-indigo-700 font-semibold">Salvando arquivo...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="w-4 h-4 text-indigo-600" />
+                          <span className="font-semibold text-slate-700">
+                            {fileName ? `Selecionado: ${fileName}` : 'Escolher PDF, DOCX, ZIP ou Imagem do Dispositivo'}
+                          </span>
+                        </>
+                      )}
+                      <input
+                        type="file"
+                        className="hidden"
+                        accept=".pdf,.doc,.docx,.xlsx,.pptx,.png,.jpg,.jpeg,.zip"
+                        onChange={handleUploadSubmissionFile}
+                      />
+                    </label>
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Link Externo do Trabalho (Opcional)</label>
                     <input
                       type="url"
                       value={externalLink}
                       onChange={(e) => setExternalLink(e.target.value)}
                       placeholder="https://drive.google.com/file/d/..."
                       className="w-full border border-slate-300 rounded-xl p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-medium text-slate-700 mb-1">Nome de Identificação do Arquivo</label>
-                    <input
-                      type="text"
-                      value={fileName}
-                      onChange={(e) => setFileName(e.target.value)}
-                      placeholder="Ex: Trabalho_Ingles_Modulo1.pdf"
-                      className="w-full border border-slate-300 rounded-xl p-2.5 outline-none"
                     />
                   </div>
                 </div>

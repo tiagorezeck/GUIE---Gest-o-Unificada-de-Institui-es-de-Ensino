@@ -1,3 +1,31 @@
+import { GLOBAL_GAS_CONFIG } from '../config/gasConfig';
+
+export type DriveFolderCategory =
+  | 'imagens'
+  | 'documentos'
+  | 'contratos'
+  | 'boletos'
+  | 'apostilas'
+  | 'exercicios'
+  | 'correcoes'
+  | 'midia';
+
+export interface DriveFoldersMap {
+  root?: string;
+  rootUrl?: string;
+  dataUrl?: string;
+  backupUrl?: string;
+  arquivosUrl?: string;
+  imagensUrl?: string;
+  documentosUrl?: string;
+  contratosUrl?: string;
+  boletosUrl?: string;
+  apostilasUrl?: string;
+  exerciciosUrl?: string;
+  correcoesUrl?: string;
+  mediaUrl?: string;
+}
+
 export interface DriveEngineConfig {
   webappUrl: string;
   apiToken?: string;
@@ -5,91 +33,552 @@ export interface DriveEngineConfig {
   syncStatus?: 'connected' | 'syncing' | 'error' | 'disconnected';
   lastSyncTimestamp?: number;
   lastMessage?: string;
+  spreadsheetName?: string;
+  spreadsheetUrl?: string;
+  spreadsheetId?: string;
+  exportXlsxUrl?: string;
+  folders?: DriveFoldersMap;
+  securedWithToken?: boolean;
+  version?: string;
+}
+
+export interface RuntimeServerConfig {
+  webappUrl: string;
+  hasToken: boolean;
+  autoSync: boolean;
+  source: 'env' | 'server-config' | 'global' | 'none';
+  hydrated: boolean;
+}
+
+export interface SavedDriveProfile {
+  id: string;
+  label: string;
+  webappUrl: string;
+  apiToken?: string;
+  spreadsheetName?: string;
+  spreadsheetUrl?: string;
+  exportXlsxUrl?: string;
+  updatedAt: number;
+}
+
+export interface DriveFileEntry {
+  id: string;
+  name: string;
+  folder?: string;
+  category?: string;
+  isRoot?: boolean;
+  isSpreadsheet?: boolean;
+  mimeType?: string;
+  size: number;
+  lastUpdated: number;
+  url: string;
+  downloadUrl?: string;
+}
+
+export function extractDriveFileId(rawUrl?: string): string | null {
+  if (!rawUrl) return null;
+  const str = String(rawUrl).trim();
+  const dMatch = str.match(/\/file\/d\/([A-Za-z0-9_-]{10,})/);
+  if (dMatch) return dMatch[1];
+  const idMatch = str.match(/[?&]id=([A-Za-z0-9_-]{10,})/);
+  if (idMatch) return idMatch[1];
+  return null;
+}
+
+export function buildDriveDownloadUrl(urlOrId?: string): string | null {
+  if (!urlOrId) return null;
+  const str = String(urlOrId).trim();
+  if (!str || str === '#') return null;
+  const id = /^[A-Za-z0-9_-]{15,}$/.test(str) ? str : extractDriveFileId(str);
+  if (id) {
+    return `https://drive.google.com/uc?export=download&id=${id}`;
+  }
+  return str;
 }
 
 const CONFIG_KEY = 'guie_drive_engine_config_v2';
+const LEGACY_URL_KEY = 'sistema_escolar_apps_script_url';
+const SAVED_DRIVES_KEY = 'sistema_escolar_saved_drives_v1';
+
+let runtimeConfigState: RuntimeServerConfig = {
+  webappUrl: normalizeGasUrl(GLOBAL_GAS_CONFIG.WEBAPP_URL),
+  hasToken: Boolean(GLOBAL_GAS_CONFIG.API_TOKEN),
+  autoSync: GLOBAL_GAS_CONFIG.AUTO_SYNC,
+  source: GLOBAL_GAS_CONFIG.WEBAPP_URL ? 'global' : 'none',
+  hydrated: false,
+};
+
+const configListeners = new Set<() => void>();
+const runtimeListeners = new Set<() => void>();
+
+function notifyConfigListeners() {
+  configListeners.forEach((cb) => cb());
+}
+
+function notifyRuntimeListeners() {
+  runtimeListeners.forEach((cb) => cb());
+}
+
+export function normalizeGasUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  return trimmed.replace(/\/macros\/u\/\d+\/s\//i, '/macros/s/');
+}
+
+export function extractGasDeploymentId(rawUrl: string): string | null {
+  const normalized = normalizeGasUrl(rawUrl);
+  const match = normalized.match(/^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]+)\/exec$/i);
+  return match ? match[1] : null;
+}
+
+export function validateGasUrlClient(rawUrl: string): {
+  valid: boolean;
+  normalizedUrl: string;
+  error?: string;
+} {
+  const normalized = normalizeGasUrl(rawUrl);
+  if (!normalized) {
+    return { valid: false, normalizedUrl: '', error: 'Informe a URL do Web App do Google Apps Script.' };
+  }
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.protocol !== 'https:') {
+      return { valid: false, normalizedUrl: normalized, error: 'A URL deve iniciar com https://' };
+    }
+    if (!['script.google.com', 'script.googleusercontent.com'].includes(parsed.hostname.toLowerCase())) {
+      return { valid: false, normalizedUrl: normalized, error: 'A URL deve pertencer a script.google.com.' };
+    }
+    const lower = parsed.pathname.toLowerCase();
+    if (lower.endsWith('/dev')) {
+      return {
+        valid: false,
+        normalizedUrl: normalized,
+        error: 'URL /dev não funciona em produção. Faça uma Nova Implantação e copie a URL terminada em /exec.',
+      };
+    }
+    if (lower.includes('/edit') || lower.includes('/library/')) {
+      return {
+        valid: false,
+        normalizedUrl: normalized,
+        error: 'Este é o link do editor/biblioteca. Cole a URL pública do Web App terminada em /exec.',
+      };
+    }
+    if (parsed.hostname.toLowerCase() === 'script.google.com' && !extractGasDeploymentId(normalized)) {
+      return {
+        valid: false,
+        normalizedUrl: normalized,
+        error: 'Formato esperado: https://script.google.com/macros/s/.../exec',
+      };
+    }
+    return { valid: true, normalizedUrl: normalized };
+  } catch {
+    return { valid: false, normalizedUrl: normalized, error: 'Formato de URL inválido.' };
+  }
+}
+
+export function subscribeDriveConfig(listener: () => void): () => void {
+  configListeners.add(listener);
+  return () => configListeners.delete(listener);
+}
+
+export function subscribeRuntimeConfig(listener: () => void): () => void {
+  runtimeListeners.add(listener);
+  return () => runtimeListeners.delete(listener);
+}
+
+export function getRuntimeServerConfig(): RuntimeServerConfig {
+  return runtimeConfigState;
+}
+
+export async function hydrateRuntimeConfig(): Promise<RuntimeServerConfig> {
+  try {
+    const res = await fetch('/api/runtime-config', { cache: 'no-store' });
+    if (res.ok) {
+      const json = await res.json();
+      const serverUrl = normalizeGasUrl(json.webappUrl || '');
+      runtimeConfigState = {
+        webappUrl: serverUrl || normalizeGasUrl(GLOBAL_GAS_CONFIG.WEBAPP_URL),
+        hasToken: Boolean(json.hasToken || GLOBAL_GAS_CONFIG.API_TOKEN),
+        autoSync: json.autoSync !== false,
+        source: serverUrl ? (json.source || 'env') : (GLOBAL_GAS_CONFIG.WEBAPP_URL ? 'global' : 'none'),
+        hydrated: true,
+      };
+      notifyRuntimeListeners();
+      return runtimeConfigState;
+    }
+  } catch {
+    // Fallback offline/estático
+  }
+  runtimeConfigState = { ...runtimeConfigState, hydrated: true };
+  notifyRuntimeListeners();
+  return runtimeConfigState;
+}
 
 export function getDriveConfig(): DriveEngineConfig {
   try {
     const saved = localStorage.getItem(CONFIG_KEY);
-    if (saved) return JSON.parse(saved);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      const legacyUrl = localStorage.getItem(LEGACY_URL_KEY) || '';
+      const effectiveUrl = normalizeGasUrl(parsed.webappUrl || legacyUrl || runtimeConfigState.webappUrl || '');
+      return {
+        webappUrl: effectiveUrl,
+        apiToken: parsed.apiToken || GLOBAL_GAS_CONFIG.API_TOKEN || '',
+        autoSync: parsed.autoSync !== undefined ? Boolean(parsed.autoSync) : GLOBAL_GAS_CONFIG.AUTO_SYNC,
+        syncStatus: parsed.syncStatus || (effectiveUrl ? 'disconnected' : 'disconnected'),
+        lastSyncTimestamp: parsed.lastSyncTimestamp,
+        lastMessage: parsed.lastMessage,
+        spreadsheetName: parsed.spreadsheetName,
+        spreadsheetUrl: parsed.spreadsheetUrl,
+        spreadsheetId: parsed.spreadsheetId,
+        exportXlsxUrl: parsed.exportXlsxUrl,
+        folders: parsed.folders,
+        securedWithToken: parsed.securedWithToken,
+        version: parsed.version,
+      };
+    }
   } catch {
     // ignore
   }
+
+  const legacyUrl = normalizeGasUrl(localStorage.getItem(LEGACY_URL_KEY) || runtimeConfigState.webappUrl || '');
   return {
-    webappUrl: '',
-    apiToken: '',
-    autoSync: false,
+    webappUrl: legacyUrl,
+    apiToken: GLOBAL_GAS_CONFIG.API_TOKEN || '',
+    autoSync: GLOBAL_GAS_CONFIG.AUTO_SYNC,
     syncStatus: 'disconnected',
   };
 }
 
+export function getEffectiveDriveUrl(): string {
+  const localCfg = getDriveConfig();
+  return normalizeGasUrl(localCfg.webappUrl || runtimeConfigState.webappUrl || GLOBAL_GAS_CONFIG.WEBAPP_URL || '');
+}
+
+export function isCloudActive(): boolean {
+  const cfg = getDriveConfig();
+  const url = getEffectiveDriveUrl();
+  if (!url) return false;
+  const check = validateGasUrlClient(url);
+  return check.valid && cfg.autoSync !== false;
+}
+
 export function saveDriveConfig(config: Partial<DriveEngineConfig>): DriveEngineConfig {
   const current = getDriveConfig();
-  const updated = { ...current, ...config };
+  const nextUrl =
+    config.webappUrl !== undefined ? normalizeGasUrl(config.webappUrl) : current.webappUrl;
+  const updated: DriveEngineConfig = {
+    ...current,
+    ...config,
+    webappUrl: nextUrl,
+  };
   try {
     localStorage.setItem(CONFIG_KEY, JSON.stringify(updated));
+    if (nextUrl) {
+      localStorage.setItem(LEGACY_URL_KEY, nextUrl);
+    } else if (config.webappUrl === '') {
+      localStorage.removeItem(LEGACY_URL_KEY);
+    }
   } catch (e) {
     console.error('Failed to save drive config', e);
   }
+  notifyConfigListeners();
   return updated;
 }
 
-export const executeDriveRequest = async (payload: {
-  targetUrl: string;
-  action: string;
-  data?: any;
+export async function saveServerConfigOnBackend(payload: {
+  webappUrl?: string;
   apiToken?: string;
-  fileName?: string;
-}) => {
-  if (!payload.targetUrl || !payload.targetUrl.trim()) {
-    throw new Error('URL do WebApp Google Apps Script não configurada.');
-  }
-
-  const res = await fetch('/api/drive-proxy', {
+  autoSync?: boolean;
+}) {
+  const res = await fetch('/api/server-config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
+  const json = await res.json();
+  if (!res.ok || json.status === 'error') {
+    throw new Error(json.message || 'Falha ao salvar configuração no servidor.');
+  }
+  await hydrateRuntimeConfig();
+  return json;
+}
 
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Erro na comunicação HTTP (${res.status}): ${errText}`);
+export const executeDriveRequest = async (payload: {
+  targetUrl?: string;
+  action: string;
+  data?: any;
+  apiToken?: string;
+  fileName?: string;
+  nocache?: boolean;
+  extra?: Record<string, any>;
+}) => {
+  const effectiveUrl = normalizeGasUrl(payload.targetUrl || getEffectiveDriveUrl());
+  if (!effectiveUrl) {
+    throw new Error('URL do WebApp Google Apps Script não configurada.');
   }
 
-  const data = await res.json();
-  if (data.status === 'error' || data.status === 'unauthorized') {
-    throw new Error(data.message || 'Falha na comunicação com o Google Drive / Apps Script.');
+  const check = validateGasUrlClient(effectiveUrl);
+  if (!check.valid) {
+    throw new Error(check.error || 'URL do Google Apps Script inválida.');
+  }
+
+  const localCfg = getDriveConfig();
+  const effectiveToken = payload.apiToken !== undefined ? payload.apiToken : localCfg.apiToken;
+
+  const res = await fetch('/api/drive-proxy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...(payload.extra || {}),
+      targetUrl: check.normalizedUrl,
+      action: payload.action,
+      data: payload.data,
+      apiToken: effectiveToken || undefined,
+      fileName: payload.fileName,
+      nocache: payload.nocache,
+    }),
+  });
+
+  const text = await res.text();
+  let data: any;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(`Resposta inválida do proxy (${res.status}): ${text.slice(0, 180)}`);
+  }
+
+  if (!res.ok || data.status === 'error' || data.status === 'unauthorized') {
+    throw new Error(data.message || `Falha na comunicação HTTP (${res.status}) com o Google Apps Script.`);
   }
   return data;
 };
 
 // 1. Testar Conexão / Ping
-export const testDriveConnection = async (url: string, token?: string) => {
-  return executeDriveRequest({ targetUrl: url, action: 'ping', apiToken: token });
+export const testDriveConnection = async (url?: string, token?: string) => {
+  const res = await executeDriveRequest({
+    targetUrl: url,
+    action: 'ping',
+    apiToken: token,
+  });
+
+  saveDriveConfig({
+    ...(url ? { webappUrl: url } : {}),
+    ...(token !== undefined ? { apiToken: token } : {}),
+    syncStatus: 'connected',
+    lastSyncTimestamp: Date.now(),
+    lastMessage: res.message,
+    spreadsheetName: res.spreadsheetName,
+    spreadsheetUrl: res.spreadsheetUrl,
+    spreadsheetId: res.spreadsheetId,
+    exportXlsxUrl: res.exportXlsxUrl,
+    folders: res.folders || undefined,
+    securedWithToken: Boolean(res.securedWithToken),
+    version: res.version,
+  });
+
+  return res;
 };
 
 // 2. Sincronizar / Salvar no Google Drive e Sheets
-export const pushToGoogleDrive = async (url: string, dbData: any, token?: string) => {
-  return executeDriveRequest({ targetUrl: url, action: 'save', data: dbData, apiToken: token });
+export const pushToGoogleDrive = async (url: string | undefined, dbData: any, token?: string) => {
+  const res = await executeDriveRequest({
+    targetUrl: url,
+    action: 'save',
+    data: dbData,
+    apiToken: token,
+  });
+
+  saveDriveConfig({
+    syncStatus: 'connected',
+    lastSyncTimestamp: Date.now(),
+    lastMessage: res.message,
+    spreadsheetName: res.spreadsheetName,
+    spreadsheetUrl: res.spreadsheetUrl,
+    spreadsheetId: res.spreadsheetId,
+    exportXlsxUrl: res.exportXlsxUrl,
+  });
+
+  return res;
 };
 
 // 3. Puxar dados da Nuvem
-export const fetchFromGoogleDrive = async (url: string, token?: string) => {
-  return executeDriveRequest({ targetUrl: url, action: 'get', apiToken: token });
+export const fetchFromGoogleDrive = async (
+  url?: string,
+  token?: string,
+  options?: { nocache?: boolean }
+) => {
+  const res = await executeDriveRequest({
+    targetUrl: url,
+    action: 'get',
+    apiToken: token,
+    nocache: Boolean(options?.nocache),
+  });
+
+  saveDriveConfig({
+    syncStatus: 'connected',
+    lastSyncTimestamp: Date.now(),
+    spreadsheetName: res.spreadsheetName,
+    spreadsheetUrl: res.spreadsheetUrl,
+    spreadsheetId: res.spreadsheetId,
+    exportXlsxUrl: res.exportXlsxUrl,
+  });
+
+  return res;
 };
 
-// 4. Listar arquivos e checkpoints do Drive
-export const listDriveFiles = async (url: string, token?: string) => {
-  return executeDriveRequest({ targetUrl: url, action: 'list_files', apiToken: token });
+// 4. Listar arquivos, checkpoints e pastas categorizadas do Drive
+export const listDriveFiles = async (
+  url?: string,
+  token?: string,
+  folderFilter?: DriveFolderCategory | 'database' | 'backups' | 'all'
+): Promise<{ files: DriveFileEntry[]; folders?: DriveFoldersMap }> => {
+  const res = await executeDriveRequest({
+    targetUrl: url,
+    action: 'list_files',
+    apiToken: token,
+    extra: folderFilter && folderFilter !== 'all' ? { folder: folderFilter } : undefined,
+  });
+  if (res?.folders) {
+    saveDriveConfig({ folders: { ...getDriveConfig().folders, ...res.folders } });
+  }
+  return res;
 };
 
-// 5. Criar Checkpoint Manual no Drive
-export const createDriveCheckpoint = async (url: string, dbData: any, token?: string) => {
-  return executeDriveRequest({ targetUrl: url, action: 'create_checkpoint', data: dbData, apiToken: token });
+// 5. Baixar conteúdo de arquivo / checkpoint específico
+export const fetchDriveFileContent = async (url: string | undefined, fileName: string, token?: string) => {
+  return executeDriveRequest({ targetUrl: url, action: 'get_file', fileName, apiToken: token });
 };
 
-// 6. Restaurar Checkpoint como Root
-export const restoreDriveCheckpoint = async (url: string, fileName: string, token?: string) => {
+// 6. Criar Checkpoint Manual no Drive
+export const createDriveCheckpoint = async (
+  url: string | undefined,
+  dbData?: any,
+  token?: string,
+  label?: string
+) => {
+  return executeDriveRequest({
+    targetUrl: url,
+    action: 'create_checkpoint',
+    data: dbData,
+    apiToken: token,
+    extra: label ? { label } : undefined,
+  });
+};
+
+// 7. Restaurar Checkpoint como Root
+export const restoreDriveCheckpoint = async (url: string | undefined, fileName: string, token?: string) => {
   return executeDriveRequest({ targetUrl: url, action: 'set_as_root', fileName, apiToken: token });
 };
+
+// 8. Definir ou alterar API_SECRET diretamente no Google Apps Script
+export const configureDriveApiSecret = async (
+  url: string | undefined,
+  newSecret: string,
+  currentSecret?: string
+) => {
+  const res = await executeDriveRequest({
+    targetUrl: url,
+    action: 'SET_API_SECRET',
+    apiToken: currentSecret || '',
+    extra: { newSecret, currentSecret: currentSecret || '' },
+  });
+
+  saveDriveConfig({
+    apiToken: newSecret,
+    securedWithToken: Boolean(res.securedWithToken),
+    lastMessage: res.message,
+  });
+  return res;
+};
+
+// 9. Upload de arquivo/mídia para qualquer pasta categorizada do Google Drive via proxy
+export const uploadFileToGoogleDrive = async (
+  url: string | undefined,
+  payload: {
+    folder: DriveFolderCategory;
+    fileName: string;
+    mimeType: string;
+    base64Data: string;
+  },
+  token?: string
+) => {
+  return executeDriveRequest({
+    targetUrl: url,
+    action: 'uploadFile',
+    apiToken: token,
+    extra: payload,
+  });
+};
+
+// 10. Perfis de Conexões Salvas (Multi-planilha / Multi-unidade)
+export function getSavedDrives(): SavedDriveProfile[] {
+  try {
+    const raw = localStorage.getItem(SAVED_DRIVES_KEY);
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveAndPinDriveProfile(profile: {
+  label: string;
+  webappUrl: string;
+  apiToken?: string;
+  spreadsheetName?: string;
+  spreadsheetUrl?: string;
+  exportXlsxUrl?: string;
+}): SavedDriveProfile[] {
+  const normalizedUrl = normalizeGasUrl(profile.webappUrl);
+  const existing = getSavedDrives();
+  const existingIdx = existing.findIndex((p) => normalizeGasUrl(p.webappUrl) === normalizedUrl);
+
+  const entry: SavedDriveProfile = {
+    id: existingIdx >= 0 ? existing[existingIdx].id : `drv-${Date.now()}`,
+    label: profile.label.trim() || profile.spreadsheetName || 'Banco Google Drive',
+    webappUrl: normalizedUrl,
+    apiToken: profile.apiToken || '',
+    spreadsheetName: profile.spreadsheetName,
+    spreadsheetUrl: profile.spreadsheetUrl,
+    exportXlsxUrl: profile.exportXlsxUrl,
+    updatedAt: Date.now(),
+  };
+
+  if (existingIdx >= 0) {
+    existing[existingIdx] = entry;
+  } else {
+    existing.unshift(entry);
+  }
+
+  try {
+    localStorage.setItem(SAVED_DRIVES_KEY, JSON.stringify(existing));
+  } catch {
+    // ignore
+  }
+  return existing;
+}
+
+export function selectSavedDriveProfile(id: string): DriveEngineConfig | null {
+  const found = getSavedDrives().find((p) => p.id === id);
+  if (!found) return null;
+  return saveDriveConfig({
+    webappUrl: found.webappUrl,
+    apiToken: found.apiToken || '',
+    spreadsheetName: found.spreadsheetName,
+    spreadsheetUrl: found.spreadsheetUrl,
+    exportXlsxUrl: found.exportXlsxUrl,
+    autoSync: true,
+  });
+}
+
+export function removeSavedDriveProfile(id: string): SavedDriveProfile[] {
+  const next = getSavedDrives().filter((p) => p.id !== id);
+  try {
+    localStorage.setItem(SAVED_DRIVES_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}

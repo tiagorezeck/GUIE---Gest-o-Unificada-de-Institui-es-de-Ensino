@@ -70,6 +70,15 @@ export const AreaHeaderBar: React.FC<Props> = ({
       accentColor: 'border-rose-500 text-rose-600',
     },
     {
+      id: 'rh',
+      label: 'Time',
+      route: '/rh',
+      icon: UserCheck,
+      badge: 'Ponto & Colaboradores',
+      roles: ['master', 'secretaria'],
+      accentColor: 'border-cyan-500 text-cyan-600',
+    },
+    {
       id: 'aluno',
       label: 'Portal do Aluno',
       route: '/aluno',
