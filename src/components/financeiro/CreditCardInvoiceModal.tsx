@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { FinancialAccount, Transaction } from '../../types';
 import { X, CreditCard, Calendar, CheckCircle2, DollarSign, ArrowRight, AlertCircle } from 'lucide-react';
+import { toast } from 'sonner';
 
 interface Props {
   isOpen: boolean;
@@ -40,11 +41,11 @@ export const CreditCardInvoiceModal: React.FC<Props> = ({
 
   const handleExecutePayment = () => {
     if (!sourceAccountId) {
-      alert('Selecione uma conta bancária de débito para liquidar a fatura.');
+      toast.warning('Selecione uma conta bancária de débito para liquidar a fatura.');
       return;
     }
     if (amountToPay <= 0) {
-      alert('O valor a pagar deve ser maior que zero.');
+      toast.warning('O valor a pagar deve ser maior que zero.');
       return;
     }
     onSettleInvoice(cardAccount.id, sourceAccountId, amountToPay, paymentDate);

@@ -16,6 +16,7 @@ import {
   CheckCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { ConfirmDialog } from '../../shared/ConfirmDialog';
 
 interface Props {
   students: Student[];
@@ -47,6 +48,7 @@ export const StudentsTab: React.FC<Props> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [classFilter, setClassFilter] = useState<string>('all');
+  const [studentPendingDelete, setStudentPendingDelete] = useState<Student | null>(null);
 
   const today = new Date().toISOString().split('T')[0];
 
@@ -82,13 +84,7 @@ export const StudentsTab: React.FC<Props> = ({
   });
 
   const handleDeleteConfirm = (student: Student) => {
-    if (
-      window.confirm(
-        `Tem certeza de que deseja remover o(a) aluno(a) ${student.name}? Esta ação não pode ser desfeita.`
-      )
-    ) {
-      onDeleteStudent(student.id);
-    }
+    setStudentPendingDelete(student);
   };
 
   const handleToggleStatus = (student: Student) => {
@@ -328,6 +324,22 @@ export const StudentsTab: React.FC<Props> = ({
           </table>
         </div>
       </div>
+      <ConfirmDialog
+        open={Boolean(studentPendingDelete)}
+        title="Remover aluno"
+        message={
+          studentPendingDelete
+            ? `Tem certeza de que deseja remover o(a) aluno(a) ${studentPendingDelete.name}? Esta ação não pode ser desfeita.`
+            : ''
+        }
+        confirmLabel="Remover aluno"
+        variant="danger"
+        onConfirm={() => {
+          if (studentPendingDelete) onDeleteStudent(studentPendingDelete.id);
+          setStudentPendingDelete(null);
+        }}
+        onCancel={() => setStudentPendingDelete(null)}
+      />
     </div>
   );
 };

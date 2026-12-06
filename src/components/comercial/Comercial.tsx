@@ -771,7 +771,7 @@ export const Comercial: React.FC<Props> = ({
                                         student.name,
                                         student.phone,
                                         student.email,
-                                        `Olá ${student.name}! Tudo bem? Sou do setor de atendimento da LearnUp.`
+                                        `Olá ${student.name}! Tudo bem? Sou do setor de atendimento da escola.`
                                       )
                                     }
                                     className="p-1 rounded-md bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-600 transition shadow-2xs"
@@ -935,7 +935,7 @@ export const Comercial: React.FC<Props> = ({
                                         lead.name,
                                         lead.phone,
                                         lead.email,
-                                        `Olá ${lead.name}! Tudo bem? Sou da equipe comercial da LearnUp e gostaria de tirar suas dúvidas sobre o curso de ${lead.courseOfInterest}.`
+                                        `Olá ${lead.name}! Tudo bem? Sou da equipe comercial e gostaria de tirar suas dúvidas sobre o curso de ${lead.courseOfInterest}.`
                                       )
                                     }
                                     className="p-1 rounded-md bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-600 transition shadow-2xs"

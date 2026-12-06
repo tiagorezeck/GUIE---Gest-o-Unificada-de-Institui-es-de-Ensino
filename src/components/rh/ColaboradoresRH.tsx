@@ -43,7 +43,8 @@ import {
   CargoRH, 
   PontoPausa,
   PontoAdjustmentRequest,
-  SchoolInfo 
+  SchoolInfo,
+  FinancialAccount,
 } from '../../types';
 import { maskCPF, maskPhone, formatCurrencyBRL } from '../../utils/masks';
 import {
@@ -56,6 +57,7 @@ import { ReciboDocenteModal } from './ReciboDocenteModal';
 import { attachPatchTargetToQueuedMedia, saveMediaOfflineFirst } from '../../services/offlineStorage';
 import { ResolvedImage } from '../shared/ResolvedImage';
 import { DigitalSignaturePad } from '../shared/DigitalSignaturePad';
+import { ConfirmDialog } from '../shared/ConfirmDialog';
 
 interface ColaboradoresRHProps {
   colaboradores: Colaborador[];
@@ -102,6 +104,13 @@ interface ColaboradoresRHProps {
     }
   ) => void;
   onOpenStandalonePonto?: () => void;
+  financialAccounts?: FinancialAccount[];
+  onPostPayrollToFinance?: (
+    monthRef: string,
+    totalAmount: number,
+    description: string,
+    contaId?: string
+  ) => { ok: boolean; alreadyPosted?: boolean };
 }
 
 export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
@@ -111,16 +120,16 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   ocorrenciasRH,
   cargosRH = [],
   schoolInfo = {
-    name: 'LearnUp Idiomas & Cursos Livres',
-    cnpj: '18.942.312/0001-45',
-    razaoSocial: 'LearnUp Educação e Treinamento Ltda',
-    phone: '(11) 3845-9200',
-    email: 'contato@learnupescola.com.br',
-    address: 'Av. Paulista, 1420 - Bela Vista',
-    city: 'São Paulo',
-    state: 'SP',
-    directorName: 'Roberto Fernandes',
-    pedagogicalCoordinator: 'Profa. Mariana Dias Ribeiro',
+    name: 'GUIE - Sistema Escolar',
+    cnpj: '',
+    razaoSocial: 'GUIE Educação e Gestão Escolar',
+    phone: '',
+    email: '',
+    address: '',
+    city: '',
+    state: '',
+    directorName: 'Direção Geral',
+    pedagogicalCoordinator: 'Coordenação Pedagógica',
   },
   classes,
   currentUser,
@@ -141,8 +150,21 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   onUpdateSchoolInfo,
   onReviewPontoAdjustment,
   onOpenStandalonePonto,
+  financialAccounts = [],
+  onPostPayrollToFinance,
 }) => {
   const [activeTab, setActiveTab] = useState<'colaboradores' | 'pontos' | 'fechamento' | 'ocorrencias' | 'cargos'>('colaboradores');
+  const [payrollAccountId, setPayrollAccountId] = useState<string>(
+    () => financialAccounts.find((a) => a.type !== 'cartao_credito')?.id || ''
+  );
+  const [confirmState, setConfirmState] = useState<{
+    open: boolean;
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    variant?: 'danger' | 'warning' | 'default';
+    onConfirm: () => void;
+  }>({ open: false, title: '', message: '', onConfirm: () => {} });
 
   // Filtros Colaboradores
   const [searchColab, setSearchColab] = useState('');
@@ -1039,10 +1061,18 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                           </button>
                           <button
                             onClick={() => {
-                              if (confirm(`Deseja realmente remover ${colab.name} da equipe?`)) {
-                                onDeleteColaborador(colab.id);
-                                toast.success('Colaborador removido.');
-                              }
+                              setConfirmState({
+                                open: true,
+                                title: 'Remover colaborador',
+                                message: `Deseja realmente remover ${colab.name} da equipe?`,
+                                confirmLabel: 'Remover',
+                                variant: 'danger',
+                                onConfirm: () => {
+                                  onDeleteColaborador(colab.id);
+                                  toast.success('Colaborador removido.');
+                                  setConfirmState((prev) => ({ ...prev, open: false }));
+                                },
+                              });
                             }}
                             className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-50 transition"
                             title="Remover Colaborador"
@@ -1549,7 +1579,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 </p>
               </div>
 
-              <div className="flex items-center space-x-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <label className="text-xs font-bold text-indigo-900">Mês de Apuração:</label>
                 <input
                   type="month"
@@ -1559,6 +1589,94 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 />
               </div>
             </div>
+
+            {(() => {
+              const activeStaff = colaboradores.filter((c) => c.status !== 'Desligado');
+              const totalFixos = activeStaff
+                .filter((c) => c.contractType !== 'Horista' && c.contractType !== 'Freelancer')
+                .reduce((acc, c) => acc + Number(c.baseSalary || 0), 0);
+              const totalHoristas = colaboradoresDocentes.reduce((acc, doc) => {
+                const mins = pontos
+                  .filter((p) => p.colaboradorId === doc.id && p.date.startsWith(fechamentoMes))
+                  .reduce((s, p) => s + p.durationMinutes, 0);
+                const hrs = Number((mins / 60).toFixed(2));
+                const rate = doc.hourlyRate || 50;
+                return acc + Number((hrs * rate).toFixed(2));
+              }, 0);
+              const totalFolhaMes = Number((totalFixos + totalHoristas).toFixed(2));
+              const bankAccounts = financialAccounts.filter((a) => a.type !== 'cartao_credito');
+
+              return (
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-4 bg-emerald-50/70 rounded-2xl border border-emerald-200">
+                  <div className="flex flex-wrap items-center gap-6 text-xs">
+                    <div>
+                      <span className="text-emerald-800 block font-medium">Salários Fixos (Ativos)</span>
+                      <strong className="text-slate-900 text-sm font-mono">{formatCurrencyBRL(totalFixos)}</strong>
+                    </div>
+                    <div>
+                      <span className="text-emerald-800 block font-medium">Docentes / Horistas ({fechamentoMes})</span>
+                      <strong className="text-slate-900 text-sm font-mono">{formatCurrencyBRL(totalHoristas)}</strong>
+                    </div>
+                    <div>
+                      <span className="text-emerald-900 block font-bold">Total da Folha ({fechamentoMes})</span>
+                      <strong className="text-emerald-700 text-base font-extrabold font-mono">
+                        {formatCurrencyBRL(totalFolhaMes)}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {onPostPayrollToFinance && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {bankAccounts.length > 0 && (
+                        <select
+                          value={payrollAccountId}
+                          onChange={(e) => setPayrollAccountId(e.target.value)}
+                          className="px-3 py-2 bg-white border border-emerald-200 rounded-xl text-xs font-semibold text-slate-800"
+                          title="Conta bancária de saída"
+                        >
+                          {bankAccounts.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.nome || acc.label}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <button
+                        type="button"
+                        disabled={totalFolhaMes <= 0}
+                        onClick={() => {
+                          setConfirmState({
+                            open: true,
+                            title: 'Lançar Folha no Financeiro',
+                            message: `Confirmar o lançamento da folha de pagamento de ${fechamentoMes} no valor total de ${formatCurrencyBRL(totalFolhaMes)} como despesa confirmada?\n\nFixos: ${formatCurrencyBRL(totalFixos)} • Horistas/Docentes: ${formatCurrencyBRL(totalHoristas)}`,
+                            confirmLabel: 'Lançar Folha',
+                            variant: 'default',
+                            onConfirm: () => {
+                              const res = onPostPayrollToFinance(
+                                fechamentoMes,
+                                totalFolhaMes,
+                                `Folha de Pagamento ${fechamentoMes} (${activeStaff.length} colaboradores)`,
+                                payrollAccountId || undefined
+                              );
+                              if (res.alreadyPosted) {
+                                toast.warning(`A folha de ${fechamentoMes} já foi lançada anteriormente no Financeiro.`);
+                              } else if (res.ok) {
+                                toast.success(`Folha de ${fechamentoMes} (${formatCurrencyBRL(totalFolhaMes)}) lançada no Financeiro!`);
+                              }
+                              setConfirmState((prev) => ({ ...prev, open: false }));
+                            },
+                          });
+                        }}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition"
+                      >
+                        <DollarSign className="w-4 h-4" />
+                        <span>Lançar Folha no Financeiro</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Tabela de Colaboradores Docentes / Freelancers */}
             <div className="overflow-x-auto border border-slate-200 rounded-2xl">
@@ -1716,10 +1834,18 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                     </span>
                     <button
                       onClick={() => {
-                        if (confirm('Deseja excluir esta ocorrência?')) {
-                          onDeleteOcorrenciaRH(oc.id);
-                          toast.success('Ocorrência removida.');
-                        }
+                        setConfirmState({
+                          open: true,
+                          title: 'Excluir ocorrência',
+                          message: 'Deseja excluir esta ocorrência de RH?',
+                          confirmLabel: 'Excluir',
+                          variant: 'danger',
+                          onConfirm: () => {
+                            onDeleteOcorrenciaRH(oc.id);
+                            toast.success('Ocorrência removida.');
+                            setConfirmState((prev) => ({ ...prev, open: false }));
+                          },
+                        });
                       }}
                       className="text-slate-400 hover:text-rose-600"
                     >
@@ -1762,10 +1888,18 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                       {onDeleteCargoRH && (
                         <button
                           onClick={() => {
-                            if (confirm(`Deseja remover o cargo "${cargo.title}"?`)) {
-                              onDeleteCargoRH(cargo.id);
-                              toast.success('Cargo removido da estrutura.');
-                            }
+                            setConfirmState({
+                              open: true,
+                              title: 'Remover cargo',
+                              message: `Deseja remover o cargo "${cargo.title}"?`,
+                              confirmLabel: 'Remover',
+                              variant: 'danger',
+                              onConfirm: () => {
+                                onDeleteCargoRH(cargo.id);
+                                toast.success('Cargo removido da estrutura.');
+                                setConfirmState((prev) => ({ ...prev, open: false }));
+                              },
+                            });
                           }}
                           className="text-slate-400 hover:text-rose-600"
                         >
@@ -2550,7 +2684,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                   durationMinutes: totalMin,
                   status: 'finalizado',
                   discountMinutes: 0,
-                  locationName: 'Sede LearnUp - Registro Manual',
+                  locationName: `Sede ${schoolInfo?.name || 'GUIE'} - Registro Manual`,
                   locationStatus: 'Escola Confirmada',
                   notes: manualNotes,
                 });
@@ -2792,6 +2926,16 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
           onClose={() => setReciboTargetColab(null)}
         />
       )}
+
+      <ConfirmDialog
+        open={confirmState.open}
+        title={confirmState.title}
+        message={confirmState.message}
+        confirmLabel={confirmState.confirmLabel}
+        variant={confirmState.variant}
+        onConfirm={confirmState.onConfirm}
+        onCancel={() => setConfirmState((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 };

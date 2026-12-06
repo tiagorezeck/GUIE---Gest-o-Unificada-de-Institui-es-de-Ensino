@@ -16,6 +16,7 @@ import {
   Save,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { ConfirmDialog } from '../../shared/ConfirmDialog';
 
 interface Props {
   classes: ClassItem[];
@@ -44,6 +45,7 @@ export const ClassesTab: React.FC<Props> = ({
 }) => {
   const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id || '');
   const [editingClass, setEditingClass] = useState<ClassItem | null>(null);
+  const [classPendingDelete, setClassPendingDelete] = useState<ClassItem | null>(null);
 
   // Edit form state
   const [editName, setEditName] = useState('');
@@ -249,11 +251,7 @@ export const ClassesTab: React.FC<Props> = ({
                 <span>Editar Turma</span>
               </button>
               <button
-                onClick={() => {
-                  if (window.confirm(`Excluir a turma ${selectedClass.name}?`)) {
-                    onDeleteClass(selectedClass.id);
-                  }
-                }}
+                onClick={() => setClassPendingDelete(selectedClass)}
                 className="px-3 py-1.5 text-xs text-rose-600 hover:bg-rose-50 border border-rose-200 rounded-lg flex items-center space-x-1.5 transition"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -481,6 +479,18 @@ export const ClassesTab: React.FC<Props> = ({
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(classPendingDelete)}
+        title="Excluir turma"
+        message={classPendingDelete ? `Deseja excluir a turma "${classPendingDelete.name}"?` : ''}
+        confirmLabel="Excluir turma"
+        variant="danger"
+        onConfirm={() => {
+          if (classPendingDelete) onDeleteClass(classPendingDelete.id);
+          setClassPendingDelete(null);
+        }}
+        onCancel={() => setClassPendingDelete(null)}
+      />
     </div>
   );
 };

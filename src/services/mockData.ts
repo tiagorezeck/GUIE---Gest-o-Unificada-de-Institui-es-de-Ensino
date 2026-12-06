@@ -38,11 +38,11 @@ import {
 } from '../types';
 
 export const INITIAL_SCHOOL_INFO: SchoolInfo = {
-  name: 'LearnUp Idiomas & Cursos Livres',
+  name: 'GUIE - Escola de Idiomas & Cursos',
   cnpj: '18.942.312/0001-45',
-  razaoSocial: 'LearnUp Educação e Treinamento Ltda',
+  razaoSocial: 'GUIE Educação e Treinamento Ltda',
   phone: '(11) 3845-9200',
-  email: 'contato@learnupescola.com.br',
+  email: 'contato@guieescola.com.br',
   address: 'Av. Paulista, 1420 - Bela Vista',
   city: 'São Paulo',
   state: 'SP',
@@ -2203,7 +2203,7 @@ export const INITIAL_PONTOS: PontoRecord[] = [
     discountMinutes: 0,
     latitude: -23.5614,
     longitude: -46.6558,
-    locationName: 'Sede LearnUp - Av. Paulista, 1420',
+    locationName: 'Sede GUIE - Av. Paulista, 1420',
     locationStatus: 'Escola Confirmada',
     notes: 'Aula regular ministrada com sucesso.',
   },
@@ -2226,7 +2226,7 @@ export const INITIAL_PONTOS: PontoRecord[] = [
     adjustedAt: '2026-10-25T09:30:00Z',
     latitude: -23.5614,
     longitude: -46.6558,
-    locationName: 'Sede LearnUp - Av. Paulista, 1420',
+    locationName: 'Sede GUIE - Av. Paulista, 1420',
     locationStatus: 'Escola Confirmada',
     notes: 'Ajustado conforme monitoramento de presença em sala.',
   },
@@ -2246,7 +2246,7 @@ export const INITIAL_PONTOS: PontoRecord[] = [
     discountMinutes: 0,
     latitude: -23.5613,
     longitude: -46.6557,
-    locationName: 'Sede LearnUp - Av. Paulista, 1420',
+    locationName: 'Sede GUIE - Av. Paulista, 1420',
     locationStatus: 'Escola Confirmada',
     notes: 'Substituição de aula - Workshop de Conversação de Sábado.',
   },
@@ -2264,7 +2264,7 @@ export const INITIAL_PONTOS: PontoRecord[] = [
     discountMinutes: 0,
     latitude: -23.5615,
     longitude: -46.6559,
-    locationName: 'Sede LearnUp - Av. Paulista, 1420',
+    locationName: 'Sede GUIE - Av. Paulista, 1420',
     locationStatus: 'Escola Confirmada',
     pausas: [
       {
@@ -2292,7 +2292,7 @@ export const INITIAL_PONTOS: PontoRecord[] = [
     discountMinutes: 0,
     latitude: -23.5614,
     longitude: -46.6558,
-    locationName: 'Sede LearnUp - Recepção & Portaria',
+    locationName: 'Sede GUIE - Recepção & Portaria',
     locationStatus: 'Escola Confirmada',
     pausas: [
       {

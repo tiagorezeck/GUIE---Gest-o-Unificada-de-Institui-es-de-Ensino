@@ -287,6 +287,13 @@ export interface ContractTemplate {
   description: string;
   presentationText: string;
   clauses: ContractClause[];
+  includeFichaMatricula?: boolean;
+  headerSubtitle?: string;
+  fichaStudentSectionTitle?: string;
+  fichaCourseSectionTitle?: string;
+  fichaPaymentSectionTitle?: string;
+  paymentNotesText?: string;
+  closingNoteText?: string;
   isDefault: boolean;
   version: number;
   updatedAt: string;
@@ -300,6 +307,13 @@ export interface ContractTemplateVersion {
   title: string;
   presentationText: string;
   clauses: ContractClause[];
+  includeFichaMatricula?: boolean;
+  headerSubtitle?: string;
+  fichaStudentSectionTitle?: string;
+  fichaCourseSectionTitle?: string;
+  fichaPaymentSectionTitle?: string;
+  paymentNotesText?: string;
+  closingNoteText?: string;
   savedAt: string;
   savedBy: string;
   changeSummary?: string;
@@ -381,7 +395,11 @@ export interface GuieSignContractRecord {
   otpValidation?: GuieSignOtpLog;
   finalPdfHash: string;
   finalPdfBase64?: string;
+  finalPdfUrl?: string;
+  finalPdfDriveFileId?: string;
   certificatePdfBase64?: string;
+  certificatePdfUrl?: string;
+  certificatePdfDriveFileId?: string;
   emailLogs: GuieSignEmailLog[];
   completedAt: string;
 }
@@ -464,6 +482,7 @@ export interface Contract {
   }>;
   guieSign?: GuieSignContractRecord;
   hashValidation?: string;
+  classScheduleOverride?: string;
   notes?: string;
   createdAt?: string;
   createdBy?: string;
@@ -911,4 +930,25 @@ export interface PontoAdjustmentRequest {
   reviewNotes?: string;
 }
 
+export interface RbacRolePermission {
+  dashboard: boolean;
+  secretaria: boolean;
+  adm: boolean;
+  financeiro: boolean;
+  comercial: boolean;
+  marketing: boolean;
+  professores: boolean;
+  rh: boolean;
+  ponto: boolean;
+  calendario: boolean;
+  aluno: boolean;
+  familia: boolean;
+  configuracoes: boolean;
+}
 
+export interface RbacConfig {
+  permissions: Record<string, Partial<RbacRolePermission>>;
+  enabledModules: Record<string, boolean>;
+  updatedAt?: string;
+  updatedBy?: string;
+}

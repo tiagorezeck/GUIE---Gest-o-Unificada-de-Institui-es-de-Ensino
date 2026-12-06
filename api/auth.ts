@@ -12,6 +12,7 @@ import {
   resolveEffectiveServerConfig,
   validateGasUrl,
 } from './_driveUtils';
+import { getSessionSigningKey } from './_sessionUtils';
 
 type UserRole =
   | 'master'
@@ -118,11 +119,7 @@ if (!g.__learnupAuthStore) {
 }
 
 function getSigningKey(): string {
-  return (
-    process.env.SESSION_SECRET ||
-    process.env.DRIVE_API_SECRET ||
-    String(g.__learnupAuthSecret)
-  );
+  return getSessionSigningKey();
 }
 
 function normalizeEmail(email: string): string {
@@ -611,7 +608,11 @@ async function loadAuthState(options?: {
     const drivePasskeys: StoredPasskey[] = Array.isArray(rawDriveCreds.__passkeys_v1)
       ? rawDriveCreds.__passkeys_v1
       : [];
+    const driveDeviceTokens: StoredDeviceToken[] = Array.isArray(rawDriveCreds.__device_tokens_v1)
+      ? rawDriveCreds.__device_tokens_v1
+      : [];
     delete rawDriveCreds.__passkeys_v1;
+    delete rawDriveCreds.__device_tokens_v1;
 
     const passkeyMap = new Map<string, StoredPasskey>();
     for (const pk of local.passkeys || []) {
@@ -621,11 +622,24 @@ async function loadAuthState(options?: {
       if (pk?.id) passkeyMap.set(pk.id, pk);
     }
 
+    const nowMs = Date.now();
+    const deviceMap = new Map<string, StoredDeviceToken>();
+    for (const dt of local.deviceTokens || []) {
+      if (dt?.tokenHash && new Date(dt.expiresAt).getTime() > nowMs) {
+        deviceMap.set(dt.tokenHash, dt);
+      }
+    }
+    for (const dt of driveDeviceTokens) {
+      if (dt?.tokenHash && new Date(dt.expiresAt).getTime() > nowMs) {
+        deviceMap.set(dt.tokenHash, dt);
+      }
+    }
+
     const merged: AuthStoreData = {
       userAccounts: mergeAccountArrays(driveUsers, local.userAccounts),
       inviteLinks: mergeInviteArrays(driveInvites, local.inviteLinks),
       credentials: { ...local.credentials, ...(rawDriveCreds as AuthStoreData['credentials']) },
-      deviceTokens: Array.isArray(local.deviceTokens) ? local.deviceTokens : [],
+      deviceTokens: Array.from(deviceMap.values()).slice(0, 60),
       passkeys: Array.from(passkeyMap.values()),
     };
 
@@ -654,18 +668,15 @@ async function persistAuthState(params: {
   }
 
   try {
-    let baseSnapshot = params.driveDbSnapshot;
-    if (!baseSnapshot) {
-      const freshDb = await forwardToGoogleAppsScript({
-        targetUrl: params.driveUrl,
-        action: 'get',
-        nocache: true,
-      });
-      baseSnapshot =
-        freshDb.status === 200 && freshDb.body?.data && typeof freshDb.body.data === 'object'
-          ? (freshDb.body.data as Record<string, any>)
-          : {};
-    }
+    const freshDb = await forwardToGoogleAppsScript({
+      targetUrl: params.driveUrl,
+      action: 'get',
+      nocache: true,
+    });
+    const baseSnapshot =
+      freshDb.status === 200 && freshDb.body?.data && typeof freshDb.body.data === 'object'
+        ? (freshDb.body.data as Record<string, any>)
+        : params.driveDbSnapshot || {};
 
     const nextSnapshot: Record<string, any> = {
       ...baseSnapshot,
@@ -687,13 +698,19 @@ async function persistAuthState(params: {
           type: params.newNotification.type,
           link: params.newNotification.link,
         },
-        ...existingNotifs,
+        ...existingNotifs.slice(0, 49),
       ];
     }
+
+    const nowMs = Date.now();
+    const activeDeviceTokens = (params.nextStore.deviceTokens || [])
+      .filter((t) => t?.tokenHash && new Date(t.expiresAt).getTime() > nowMs)
+      .slice(0, 60);
 
     const credPayload: Record<string, any> = {
       ...params.nextStore.credentials,
       __passkeys_v1: params.nextStore.passkeys || [],
+      __device_tokens_v1: activeDeviceTokens,
     };
 
     const [credSave, dbSave] = await Promise.all([
@@ -1526,7 +1543,7 @@ export default async function handler(req: any, res: any) {
       const { rpID, expectedOrigin } = resolveWebAuthnContext(req);
       const existing = (store.passkeys || []).filter((p) => p.userId === actor.id);
       const options = await generateRegistrationOptions({
-        rpName: 'Sistema Escolar LearnUp',
+        rpName: 'GUIE - Sistema Escolar',
         rpID,
         userName: actor.email || actor.name,
         userDisplayName: actor.name,

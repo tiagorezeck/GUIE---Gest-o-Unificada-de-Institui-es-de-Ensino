@@ -38,6 +38,9 @@ import {
 
 interface Props {
   parentUser: UserProfile;
+  isAdminPreview?: boolean;
+  schoolName?: string;
+  schoolPhone?: string;
   students: Student[];
   classes: ClassItem[];
   grades: GradeRecord[];
@@ -57,6 +60,9 @@ interface Props {
 
 export const PortalFamilia: React.FC<Props> = ({
   parentUser,
+  isAdminPreview = false,
+  schoolName = 'escola',
+  schoolPhone,
   students,
   classes,
   grades,
@@ -73,18 +79,61 @@ export const PortalFamilia: React.FC<Props> = ({
   onRequestDoc,
   onOpenContract,
 }) => {
-  // Find linked students for this parent
-  const linkedStudentIds = parentUser.linkedStudentIds || ['student-1', 'student-3'];
+  // Strictly resolve linked students (never expose unrelated students to family accounts)
+  const explicitLinkedIds = Array.isArray(parentUser.linkedStudentIds)
+    ? parentUser.linkedStudentIds.filter(Boolean)
+    : [];
+  const emailMatchedIds =
+    explicitLinkedIds.length === 0 && parentUser.email
+      ? students
+          .filter(
+            (s) =>
+              s.parent?.email &&
+              s.parent.email.trim().toLowerCase() === parentUser.email.trim().toLowerCase()
+          )
+          .map((s) => s.id)
+      : [];
+  const linkedStudentIds =
+    explicitLinkedIds.length > 0
+      ? explicitLinkedIds
+      : emailMatchedIds.length > 0
+      ? emailMatchedIds
+      : isAdminPreview
+      ? students.slice(0, 2).map((s) => s.id)
+      : [];
   const children = students.filter((s) => linkedStudentIds.includes(s.id));
 
-  const [selectedChildId, setSelectedChildId] = useState<string>(children[0]?.id || students[0]?.id);
+  const [selectedChildId, setSelectedChildId] = useState<string>(children[0]?.id || '');
   const [activeTab, setActiveTab] = useState<'academico' | 'tarefas' | 'financeiro' | 'contratos' | 'documentos' | 'avisos'>('academico');
   const [showDocModal, setShowDocModal] = useState(false);
   const [docType, setDocType] = useState('Declaração de Matrícula & Frequência');
   const [docNotes, setDocNotes] = useState('');
   const [previewDoc, setPreviewDoc] = useState<DocumentRequest | null>(null);
 
-  const currentChild = children.find((c) => c.id === selectedChildId) || children[0] || students[0];
+  if (children.length === 0) {
+    return (
+      <div className="max-w-xl mx-auto mt-10 bg-white rounded-3xl border border-slate-200 shadow-xs p-8 text-center space-y-3">
+        <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
+          <Users className="w-6 h-6" />
+        </div>
+        <h2 className="text-lg font-bold text-slate-900">
+          Conta ativa — aguardando vínculo de dependentes
+        </h2>
+        <p className="text-xs text-slate-600 leading-relaxed">
+          Olá, <strong>{parentUser.name}</strong>! Por segurança e privacidade, nenhum aluno é exibido automaticamente antes do vínculo oficial. Solicite à secretaria da{' '}
+          <strong>{schoolName}</strong> que associe o(s) aluno(s) à sua conta em{' '}
+          <em>Configurações → Usuários &amp; Acessos</em>.
+        </p>
+        {schoolPhone && (
+          <p className="text-xs font-mono text-indigo-700 pt-1">
+            Atendimento: {schoolPhone}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  const currentChild = children.find((c) => c.id === selectedChildId) || children[0];
   const childClass = classes.find((c) => c.id === currentChild?.classId);
   const childGrades = grades.filter((g) => g.studentId === currentChild?.id);
   const familyBillets = billets.filter((b) => linkedStudentIds.includes(b.studentId));
@@ -827,9 +876,9 @@ export const PortalFamilia: React.FC<Props> = ({
             <div className="p-8 space-y-6 text-slate-800 bg-slate-50/50">
               <div className="text-center border-b pb-4">
                 <h2 className="text-lg font-bold text-slate-900 uppercase tracking-wide">
-                  LearnUp Idiomas & Cursos Livres
+                  {schoolName || 'Secretaria Escolar — GUIE'}
                 </h2>
-                <p className="text-xs text-slate-500">Secretaria Escolar Geral • CNPJ 18.942.312/0001-45</p>
+                <p className="text-xs text-slate-500">Secretaria Escolar Geral • Documento Digital</p>
                 <div className="mt-4 inline-block px-3 py-1 bg-emerald-100 text-emerald-900 font-bold rounded-lg text-xs">
                   {previewDoc.docType}
                 </div>

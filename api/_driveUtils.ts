@@ -185,7 +185,16 @@ export async function forwardToGoogleAppsScript(params: {
   ).trim();
 
   const action = String(params.action || 'get').trim();
-  const isGetAction = ['ping', 'test', 'get', 'GET_DATABASE', 'list_files', 'get_file', 'get_credentials'].includes(action);
+  const isGetAction = [
+    'ping',
+    'test',
+    'get',
+    'GET_DATABASE',
+    'list_files',
+    'get_file',
+    'get_credentials',
+    'get_guie_sign',
+  ].includes(action);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 35000);

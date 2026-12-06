@@ -446,7 +446,7 @@ export async function pickLocalDesktopFolder(): Promise<{
       offlineRoot,
       'LEIA-ME_PASTA_OFFLINE.txt',
       [
-        'SISTEMA ESCOLAR / LEARNUP - PASTA OFFLINE DO DISPOSITIVO',
+        'GUIE - SISTEMA ESCOLAR - PASTA OFFLINE DO DISPOSITIVO',
         `Pasta vinculada: ${dirHandle.name}/${OFFLINE_ROOT_SUBFOLDER}`,
         `Criada/atualizada em: ${new Date().toLocaleString('pt-BR')}`,
         '',

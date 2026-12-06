@@ -1,6 +1,7 @@
 import React from 'react';
 import { User, MessageSquare, DollarSign, UserCheck, TrendingUp, Clock } from 'lucide-react';
 import { Lead } from '../../types';
+import { buildWhatsAppUrl, openExternalUrl } from '../../utils/externalLink';
 
 export interface CRMCardProps {
   item: Lead;
@@ -78,18 +79,12 @@ export const CRMCard: React.FC<CRMCardProps> = ({
 
   const handleWhatsApp = (e: React.MouseEvent) => {
     e.stopPropagation();
+    const defaultMsg = `Olá ${item.name}! Tudo bem? Sou da equipe comercial e gostaria de tirar suas dúvidas sobre o curso de ${item.courseOfInterest}.`;
     if (onOpenWhatsApp) {
-      onOpenWhatsApp(
-        item.name,
-        item.phone,
-        item.email,
-        `Olá ${item.name}! Tudo bem? Sou da equipe comercial da LearnUp e gostaria de tirar suas dúvidas sobre o curso de ${item.courseOfInterest}.`
-      );
+      onOpenWhatsApp(item.name, item.phone, item.email, defaultMsg);
     } else {
-      const cleanPhone = item.phone.replace(/\D/g, '');
-      if (cleanPhone) {
-        window.open(`https://wa.me/55${cleanPhone}`, '_blank');
-      }
+      const url = buildWhatsAppUrl(item.phone, defaultMsg);
+      if (url) openExternalUrl(url);
     }
   };
 

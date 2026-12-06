@@ -9,7 +9,7 @@ export interface PlaceholderInfo {
 
 export const CONTRACT_PLACEHOLDERS: PlaceholderInfo[] = [
   { tag: '{{contrato.numero}}', label: 'Número do Contrato', category: 'contrato', example: 'CTR-2026-0042' },
-  { tag: '{{empresa.nome}}', label: 'Nome / Razão Social da Escola', category: 'empresa', example: 'Escola de Idiomas & Tecnologia LearnUp' },
+  { tag: '{{empresa.nome}}', label: 'Nome / Razão Social da Escola', category: 'empresa', example: 'GUIE Escola de Idiomas & Tecnologia Ltda' },
   { tag: '{{empresa.cnpj}}', label: 'CNPJ da Escola', category: 'empresa', example: '12.345.678/0001-90' },
   { tag: '{{contratante.nome}}', label: 'Nome do Contratante / Responsável', category: 'contratante', example: 'Maria Helena de Oliveira' },
   { tag: '{{contratante.cpf_cnpj}}', label: 'CPF/CNPJ do Contratante', category: 'contratante', example: '211.345.678-90' },
@@ -30,11 +30,13 @@ export const CONTRACT_PLACEHOLDERS: PlaceholderInfo[] = [
   { tag: '{{representante_escola.nome}}', label: 'Representante Autorizado da Escola', category: 'empresa', example: 'Dr. Carlos Eduardo Guimarães' },
 
   // Marcadores complementares para Unidade/Foro e Ficha de Matrícula
-  { tag: '{{empresa.fantasia}}', label: 'Nome Fantasia / Unidade', category: 'empresa', example: 'LearnUp Barra Mansa' },
+  { tag: '{{empresa.fantasia}}', label: 'Nome Fantasia / Unidade', category: 'empresa', example: 'GUIE Unidade Centro' },
   { tag: '{{empresa.endereco}}', label: 'Endereço da Unidade', category: 'empresa', example: 'R. Dr. Mário Ramos, 273 - Centro' },
   { tag: '{{empresa.cidade}}', label: 'Cidade / Comarca da Escola', category: 'empresa', example: 'Barra Mansa' },
   { tag: '{{empresa.estado}}', label: 'Estado (UF) da Escola', category: 'empresa', example: 'RJ' },
   { tag: '{{empresa.telefone}}', label: 'Telefone da Unidade', category: 'empresa', example: '(24) 3322-4676' },
+  { tag: '{{empresa.email}}', label: 'E-mail Institucional da Escola', category: 'empresa', example: 'contato@escola.com.br' },
+  { tag: '{{empresa.diretor}}', label: 'Diretor / Responsável Legal da Escola', category: 'empresa', example: 'Prof. Roberto Fernandes' },
   { tag: '{{aluno.data_nascimento}}', label: 'Data de Nascimento do Aluno', category: 'aluno', example: '25/03/1974' },
   { tag: '{{aluno.profissao}}', label: 'Profissão do Aluno', category: 'aluno', example: 'Auxiliar de Saúde Bucal' },
   { tag: '{{aluno.cpf}}', label: 'CPF do Aluno', category: 'aluno', example: '106.251.907-85' },
@@ -81,6 +83,20 @@ export function escapeHtml(input: string): string {
     .replace(/'/g, '&#39;');
 }
 
+export const DEFAULT_FICHA_TEXTS = {
+  headerSubtitle: 'Educação Profissional & Idiomas',
+  fichaStudentSectionTitle: 'FICHA DE MATRÍCULA',
+  fichaCourseSectionTitle: 'CURSO CONTRATADO',
+  fichaPaymentSectionTitle: 'CONDIÇÕES DE PAGAMENTOS',
+  paymentNotesText:
+    'Pagamentos efetuados até a data do vencimento dos respectivos títulos terão um desconto adicional de {{contrato.desconto_pontualidade}}.\n' +
+    'MULTA POR ATRASO: 2% (dois por cento) sobre o valor total devido  |  JUROS DE MORA: 1% (um por cento ao mês)\n' +
+    '• Pagamentos efetuados por meio de cheque, dependerão de compensação bancária para a sua devida quitação, sendo certo que, caso haja a devolução de cheque no primeiro pagamento efetuado, considerar-se-á inexistente a matrícula efetuada pelo Aluno, perdendo o mesmo o direito de freqüentar as aulas.\n' +
+    'O Aluno e/ou Responsável Legal aceitam as condições e formas de pagamento acima indicadas, as quais foram negociadas diretamente com a secretaria desta Unidade {{empresa.fantasia}}, bem como se comprometem a dar integral cumprimento ao quanto estabelecido nesta ficha de matrícula.\n' +
+    'Declara ainda o Aluno e/ou Responsável serem verdadeiras as informações declinadas na presente, assim como, as assinaturas apostas ao final do instrumento, respondendo em caso de vício, fraude, inexatidão ou ilicitude, nas formas da lei.',
+  closingNoteText: '',
+};
+
 export interface ContractDataMap {
   schoolInfo: SchoolInfo;
   student: Student;
@@ -104,6 +120,11 @@ export interface ContractDataMap {
   workbooksCount?: number;
   materialPaymentMethod?: string;
   materialInstallments?: number;
+  customCourseName?: string;
+  customClassName?: string;
+  customScheduleTime?: string;
+  customNotes?: string;
+  resolvedLogoUrl?: string;
 }
 
 export function buildDataReplacementMap(data: ContractDataMap): Record<string, string> {
@@ -111,10 +132,11 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
   const contratanteName = isParentContract ? data.student.parent.name : data.student.name;
   const contratanteCpf = isParentContract ? data.student.parent.cpf : data.student.cpf;
 
-  const scheduleDays = data.classItem?.scheduleDays?.join(' e ') || 'Dias letivos regulamentares';
+  const scheduleDays = data.classItem?.scheduleDays?.join(' e ') || 'Conforme calendário da turma';
   const times = data.classItem?.scheduleTime?.split('-') || ['19:00', '20:30'];
   const startTime = times[0]?.trim() || '19:00';
   const endTime = times[1]?.trim() || '20:30';
+  const scheduleDisplay = data.customScheduleTime?.trim() || `${startTime} às ${endTime} horas`;
 
   const addr = data.student.address;
   const studentAddress = addr?.street
@@ -138,8 +160,8 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
     '{{contratante.nome}}': contratanteName,
     '{{contratante.cpf_cnpj}}': contratanteCpf || 'Não informado',
     '{{aluno.nome}}': data.student.name,
-    '{{curso.nome}}': data.student.courseName || data.course?.name || 'Curso Regular',
-    '{{plano.nome}}': data.student.className || data.classItem?.name || 'Turma Regular',
+    '{{curso.nome}}': data.customCourseName || data.student.courseName || data.course?.name || 'Curso Regular',
+    '{{plano.nome}}': data.customClassName || data.student.className || data.classItem?.name || 'Turma Regular',
     '{{contrato.valor_total}}': formatBRL(data.totalAmount),
     '{{contrato.valor_matricula}}': formatBRL(data.enrollmentFee || 0),
     '{{contrato.quantidade_parcelas}}': String(data.installments || 12),
@@ -153,12 +175,14 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
     '{{vendedor.nome}}': data.sellerName || 'Departamento Comercial',
     '{{representante_escola.nome}}': data.representative?.name || data.schoolInfo.directorName,
 
-    // Novos marcadores complementares
+    // Marcadores complementares
     '{{empresa.fantasia}}': data.schoolInfo.name || data.schoolInfo.razaoSocial,
     '{{empresa.endereco}}': data.schoolInfo.address || 'Endereço da Unidade',
     '{{empresa.cidade}}': data.schoolInfo.city || 'Cidade',
     '{{empresa.estado}}': data.schoolInfo.state || 'UF',
     '{{empresa.telefone}}': data.schoolInfo.phone || '',
+    '{{empresa.email}}': data.schoolInfo.email || '',
+    '{{empresa.diretor}}': data.schoolInfo.directorName || '',
     '{{aluno.data_nascimento}}': formatDateBRL(data.student.birthDate) || 'Não informada',
     '{{aluno.profissao}}': data.studentProfession || data.student.profession || 'Estudante',
     '{{aluno.cpf}}': data.student.cpf || 'Não informado',
@@ -167,7 +191,7 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
     '{{aluno.cep}}': addr?.zip || 'Não informado',
     '{{aluno.telefone}}': data.student.phone || 'Não informado',
     '{{curso.duracao}}': durationText,
-    '{{turma.horario}}': `${startTime} às ${endTime} horas`,
+    '{{turma.horario}}': scheduleDisplay,
     '{{contrato.data_emissao}}': formatDateBRL(data.startDate || new Date().toISOString()),
     '{{contrato.data_entrada}}': formatDateBRL(data.entryPaymentDate || data.startDate),
     '{{contrato.forma_pagamento}}': data.paymentMethod || 'PIX / Boleto',
@@ -189,100 +213,115 @@ export function replacePlaceholders(text: string, replacements: Record<string, s
   return result;
 }
 
-function isWeekdayActive(scheduleDays: string[], dayKey: 'SEG' | 'TER' | 'QUA' | 'QUI' | 'SEX' | 'SAB'): boolean {
-  const normalized = (scheduleDays || []).map((d) =>
-    d
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .trim()
-  );
-  const aliases: Record<typeof dayKey, string[]> = {
-    SEG: ['seg', 'segunda', 'segunda-feira', 'mon'],
-    TER: ['ter', 'terca', 'terca-feira', 'tue'],
-    QUA: ['qua', 'quarta', 'quarta-feira', 'wed'],
-    QUI: ['qui', 'quinta', 'quinta-feira', 'thu'],
-    SEX: ['sex', 'sexta', 'sexta-feira', 'fri'],
-    SAB: ['sab', 'sabado', 'sat'],
-  };
-  return normalized.some((d) => aliases[dayKey].some((alias) => d === alias || d.startsWith(alias)));
-}
-
-export function renderFichaMatriculaHtml(data: ContractDataMap, contractTitle?: string): string {
+export function renderFichaMatriculaHtml(
+  data: ContractDataMap,
+  contractTitle?: string,
+  template?: Partial<ContractTemplate>
+): string {
   const repMap = buildDataReplacementMap(data);
+  const escapedReplacements: Record<string, string> = {};
+  Object.keys(repMap).forEach((tag) => {
+    escapedReplacements[tag] = escapeHtml(repMap[tag] || '');
+  });
+
   const e = (tag: string) => escapeHtml(repMap[tag] || '');
-  const scheduleDays = data.classItem?.scheduleDays || [];
-  const weekDays: Array<'SEG' | 'TER' | 'QUA' | 'QUI' | 'SEX' | 'SAB'> = ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB'];
-  const dayCheckboxes = weekDays
-    .map((day) => {
-      const checked = isWeekdayActive(scheduleDays, day);
-      return `<span class="inline-flex items-center gap-1 mr-3 font-mono text-[11px]"><span class="inline-block w-3 h-3 border border-slate-700 text-center leading-[10px] text-[10px] font-bold ${
-        checked ? 'bg-slate-900 text-white' : 'bg-white text-transparent'
-      }">✓</span><span>${day}</span></span>`;
-    })
+  const titleUpper = escapeHtml(contractTitle || template?.title || 'CONTRATO DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS');
+  const subtitle = replacePlaceholders(
+    escapeHtml(template?.headerSubtitle ?? DEFAULT_FICHA_TEXTS.headerSubtitle),
+    escapedReplacements
+  );
+  const studentTitle = replacePlaceholders(
+    escapeHtml(template?.fichaStudentSectionTitle ?? DEFAULT_FICHA_TEXTS.fichaStudentSectionTitle),
+    escapedReplacements
+  );
+  const courseTitle = replacePlaceholders(
+    escapeHtml(template?.fichaCourseSectionTitle ?? DEFAULT_FICHA_TEXTS.fichaCourseSectionTitle),
+    escapedReplacements
+  );
+  const paymentTitle = replacePlaceholders(
+    escapeHtml(template?.fichaPaymentSectionTitle ?? DEFAULT_FICHA_TEXTS.fichaPaymentSectionTitle),
+    escapedReplacements
+  );
+  const paymentNotesRaw = template?.paymentNotesText !== undefined ? template.paymentNotesText : DEFAULT_FICHA_TEXTS.paymentNotesText;
+  const paymentNotesHtml = replacePlaceholders(escapeHtml(paymentNotesRaw), escapedReplacements).replace(/\n/g, '<br/>');
+
+  const safeLogoUrl =
+    data.resolvedLogoUrl ||
+    (data.schoolInfo.logoUrl && !data.schoolInfo.logoUrl.startsWith('offline-media://') ? data.schoolInfo.logoUrl : '');
+  const initials = (data.schoolInfo.name || data.schoolInfo.razaoSocial || 'IE')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || '')
     .join('');
 
-  const isParentContract = !!(data.student.parent && data.student.parent.isFinancialResponsible && data.student.parent.name);
-  const titleUpper = escapeHtml(contractTitle || 'CONTRATO DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS');
-
-  return `<div data-ficha-matricula="true" class="border border-slate-400 text-[11px] text-slate-900 mb-5 bg-white">
-  <div class="text-center font-extrabold uppercase tracking-wide py-1.5 px-3 border-b border-slate-400 bg-slate-100 text-xs">${titleUpper}</div>
-  <div class="grid grid-cols-1 sm:grid-cols-12 border-b border-slate-400 p-2.5 gap-2 items-center">
-    <div class="sm:col-span-3 flex flex-col justify-center">
-      <div class="font-extrabold text-sm tracking-tight text-slate-900 uppercase">${e('{{empresa.fantasia}}')}</div>
-      <div class="text-[10px] text-slate-500">Educação Profissional &amp; Idiomas</div>
+  return `<div data-ficha-matricula="true" data-contract-header="v2" class="border border-slate-400 text-[11px] text-slate-900 mb-5 bg-white">
+  <div class="text-center font-extrabold uppercase tracking-wide py-2 px-3 border-b border-slate-400 bg-slate-900 text-white text-xs">${titleUpper}</div>
+  <div class="grid grid-cols-1 sm:grid-cols-12 border-b border-slate-400 p-3.5 gap-3 items-center bg-gradient-to-r from-slate-50 via-white to-slate-50">
+    <div class="sm:col-span-2 flex items-center justify-center">
+      ${
+        safeLogoUrl
+          ? `<div class="w-20 h-20 rounded-xl border border-slate-200 bg-white p-1.5 flex items-center justify-center shadow-2xs"><img data-school-logo="true" src="${escapeHtml(safeLogoUrl)}" alt="${e('{{empresa.fantasia}}')}" class="max-h-full max-w-full object-contain" /></div>`
+          : `<div class="w-16 h-16 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-800 flex items-center justify-center font-black text-lg tracking-tight">${escapeHtml(initials || 'IE')}</div>`
+      }
     </div>
-    <div class="sm:col-span-6 text-[10.5px] leading-snug space-y-0.5">
-      <div class="font-bold text-slate-900">${e('{{empresa.fantasia}}')}</div>
-      <div>${e('{{empresa.nome}}')} &nbsp;&nbsp; <span class="font-mono tabular-nums">CNPJ: ${e('{{empresa.cnpj}}')}</span></div>
-      <div>${e('{{empresa.endereco}}')} ${e('{{empresa.telefone}}') ? `— ${e('{{empresa.telefone}}')}` : ''}</div>
-      <div>${e('{{empresa.cidade}}')} – ${e('{{empresa.estado}}')}</div>
+    <div class="sm:col-span-7 text-[10.5px] leading-snug space-y-0.5">
+      <div class="text-[9px] font-black uppercase tracking-widest text-indigo-700">Contratada • Instituição de Ensino</div>
+      <div class="font-black text-sm text-slate-900 uppercase tracking-tight">${e('{{empresa.fantasia}}')}</div>
+      ${subtitle ? `<div class="text-[10px] font-medium text-slate-500">${subtitle}</div>` : ''}
+      <div><strong>Razão Social:</strong> ${e('{{empresa.nome}}')} &nbsp;•&nbsp; <strong>CNPJ:</strong> <span class="font-mono tabular-nums">${e('{{empresa.cnpj}}')}</span></div>
+      <div><strong>Endereço:</strong> ${e('{{empresa.endereco}}')} — ${e('{{empresa.cidade}}')}/${e('{{empresa.estado}}')}</div>
+      <div class="flex flex-wrap gap-x-4 gap-y-0.5">
+        ${e('{{empresa.telefone}}') ? `<span><strong>Telefone:</strong> <span class="font-mono tabular-nums">${e('{{empresa.telefone}}')}</span></span>` : ''}
+        ${e('{{empresa.email}}') ? `<span><strong>E-mail:</strong> ${e('{{empresa.email}}')}</span>` : ''}
+        ${e('{{empresa.diretor}}') ? `<span><strong>Direção:</strong> ${e('{{empresa.diretor}}')}</span>` : ''}
+      </div>
     </div>
-    <div class="sm:col-span-3 text-[10.5px] sm:text-right space-y-1 font-mono tabular-nums">
-      <div><strong>Contrato Matrícula:</strong> ${e('{{contrato.numero}}')}</div>
-      <div><strong>Data:</strong> ${e('{{contrato.data_emissao}}')}</div>
+    <div class="sm:col-span-3 bg-white border border-slate-300 rounded-xl p-2.5 text-[10.5px] sm:text-right space-y-1 font-mono tabular-nums">
+      <div class="text-[9px] font-sans font-bold uppercase tracking-wider text-slate-400">Identificação do Contrato</div>
+      <div><strong>Nº:</strong> ${e('{{contrato.numero}}')}</div>
+      <div><strong>Emissão:</strong> ${e('{{contrato.data_emissao}}')}</div>
     </div>
   </div>
 
-  <div class="text-center font-extrabold uppercase tracking-wide py-1 px-3 border-b border-slate-400 bg-slate-100">FICHA DE MATRÍCULA</div>
+  <div class="text-center font-extrabold uppercase tracking-wide py-1 px-3 border-b border-slate-400 bg-slate-100">${studentTitle}</div>
   <div class="p-2.5 border-b border-slate-400 leading-relaxed space-y-0.5">
     <div class="flex flex-wrap gap-x-6 gap-y-0.5">
+      <span><strong>Contratante / Responsável Legal:</strong> ${e('{{contratante.nome}}')}</span>
+      <span><strong>CPF/CNPJ do Contratante:</strong> <span class="font-mono tabular-nums">${e('{{contratante.cpf_cnpj}}')}</span></span>
+    </div>
+    <div class="flex flex-wrap gap-x-6 gap-y-0.5">
       <span><strong>Aluno:</strong> ${e('{{aluno.nome}}')}</span>
+      <span><strong>CPF do Aluno:</strong> <span class="font-mono tabular-nums">${e('{{aluno.cpf}}')}</span></span>
       <span><strong>Data de Nascimento:</strong> <span class="font-mono tabular-nums">${e('{{aluno.data_nascimento}}')}</span></span>
     </div>
     <div class="flex flex-wrap gap-x-6 gap-y-0.5">
       <span><strong>Profissão:</strong> ${e('{{aluno.profissao}}')}</span>
-      <span><strong>CPF:</strong> <span class="font-mono tabular-nums">${e('{{aluno.cpf}}')}</span></span>
       ${data.student.rg ? `<span><strong>RG:</strong> <span class="font-mono tabular-nums">${e('{{aluno.rg}}')}</span></span>` : ''}
-    </div>
-    <div><strong>Endereço:</strong> ${e('{{aluno.endereco}}')}</div>
-    <div class="flex flex-wrap gap-x-6 gap-y-0.5">
-      <span><strong>CEP:</strong> <span class="font-mono tabular-nums">${e('{{aluno.cep}}')}</span></span>
       <span><strong>Telefone:</strong> <span class="font-mono tabular-nums">${e('{{aluno.telefone}}')}</span></span>
     </div>
-    ${
-      isParentContract
-        ? `<div class="pt-0.5 border-t border-slate-200 mt-1 flex flex-wrap gap-x-6 gap-y-0.5"><span><strong>Contratante / Responsável Legal:</strong> ${e('{{contratante.nome}}')}</span><span><strong>CPF/CNPJ:</strong> <span class="font-mono tabular-nums">${e('{{contratante.cpf_cnpj}}')}</span></span></div>`
-        : ''
-    }
+    <div class="flex flex-wrap gap-x-6 gap-y-0.5">
+      <span><strong>Endereço:</strong> ${e('{{aluno.endereco}}')}</span>
+      <span><strong>CEP:</strong> <span class="font-mono tabular-nums">${e('{{aluno.cep}}')}</span></span>
+    </div>
   </div>
 
-  <div class="text-center font-extrabold uppercase tracking-wide py-1 px-3 border-b border-slate-400 bg-slate-100">CURSO CONTRATADO</div>
-  <div class="p-2.5 border-b border-slate-400 space-y-1.5">
+  <div class="text-center font-extrabold uppercase tracking-wide py-1 px-3 border-b border-slate-400 bg-slate-100">${courseTitle}</div>
+  <div class="p-2.5 border-b border-slate-400 space-y-1">
     <div class="font-semibold">( X ) ${e('{{curso.nome}}')} (${e('{{curso.duracao}}')})</div>
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div><strong>Dia:</strong> ${dayCheckboxes}</div>
+    <div class="flex flex-wrap items-center gap-x-8 gap-y-1">
+      <div><strong>Turma:</strong> ${e('{{plano.nome}}')}</div>
       <div><strong>Horário:</strong> <span class="font-mono tabular-nums">${e('{{turma.horario}}')}</span></div>
     </div>
-    <div><strong>Turma:</strong> ${e('{{plano.nome}}')}</div>
+    ${data.customNotes ? `<div class="text-[10.5px] text-slate-700 pt-0.5"><strong>Pormenores / Observações:</strong> ${escapeHtml(data.customNotes)}</div>` : ''}
   </div>
 
-  <div class="text-center font-extrabold uppercase tracking-wide py-1 px-3 border-b border-slate-400 bg-slate-100">CONDIÇÕES DE PAGAMENTOS</div>
+  <div class="text-center font-extrabold uppercase tracking-wide py-1 px-3 border-b border-slate-400 bg-slate-100">${paymentTitle}</div>
   <div class="p-2.5 space-y-2 leading-relaxed">
     <div class="flex flex-wrap gap-x-5 gap-y-0.5 font-mono tabular-nums">
-      <span><strong>Valor do Curso:</strong> ${e('{{contrato.valor_total}}')}</span>
-      <span><strong>Valor de Parcelas:</strong> ${e('{{contrato.valor_parcela}}')}</span>
-      <span><strong>Valor da matrícula:</strong> ${e('{{contrato.valor_matricula}}')}</span>
+      <span><strong>Valor Total do Curso:</strong> ${e('{{contrato.valor_total}}')}</span>
+      <span><strong>Mensalidade / Parcela:</strong> ${e('{{contrato.valor_parcela}}')}</span>
+      <span><strong>Taxa de Matrícula:</strong> ${e('{{contrato.valor_matricula}}')}</span>
       <span><strong>Data do Pagamento da entrada:</strong> ${e('{{contrato.data_entrada}}')}</span>
     </div>
     <div class="flex flex-wrap gap-x-5 gap-y-0.5 font-mono tabular-nums">
@@ -293,14 +332,7 @@ export function renderFichaMatriculaHtml(data: ContractDataMap, contractTitle?: 
       <span><strong>FORMA DE PAGTO:</strong> ${e('{{contrato.forma_pagamento}}')}</span>
       <span><strong>TX. ADMINISTRATIVA:</strong> <span class="font-mono tabular-nums">${e('{{contrato.taxa_administrativa}}')}</span> por boleto.</span>
     </div>
-    <div class="font-bold">Pagamentos efetuados até a data do vencimento dos respectivos títulos terão um desconto adicional de ${e('{{contrato.desconto_pontualidade}}')}.</div>
-    <div class="flex flex-wrap gap-x-6 gap-y-0.5">
-      <span><strong>MULTA POR ATRASO:</strong> 2% (dois por cento) sobre o valor total devido</span>
-      <span><strong>JUROS DE MORA:</strong> 1% (um por cento ao mês)</span>
-    </div>
-    <p class="pl-3 text-slate-800">• Pagamentos efetuados por meio de cheque, dependerão de compensação bancária para a sua devida quitação, sendo certo que, caso haja a devolução de cheque no primeiro pagamento efetuado, considerar-se-á inexistente a matrícula efetuada pelo Aluno, perdendo o mesmo o direito de freqüentar as aulas.</p>
-    <p>O Aluno e/ou Responsável Legal aceitam as condições e formas de pagamento acima indicadas, as quais foram negociadas diretamente com a secretaria desta Unidade ${e('{{empresa.fantasia}}')}, bem como se comprometem a dar integral cumprimento ao quanto estabelecido nesta ficha de matrícula.</p>
-    <p>Declara ainda o Aluno e/ou Responsável serem verdadeiras as informações declinadas na presente, assim como, as assinaturas apostas ao final do instrumento, respondendo em caso de vício, fraude, inexatidão ou ilicitude, nas formas da lei.</p>
+    ${paymentNotesHtml ? `<div class="space-y-1.5 text-slate-800 pt-0.5">${paymentNotesHtml}</div>` : ''}
   </div>
 </div>`;
 }
@@ -315,38 +347,39 @@ export function renderContractFromTemplate(
     escapedReplacements[tag] = escapeHtml(replacements[tag] || '');
   });
 
-  const fichaHtml = dataMap ? renderFichaMatriculaHtml(dataMap, template.title) : '';
+  const shouldRenderFicha = template.includeFichaMatricula !== false;
+  const fichaHtml = dataMap && shouldRenderFicha ? renderFichaMatriculaHtml(dataMap, template.title, template) : '';
 
-  const renderedPresentation = replacePlaceholders(
-    escapeHtml(template.presentationText),
-    escapedReplacements
-  ).replace(/\n/g, '<br/>');
+  const renderedPresentation = template.presentationText?.trim()
+    ? `<div class="border border-slate-300 p-2.5 bg-white text-[11px] leading-relaxed text-slate-800">${replacePlaceholders(
+        escapeHtml(template.presentationText),
+        escapedReplacements
+      ).replace(/\n/g, '<br/>')}</div>`
+    : '';
 
-  const renderedClauses = template.clauses
+  const renderedClauses = (template.clauses || [])
     .map((clause) => {
       const renderedTitle = replacePlaceholders(escapeHtml(clause.title), escapedReplacements);
       const renderedBody = replacePlaceholders(escapeHtml(clause.body), escapedReplacements).replace(/\n/g, '<br/>');
-      const isDosPagamentos = clause.title.toUpperCase().includes('DOS PAGAMENTOS');
-      const midPageVistos =
-        dataMap && isDosPagamentos
-          ? `<div class="my-4 py-2 border-y border-slate-300 flex flex-wrap justify-between gap-2 text-[10px] font-semibold text-slate-700">
-              <span><strong>Vistos:</strong> Contratante / Responsável legal ________________</span>
-              <span>Contratada: ____________</span>
-              <span>Testemunhas: ____________</span>
-              <span>Orientadora: ________</span>
-            </div>`
-          : '';
       return `<div class="mb-3 border border-slate-300 p-2.5 bg-white">
         <h4 class="font-bold text-slate-900 mb-1 text-center uppercase tracking-wide text-[11px] bg-slate-100 py-0.5 px-2 border-b border-slate-200">${renderedTitle}</h4>
         <div class="text-slate-800 leading-relaxed text-[11px] pt-1">${renderedBody}</div>
-      </div>${midPageVistos}`;
+      </div>`;
     })
     .join('\n');
 
+  const renderedClosing = template.closingNoteText?.trim()
+    ? `<div class="border border-slate-300 p-2.5 bg-slate-50/70 text-[11px] leading-relaxed text-slate-800">${replacePlaceholders(
+        escapeHtml(template.closingNoteText),
+        escapedReplacements
+      ).replace(/\n/g, '<br/>')}</div>`
+    : '';
+
   return `<div class="space-y-3 text-slate-900">
     ${fichaHtml}
-    <div class="border border-slate-300 p-2.5 bg-white text-[11px] leading-relaxed text-slate-800">${renderedPresentation}</div>
+    ${renderedPresentation}
     ${renderedClauses}
+    ${renderedClosing}
   </div>`;
 }
 

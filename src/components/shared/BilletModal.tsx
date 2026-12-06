@@ -1,17 +1,33 @@
 import React, { useState } from 'react';
-import { Billet } from '../../types';
-import { X, Printer, CheckCircle, QrCode, CreditCard, DollarSign } from 'lucide-react';
+import { Billet, FinancialAccount, SchoolInfo } from '../../types';
+import { X, Printer, CheckCircle, QrCode } from 'lucide-react';
 
 interface Props {
   billet: Billet | null;
+  schoolInfo?: SchoolInfo;
+  financialAccounts?: FinancialAccount[];
   onClose: () => void;
-  onWriteOff: (billetId: string, method: 'Pix' | 'Boleto' | 'Cartão' | 'Dinheiro', amount: number) => void;
+  onWriteOff: (
+    billetId: string,
+    method: 'Pix' | 'Boleto' | 'Cartão' | 'Dinheiro',
+    amount: number,
+    contaId?: string
+  ) => void;
 }
 
-export const BilletModal: React.FC<Props> = ({ billet, onClose, onWriteOff }) => {
+export const BilletModal: React.FC<Props> = ({
+  billet,
+  schoolInfo,
+  financialAccounts = [],
+  onClose,
+  onWriteOff,
+}) => {
   const [showWriteOffForm, setShowWriteOffForm] = useState(false);
   const [method, setMethod] = useState<'Pix' | 'Boleto' | 'Cartão' | 'Dinheiro'>('Pix');
   const [amount, setAmount] = useState<number>(billet?.amount || 0);
+  const defaultAccount =
+    financialAccounts.find((a) => a.type !== 'cartao_credito') || financialAccounts[0];
+  const [contaId, setContaId] = useState<string>(defaultAccount?.id || '');
 
   if (!billet) return null;
 
@@ -21,7 +37,7 @@ export const BilletModal: React.FC<Props> = ({ billet, onClose, onWriteOff }) =>
 
   const handleConfirmWriteOff = (e: React.FormEvent) => {
     e.preventDefault();
-    onWriteOff(billet.id, method, amount);
+    onWriteOff(billet.id, method, amount, contaId || undefined);
     setShowWriteOffForm(false);
     onClose();
   };
@@ -81,9 +97,13 @@ export const BilletModal: React.FC<Props> = ({ billet, onClose, onWriteOff }) =>
           <div className="grid grid-cols-1 md:grid-cols-3 border border-slate-300 rounded-md divide-y md:divide-y-0 md:divide-x divide-slate-300 text-xs">
             <div className="p-3 space-y-1">
               <span className="text-slate-500 font-medium block">Beneficiário</span>
-              <p className="font-semibold text-slate-800">LearnUp Idiomas & Cursos Livres</p>
-              <p className="text-slate-600">CNPJ: 18.942.312/0001-45</p>
-              <p className="text-slate-600">Av. Paulista, 1420 - São Paulo, SP</p>
+              <p className="font-semibold text-slate-800">{schoolInfo?.name || 'GUIE - Instituição de Ensino'}</p>
+              {schoolInfo?.cnpj && <p className="text-slate-600">CNPJ: {schoolInfo.cnpj}</p>}
+              {(schoolInfo?.address || schoolInfo?.city) && (
+                <p className="text-slate-600">
+                  {[schoolInfo.address, schoolInfo.city, schoolInfo.state].filter(Boolean).join(' - ')}
+                </p>
+              )}
             </div>
             <div className="p-3 space-y-1">
               <span className="text-slate-500 font-medium block">Dados do Pagador</span>
@@ -126,23 +146,27 @@ export const BilletModal: React.FC<Props> = ({ billet, onClose, onWriteOff }) =>
                 <li>Pagável em qualquer agência bancária ou internet banking até o vencimento.</li>
                 <li>Após o vencimento, cobrar multa de 2% e juros de mora de 0,033% ao dia.</li>
                 <li>Pague instantaneamente via PIX apontando a câmera do celular para o QR Code ao lado.</li>
-                <li>Dúvidas? Entre em contato com a secretaria da escola pelo fone (11) 3845-9200.</li>
+                <li>Dúvidas? Entre em contato com a secretaria da escola{schoolInfo?.phone ? ` pelo fone ${schoolInfo.phone}` : ''}.</li>
               </ul>
             </div>
             <div className="flex flex-col items-center justify-center p-2 bg-white rounded border border-slate-200">
               <div className="w-24 h-24 bg-slate-100 rounded flex items-center justify-center border border-slate-300">
                 <QrCode className="w-20 h-20 text-slate-800" />
               </div>
-              <span className="text-[11px] font-bold text-emerald-700 mt-1 flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                PIX Copia e Cola
+              <span className="text-[11px] font-bold text-slate-600 mt-1 text-center">
+                PIX / QR Demonstrativo
               </span>
             </div>
           </div>
 
           {/* Barcode visual */}
           <div className="pt-2">
-            <div className="font-mono text-xs text-slate-600 mb-1">{billet.barcode}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <div className="font-mono text-xs text-slate-600">{billet.barcode}</div>
+              <span className="text-[10px] text-amber-700 font-semibold">
+                Controle interno demonstrativo (não registrado em banco/gateway)
+              </span>
+            </div>
             <div className="h-14 w-full bg-repeating-linear-gradient flex items-center justify-center bg-slate-900 rounded-xs">
               <div className="flex w-full h-full justify-between items-center px-4 bg-white">
                 {Array.from({ length: 55 }).map((_, i) => (
@@ -234,6 +258,27 @@ export const BilletModal: React.FC<Props> = ({ billet, onClose, onWriteOff }) =>
                   />
                 </div>
               </div>
+
+              {financialAccounts.length > 0 && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Conta / Caixa de Destino
+                  </label>
+                  <select
+                    value={contaId}
+                    onChange={(e) => setContaId(e.target.value)}
+                    className="w-full text-xs rounded-lg border border-slate-300 p-2 bg-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                  >
+                    {financialAccounts
+                      .filter((a) => a.type !== 'cartao_credito')
+                      .map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.nome || acc.label || acc.name} (Saldo: R$ {(acc.saldo ?? 0).toFixed(2)})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

@@ -165,7 +165,7 @@ export const Navbar: React.FC<Props> = ({
                   Sistema Escolar
                 </span>
                 <span className="text-[11px] text-indigo-400 font-medium block">
-                  LearnUp Idiomas & Cursos
+                  GUIE • Gestão Escolar
                 </span>
               </div>
             </div>

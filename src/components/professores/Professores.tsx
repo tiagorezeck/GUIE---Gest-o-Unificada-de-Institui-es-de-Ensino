@@ -52,12 +52,14 @@ import {
   Course,
   PontoRecord,
   StudyMaterial,
+  Colaborador,
 } from '../../types';
 
 interface Props {
   classes: ClassItem[];
   students: Student[];
   teachers: Teacher[];
+  colaboradores?: Colaborador[];
   attendance: AttendanceRecord[];
   grades: GradeRecord[];
   lessonLogs: LessonLog[];
@@ -98,6 +100,7 @@ export const Professores: React.FC<Props> = ({
   classes,
   students,
   teachers,
+  colaboradores = [],
   attendance,
   grades,
   lessonLogs,
@@ -126,9 +129,63 @@ export const Professores: React.FC<Props> = ({
   onIniciarPontoTurma,
   onFinalizarPontoTurma,
 }) => {
+  const normalizedUserEmail = (currentUser.email || '').trim().toLowerCase();
+  const normalizedUserName = (currentUser.name || '').trim().toLowerCase();
+
+  const resolvedTeacher = React.useMemo(() => {
+    if (currentUser.teacherId) {
+      const byId = teachers.find((t) => t.id === currentUser.teacherId);
+      if (byId) return byId;
+    }
+    if (normalizedUserEmail) {
+      const byEmail = teachers.find((t) => (t.email || '').trim().toLowerCase() === normalizedUserEmail);
+      if (byEmail) return byEmail;
+    }
+    if (normalizedUserName) {
+      const byName = teachers.find((t) => (t.name || '').trim().toLowerCase() === normalizedUserName);
+      if (byName) return byName;
+    }
+    return undefined;
+  }, [teachers, currentUser.teacherId, normalizedUserEmail, normalizedUserName]);
+
+  const resolvedColab = React.useMemo(() => {
+    if (currentUser.colaboradorId) {
+      const byId = colaboradores.find((c) => c.id === currentUser.colaboradorId);
+      if (byId) return byId;
+    }
+    if (resolvedTeacher?.id) {
+      const byTeacher = colaboradores.find((c) => c.teacherId === resolvedTeacher.id);
+      if (byTeacher) return byTeacher;
+    }
+    if (normalizedUserEmail) {
+      const byEmail = colaboradores.find((c) => (c.email || '').trim().toLowerCase() === normalizedUserEmail);
+      if (byEmail) return byEmail;
+    }
+    if (normalizedUserName) {
+      const byName = colaboradores.find((c) => (c.name || '').trim().toLowerCase() === normalizedUserName);
+      if (byName) return byName;
+    }
+    return undefined;
+  }, [colaboradores, currentUser.colaboradorId, resolvedTeacher?.id, normalizedUserEmail, normalizedUserName]);
+
+  const isProfessorRole = currentUser.role === 'professor';
+  const [showAllClasses, setShowAllClasses] = useState(false);
+
+  const teacherAssignedClasses = React.useMemo(() => {
+    if (!isProfessorRole) return classes;
+    return classes.filter((c) => {
+      if (resolvedTeacher && c.teacherId === resolvedTeacher.id) return true;
+      if (currentUser.teacherId && c.teacherId === currentUser.teacherId) return true;
+      if (normalizedUserName && (c.teacherName || '').trim().toLowerCase() === normalizedUserName) return true;
+      return false;
+    });
+  }, [classes, isProfessorRole, resolvedTeacher, currentUser.teacherId, normalizedUserName]);
+
+  const visibleClasses = isProfessorRole && !showAllClasses ? teacherAssignedClasses : classes;
+
   // Tabs: 0: Dashboard, 1: Turmas & Diário, 2: Exercícios & Tarefas, 3: Central de Correções, 4: Meus Alunos, 5: Ocorrências
   const [activeTab, setActiveTab] = useState<number>(1);
-  const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id || '');
+  const [selectedClassId, setSelectedClassId] = useState<string>(visibleClasses[0]?.id || classes[0]?.id || '');
   const [diarySubTab, setDiarySubTab] = useState<'chamada' | 'notas' | 'aulas' | 'materias'>('chamada');
 
   // Course & Module Editable Maps per Student
@@ -175,7 +232,8 @@ export const Professores: React.FC<Props> = ({
   };
 
   // Selected Class & Enrolled Students
-  const selectedClass = classes.find((c) => c.id === selectedClassId) || classes[0];
+  const selectedClass =
+    visibleClasses.find((c) => c.id === selectedClassId) || visibleClasses[0] || undefined;
   const classStudents = selectedClass
     ? students.filter((s) => selectedClass.enrolledStudentIds.includes(s.id))
     : [];
@@ -189,7 +247,7 @@ export const Professores: React.FC<Props> = ({
     const query = myStudentsSearch.trim().toLowerCase();
     let list = students;
     if (myStudentsClassFilter !== 'todas') {
-      const targetCls = classes.find((c) => c.id === myStudentsClassFilter);
+      const targetCls = visibleClasses.find((c) => c.id === myStudentsClassFilter);
       list = students.filter(
         (s) =>
           s.classId === myStudentsClassFilter ||
@@ -197,9 +255,15 @@ export const Professores: React.FC<Props> = ({
       );
     } else {
       const enrolledSet = new Set<string>();
-      classes.forEach((c) => c.enrolledStudentIds.forEach((id) => enrolledSet.add(id)));
-      if (enrolledSet.size > 0) {
-        list = students.filter((s) => enrolledSet.has(s.id) || classes.some((c) => c.id === s.classId));
+      visibleClasses.forEach((c) => c.enrolledStudentIds.forEach((id) => enrolledSet.add(id)));
+      if (isProfessorRole && !showAllClasses) {
+        list = students.filter(
+          (s) => enrolledSet.has(s.id) || visibleClasses.some((c) => c.id === s.classId)
+        );
+      } else if (enrolledSet.size > 0) {
+        list = students.filter(
+          (s) => enrolledSet.has(s.id) || visibleClasses.some((c) => c.id === s.classId)
+        );
       }
     }
 
@@ -212,7 +276,7 @@ export const Professores: React.FC<Props> = ({
         (s.individualCourseName || s.courseName || '').toLowerCase().includes(query) ||
         (s.className || '').toLowerCase().includes(query)
     );
-  }, [students, classes, myStudentsClassFilter, myStudentsSearch]);
+  }, [students, visibleClasses, isProfessorRole, showAllClasses, myStudentsClassFilter, myStudentsSearch]);
 
   // Filtered Subjects for the class course
   const classSubjects = subjects.filter(
@@ -448,8 +512,8 @@ export const Professores: React.FC<Props> = ({
         className: targetClass.name,
         subjectId: targetSubj?.id,
         subjectName: targetSubj?.name || 'Módulo Geral',
-        teacherId: currentUser.teacherId || 'teacher-1',
-        teacherName: currentUser.name || selectedClass.teacherName,
+        teacherId: resolvedTeacher?.id || targetClass.teacherId || currentUser.id,
+        teacherName: resolvedTeacher?.name || currentUser.name || targetClass.teacherName,
         title: asgTitle,
         description: asgDesc,
         dueDate: asgDueDate,
@@ -654,8 +718,9 @@ export const Professores: React.FC<Props> = ({
     const endM = endMinutes % 60;
     const expectedHHMM = `${String(endH).padStart(2, '0')}:${String(endM).padStart(2, '0')}`;
 
-    const teacherName = currentUser.name || selectedClass.teacherName;
-    const teacherColabId = currentUser.teacherId || 'colab-2';
+    const teacherName = resolvedColab?.name || resolvedTeacher?.name || currentUser.name || selectedClass.teacherName;
+    const teacherColabId =
+      resolvedColab?.id || currentUser.colaboradorId || resolvedTeacher?.id || currentUser.id;
 
     onIniciarPontoTurma(
       teacherColabId,
@@ -665,7 +730,13 @@ export const Professores: React.FC<Props> = ({
       currentHHMM,
       expectedHHMM
     );
-    toast.success(`Ponto da aula iniciado para ${selectedClass.name} às ${currentHHMM}.`);
+    if (!resolvedColab && colaboradores.length > 0) {
+      toast.warning(
+        `Ponto iniciado às ${currentHHMM}, mas seu usuário ainda não está vinculado a um colaborador no RH. Peça ao administrador para vincular em Configurações > Usuários.`
+      );
+    } else {
+      toast.success(`Ponto da aula iniciado para ${selectedClass.name} às ${currentHHMM}.`);
+    }
   };
 
   const handleFinishClassClock = () => {
@@ -748,13 +819,40 @@ export const Professores: React.FC<Props> = ({
         </div>
       </div>
 
+      {isProfessorRole && (
+        <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="text-indigo-900">
+            {teacherAssignedClasses.length > 0 ? (
+              <span>
+                Exibindo <strong>{showAllClasses ? `todas as ${classes.length} turmas` : `${teacherAssignedClasses.length} turma(s) atribuída(s) a você`}</strong>
+                {resolvedTeacher ? ` (${resolvedTeacher.name})` : ''}.
+              </span>
+            ) : (
+              <span>
+                Nenhuma turma foi atribuída diretamente ao seu perfil ainda.
+                {showAllClasses
+                  ? ' Mostrando todas as turmas da escola.'
+                  : ' Solicite o vínculo na Secretaria ou clique ao lado para visualizar todas as turmas.'}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAllClasses((prev) => !prev)}
+            className="px-3 py-1 rounded-lg bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold transition"
+          >
+            {showAllClasses ? 'Ver apenas minhas turmas' : `Ver todas (${classes.length})`}
+          </button>
+        </div>
+      )}
+
       {/* TAB 0: DASHBOARD DO PROFESSOR */}
       {activeTab === 0 && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
             <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
               <span className="text-xs font-semibold text-slate-500 uppercase">Minhas Turmas</span>
-              <p className="text-3xl font-bold text-slate-900 mt-2 font-mono tabular-nums">{classes.length}</p>
+              <p className="text-3xl font-bold text-slate-900 mt-2 font-mono tabular-nums">{visibleClasses.length}</p>
               <p className="text-xs text-indigo-600 mt-1">Turmas ativas sob regência</p>
             </div>
             <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
@@ -870,7 +968,7 @@ export const Professores: React.FC<Props> = ({
                   onChange={(e) => setSelectedClassId(e.target.value)}
                   className="font-bold text-base text-slate-900 bg-transparent border-none outline-none cursor-pointer"
                 >
-                  {classes.map((cls) => (
+                  {visibleClasses.map((cls) => (
                     <option key={cls.id} value={cls.id}>
                       {cls.name} - {cls.courseName} ({cls.scheduleDays.join('/')})
                     </option>
@@ -1867,8 +1965,8 @@ export const Professores: React.FC<Props> = ({
                   onChange={(e) => setMyStudentsClassFilter(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                 >
-                  <option value="todas">Todas as Turmas ({students.length} alunos)</option>
-                  {classes.map((cls) => {
+                  <option value="todas">Todas as Turmas Visíveis ({filteredMyStudents.length} alunos)</option>
+                  {visibleClasses.map((cls) => {
                     const count = students.filter(
                       (s) => s.classId === cls.id || cls.enrolledStudentIds.includes(s.id)
                     ).length;

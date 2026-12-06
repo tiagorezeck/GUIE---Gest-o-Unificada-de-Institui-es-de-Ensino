@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import { Contract, GuieSignContractRecord, SchoolInfo } from '../types';
+import { resolveMediaUrl } from '../services/offlineStorage';
 
 export const MANDATORY_CONSENT_TEXT =
   'Declaro que tive acesso ao conteúdo integral deste contrato, realizei sua leitura, compreendi suas condições e concordo livremente com todas as cláusulas, obrigações e disposições nele estabelecidas.';
@@ -37,35 +38,46 @@ function uint8ToBase64(bytes: Uint8Array): string {
 
 async function normalizeImageForPdf(dataUrl?: string): Promise<string | undefined> {
   if (!dataUrl || typeof dataUrl !== 'string') return undefined;
-  if (dataUrl.startsWith('data:image/png') || dataUrl.startsWith('data:image/jpeg') || dataUrl.startsWith('data:image/jpg')) {
-    return dataUrl;
+  let sourceUrl = dataUrl;
+  if (sourceUrl.startsWith('offline-media://')) {
+    try {
+      sourceUrl = await resolveMediaUrl(sourceUrl);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!sourceUrl) return undefined;
+  if (
+    sourceUrl.startsWith('data:image/png') ||
+    sourceUrl.startsWith('data:image/jpeg') ||
+    sourceUrl.startsWith('data:image/jpg')
+  ) {
+    return sourceUrl;
   }
   if (typeof document === 'undefined') {
     return undefined;
   }
-  if (dataUrl.startsWith('data:image/svg+xml')) {
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const canvas = document.createElement('canvas');
-          canvas.width = 360;
-          canvas.height = 100;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) return resolve(undefined);
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL('image/png'));
-        } catch {
-          resolve(undefined);
-        }
-      };
-      img.onerror = () => resolve(undefined);
-      img.src = dataUrl;
-    });
-  }
-  return undefined;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || 360;
+        canvas.height = img.naturalHeight || 120;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve(undefined);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/png'));
+      } catch {
+        resolve(undefined);
+      }
+    };
+    img.onerror = () => resolve(undefined);
+    img.src = sourceUrl;
+  });
 }
 
 function decodeHtmlEntities(text: string): string {
@@ -135,28 +147,49 @@ export async function generateContractPdf(
     if (opts?.spaceAfter) y += opts.spaceAfter;
   };
 
-  // Cabeçalho institucional
+  // Cabeçalho institucional com Logo da Contratada
+  const schoolLogoImg = await normalizeImageForPdf(schoolInfo.logoUrl);
   doc.setFillColor(15, 23, 42);
-  doc.rect(margin, y - 4, maxWidth, 20, 'F');
-  doc.setTextColor(255, 255, 255);
+  doc.rect(margin, y - 4, maxWidth, 23, 'F');
+  let textStartX = margin + 4;
+  if (schoolLogoImg) {
+    try {
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(margin + 3, y - 1.5, 18, 18, 2, 2, 'F');
+      doc.addImage(schoolLogoImg, 'PNG', margin + 4, y - 0.5, 16, 16);
+      textStartX = margin + 24;
+    } catch {
+      textStartX = margin + 4;
+    }
+  }
+  doc.setTextColor(165, 180, 252);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text((schoolInfo.name || schoolInfo.razaoSocial || 'CONTRATO EDUCACIONAL').toUpperCase(), margin + 4, y + 2);
+  doc.setFontSize(7);
+  doc.text('CONTRATADA • INSTITUIÇÃO DE ENSINO', textStartX, y + 0.5);
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(10.5);
+  doc.text((schoolInfo.name || schoolInfo.razaoSocial || 'CONTRATO EDUCACIONAL').toUpperCase(), textStartX, y + 5);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.text(`${schoolInfo.razaoSocial} • CNPJ: ${schoolInfo.cnpj}`, margin + 4, y + 7);
+  doc.setFontSize(7.6);
+  doc.text(`${schoolInfo.razaoSocial} • CNPJ: ${schoolInfo.cnpj}`, textStartX, y + 9.5);
   doc.text(
-    `${schoolInfo.address || ''} — ${schoolInfo.city || ''}/${schoolInfo.state || ''} • Tel: ${schoolInfo.phone || ''}`,
-    margin + 4,
-    y + 11.5
+    `${schoolInfo.address || ''} — ${schoolInfo.city || ''}/${schoolInfo.state || ''}`,
+    textStartX,
+    y + 13.5
+  );
+  doc.text(
+    `Tel: ${schoolInfo.phone || '-'} • E-mail: ${schoolInfo.email || '-'}`,
+    textStartX,
+    y + 17.3
   );
   doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
   doc.text(`CONTRATO Nº ${contract.contractNumber} (V${contract.documentVersion || 1})`, pageWidth - margin - 4, y + 5, {
     align: 'right',
   });
   doc.setFont('helvetica', 'normal');
   doc.text(`Status: ${contract.status}`, pageWidth - margin - 4, y + 10.5, { align: 'right' });
-  y += 22;
+  y += 25;
 
   // Conteúdo integral extraído do renderedText
   const lines = extractReadableLinesFromHtml(contract.renderedText);
@@ -280,23 +313,21 @@ export async function generateContractPdf(
   }
 
   const witnesses = (options?.witnessSnapshotsOverride || contract.witnessSnapshots || []).slice(0, 2);
-  if (witnesses.length > 0) {
-    ensureSpace(32);
-    for (let i = 0; i < witnesses.length; i++) {
-      const w = witnesses[i];
-      const wSig = await normalizeImageForPdf(w.signatureDataUrl);
-      const wx = i === 0 ? margin : margin + colW + 8;
-      await drawSigBox(
-        wx,
-        y,
-        `TESTEMUNHA 0${i + 1}`,
-        w.name,
-        `CPF: ${w.cpf}${w.rg ? ` • RG: ${w.rg}` : ''}`,
-        wSig
-      );
-    }
-    y += 29;
+  ensureSpace(32);
+  for (let i = 0; i < 2; i++) {
+    const w = witnesses[i];
+    const wSig = w ? await normalizeImageForPdf(w.signatureDataUrl) : undefined;
+    const wx = i === 0 ? margin : margin + colW + 8;
+    await drawSigBox(
+      wx,
+      y,
+      `TESTEMUNHA ${i + 1}`,
+      w?.name || '__________________________________',
+      `CPF: ${w?.cpf || '___.___.___-__'}`,
+      wSig
+    );
   }
+  y += 29;
 
   // Registro GUIE SIGN embutido no PDF do contrato quando concluído
   const gs = options?.guieSignOverride || contract.guieSign;

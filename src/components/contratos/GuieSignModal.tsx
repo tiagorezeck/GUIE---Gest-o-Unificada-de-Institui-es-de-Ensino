@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import {
   Camera,
   CheckCircle2,
   Clock,
   Copy,
   Download,
+  ExternalLink,
   FileCheck2,
   FileText,
   KeyRound,
@@ -16,8 +16,10 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  Shuffle,
   Smartphone,
   Tablet,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
@@ -39,6 +41,10 @@ import {
   MANDATORY_CONSENT_TEXT,
   triggerBlobDownload,
 } from '../../utils/guieSignPdf';
+import { openFrontCameraStream } from '../../utils/camera';
+import { generateQrCodeDataUrl } from '../../utils/qrCode';
+import { useResolvedMediaUrl } from '../../services/offlineStorage';
+import { buildAuthHeaders } from '../../services/sessionToken';
 
 const PHOTO_AUTH_TEXT =
   'Autorizo a captura da minha fotografia atual pela câmera frontal exclusivamente para comprovação de identidade e integridade documental deste contrato.';
@@ -49,6 +55,11 @@ interface Props {
   schoolInfo: SchoolInfo;
   representatives: SchoolRepresentative[];
   defaultWitnesses: DefaultWitness[];
+  onUpdateWitnesses?: (
+    contractId: string,
+    selectedWitnessIds: string[],
+    witnessSnapshots: Contract['witnessSnapshots']
+  ) => void;
   onCompleted: (
     contractId: string,
     record: GuieSignContractRecord,
@@ -74,6 +85,7 @@ export const GuieSignModal: React.FC<Props> = ({
   schoolInfo,
   representatives,
   defaultWitnesses,
+  onUpdateWitnesses,
   onCompleted,
   onSaveAudit,
   onUpdateEmailLogs,
@@ -85,6 +97,11 @@ export const GuieSignModal: React.FC<Props> = ({
   const signerPhone = (isParent ? student?.parent?.phone : '') || student?.phone || '';
   const signerEmail = (isParent ? student?.parent?.email : '') || student?.email || '';
 
+  const resolvedLogoUrl = useResolvedMediaUrl(schoolInfo.logoUrl);
+  const effectiveLogoUrl =
+    resolvedLogoUrl ||
+    (schoolInfo.logoUrl && !schoolInfo.logoUrl.startsWith('offline-media://') ? schoolInfo.logoUrl : '');
+
   const defaultRep = useMemo(
     () =>
       representatives.find((r) => r.name === contract.schoolRepresentativeName) ||
@@ -93,18 +110,54 @@ export const GuieSignModal: React.FC<Props> = ({
     [representatives, contract.schoolRepresentativeName]
   );
 
+  const [witness1Id, setWitness1Id] = useState<string>(
+    () => contract.selectedWitnessIds?.[0] || contract.witnessSnapshots?.[0]?.id || defaultWitnesses[0]?.id || ''
+  );
+  const [witness2Id, setWitness2Id] = useState<string>(
+    () => contract.selectedWitnessIds?.[1] || contract.witnessSnapshots?.[1]?.id || defaultWitnesses[1]?.id || ''
+  );
+
   const effectiveWitnesses = useMemo(() => {
-    if (contract.witnessSnapshots && contract.witnessSnapshots.length > 0) {
-      return contract.witnessSnapshots;
+    const pick = (id: string, fallbackIndex: number) => {
+      if (id) {
+        const fromDb = defaultWitnesses.find((w) => w.id === id);
+        if (fromDb) {
+          return {
+            id: fromDb.id,
+            name: fromDb.name,
+            cpf: fromDb.cpf,
+            signatureDataUrl: fromDb.signatureDataUrl,
+          };
+        }
+        const fromSnap = (contract.witnessSnapshots || []).find((w) => w.id === id);
+        if (fromSnap) return fromSnap;
+      }
+      return contract.witnessSnapshots?.[fallbackIndex];
+    };
+    const w1 = pick(witness1Id, 0);
+    const w2 = pick(witness2Id, 1);
+    return [w1, w2].filter(Boolean) as NonNullable<Contract['witnessSnapshots']>;
+  }, [witness1Id, witness2Id, defaultWitnesses, contract.witnessSnapshots]);
+
+  const handleWitnessChange = (nextW1Id: string, nextW2Id: string) => {
+    setWitness1Id(nextW1Id);
+    setWitness2Id(nextW2Id);
+    if (onUpdateWitnesses) {
+      const w1 = defaultWitnesses.find((w) => w.id === nextW1Id);
+      const w2 = defaultWitnesses.find((w) => w.id === nextW2Id);
+      const chosen = [w1, w2].filter(Boolean) as DefaultWitness[];
+      onUpdateWitnesses(
+        contract.id,
+        chosen.map((w) => w.id),
+        chosen.map((w) => ({
+          id: w.id,
+          name: w.name,
+          cpf: w.cpf,
+          signatureDataUrl: w.signatureDataUrl,
+        }))
+      );
     }
-    return defaultWitnesses.slice(0, 2).map((w) => ({
-      id: w.id,
-      name: w.name,
-      cpf: w.cpf,
-      rg: w.rg,
-      signatureDataUrl: w.signatureDataUrl,
-    }));
-  }, [contract.witnessSnapshots, defaultWitnesses]);
+  };
 
   const [mode, setMode] = useState<FlowMode>('choose');
   const [tabletStep, setTabletStep] = useState<TabletStep>('consent');
@@ -129,6 +182,8 @@ export const GuieSignModal: React.FC<Props> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraLoading, setCameraLoading] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
   const [cameraError, setCameraError] = useState('');
   const [photoAuthAccepted, setPhotoAuthAccepted] = useState(true);
   const [photoDataUrl, setPhotoDataUrl] = useState<string>('');
@@ -138,6 +193,8 @@ export const GuieSignModal: React.FC<Props> = ({
   const [photoFailureReason, setPhotoFailureReason] = useState('');
 
   // QR Code state
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrError, setQrError] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [qrUrl, setQrUrl] = useState('');
   const [qrExpiresAt, setQrExpiresAt] = useState('');
@@ -156,8 +213,30 @@ export const GuieSignModal: React.FC<Props> = ({
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
     setCameraActive(false);
+    setVideoReady(false);
   };
+
+  useEffect(() => {
+    if (
+      cameraActive &&
+      streamRef.current &&
+      mode === 'tablet' &&
+      tabletStep === 'selfie' &&
+      !photoDataUrl &&
+      !photoExceptionMode &&
+      videoRef.current
+    ) {
+      const video = videoRef.current;
+      if (video.srcObject !== streamRef.current) {
+        video.srcObject = streamRef.current;
+      }
+      video.play().catch(() => {});
+    }
+  }, [cameraActive, mode, tabletStep, photoDataUrl, photoExceptionMode]);
 
   useEffect(() => {
     fetch('/api/guie-sign?action=health')
@@ -253,8 +332,8 @@ export const GuieSignModal: React.FC<Props> = ({
   }, [mode, sessionToken, qrStatus]);
 
   const buildFrozenSnapshot = () => ({
-    id: contract.id,
-    contractNumber: contract.contractNumber,
+    id: contract.id || `ct-${Date.now()}`,
+    contractNumber: contract.contractNumber || `CTR-${contract.id || Date.now()}`,
     documentVersion: contract.documentVersion || 1,
     studentId: contract.studentId,
     studentName: contract.studentName,
@@ -290,10 +369,13 @@ export const GuieSignModal: React.FC<Props> = ({
       city: schoolInfo.city,
       state: schoolInfo.state,
       directorName: schoolInfo.directorName,
+      logoUrl: effectiveLogoUrl || undefined,
     },
   });
 
   const startTabletFlow = async () => {
+    setHasReadFullContract(true);
+    setQrError('');
     const newOp = `GS-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     setOperationId(newOp);
     setMode('tablet');
@@ -317,23 +399,36 @@ export const GuieSignModal: React.FC<Props> = ({
   };
 
   const startQrFlow = async () => {
+    setHasReadFullContract(true);
+    setQrError('');
+    setQrLoading(true);
+    stopCamera();
     try {
       const res = await fetch('/api/guie-sign?action=create_session', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           method: 'qrcode',
           ttlMinutes: 15,
           contractSnapshot: buildFrozenSnapshot(),
         }),
       });
-      const data = await res.json();
-      if (!data?.ok || !data.token) {
-        toast.error(data?.error || 'Não foi possível gerar sessão segura de QR Code.');
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new Error(`Resposta inesperada do servidor ao gerar QR Code (${res.status}).`);
+      }
+      if (!res.ok || !data?.ok || !data.token) {
+        const msg = data?.error || 'Não foi possível gerar sessão segura de QR Code.';
+        setQrError(msg);
+        toast.error(msg);
         return;
       }
       const targetUrl = `${window.location.origin}/?signToken=${encodeURIComponent(data.token)}`;
-      const qrImg = await QRCode.toDataURL(targetUrl, { width: 260, margin: 2 });
+      const qrImg = await generateQrCodeDataUrl(targetUrl, { width: 260, margin: 2 });
       setSessionToken(data.token);
       setOperationId(data.operationId);
       setQrExpiresAt(data.expiresAt);
@@ -359,8 +454,12 @@ export const GuieSignModal: React.FC<Props> = ({
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       });
-    } catch {
-      toast.error('Erro de comunicação ao gerar QR Code de assinatura.');
+    } catch (err: any) {
+      const msg = err?.message || 'Erro de comunicação ao gerar QR Code de assinatura.';
+      setQrError(msg);
+      toast.error(msg);
+    } finally {
+      setQrLoading(false);
     }
   };
 
@@ -376,7 +475,8 @@ export const GuieSignModal: React.FC<Props> = ({
       if (!tok) {
         const sRes = await fetch('/api/guie-sign?action=create_session', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             method: 'tablet',
             operationId,
@@ -391,7 +491,8 @@ export const GuieSignModal: React.FC<Props> = ({
       }
       const res = await fetch('/api/guie-sign?action=send_otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ token: tok, email: signerEmail }),
       });
       const data = await res.json();
@@ -418,7 +519,8 @@ export const GuieSignModal: React.FC<Props> = ({
     try {
       const res = await fetch('/api/guie-sign?action=verify_otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ token: sessionToken, code: otpCodeInput.trim() }),
       });
       const data = await res.json();
@@ -438,36 +540,34 @@ export const GuieSignModal: React.FC<Props> = ({
   const startFrontCamera = async () => {
     setCameraError('');
     setPhotoExceptionMode(false);
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError('Navegador ou dispositivo sem suporte à captura de câmera frontal.');
-      setPhotoExceptionMode(true);
-      return;
-    }
+    setCameraLoading(true);
+    setVideoReady(false);
     try {
       stopCamera();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      });
+      const { stream } = await openFrontCameraStream();
       streamRef.current = stream;
       setCameraActive(true);
-      setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(() => {});
-        }
-      }, 60);
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        videoRef.current.play().catch(() => {});
+      }
     } catch (err: any) {
-      setCameraError(err?.message || 'Permissão de câmera negada ou câmera frontal indisponível.');
+      setCameraError(err?.message || 'Permissão de câmera negada ou câmera indisponível.');
       setPhotoExceptionMode(true);
+    } finally {
+      setCameraLoading(false);
     }
   };
 
   const captureSelfie = () => {
     if (!videoRef.current) return;
     const video = videoRef.current;
-    const w = Math.min(480, video.videoWidth || 480);
-    const ratio = (video.videoHeight || 360) / (video.videoWidth || 480);
+    if (!video.videoWidth || !video.videoHeight) {
+      toast.error('Aguarde a imagem da câmera carregar antes de capturar.');
+      return;
+    }
+    const w = Math.min(480, video.videoWidth);
+    const ratio = video.videoHeight / video.videoWidth;
     const h = Math.round(w * ratio);
     const canvas = document.createElement('canvas');
     canvas.width = w;
@@ -589,7 +689,8 @@ export const GuieSignModal: React.FC<Props> = ({
     try {
       await fetch('/api/guie-sign?action=register_verification', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           token: params.tokenForServerSync,
           verificationCode: vCode,
@@ -616,7 +717,8 @@ export const GuieSignModal: React.FC<Props> = ({
     try {
       const mailRes = await fetch('/api/guie-sign?action=send_emails', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           contractNumber: contract.contractNumber,
           verificationCode: vCode,
@@ -747,7 +849,8 @@ export const GuieSignModal: React.FC<Props> = ({
       if (sessionToken) {
         await fetch('/api/guie-sign?action=cancel_session', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             token: sessionToken,
             reason: reasonText || 'Operação cancelada antes da conclusão.',
@@ -793,7 +896,8 @@ export const GuieSignModal: React.FC<Props> = ({
       });
       const res = await fetch('/api/guie-sign?action=send_emails', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           contractNumber: contract.contractNumber,
           verificationCode: finalRecord.verificationCode,
@@ -900,6 +1004,62 @@ export const GuieSignModal: React.FC<Props> = ({
                 </div>
               </div>
 
+              {defaultWitnesses.length > 0 && (
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-extrabold text-slate-800 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                      <Users className="w-4 h-4 text-indigo-600" />
+                      Testemunhas no Rodapé do Contrato (Banco de Testemunhas • Apenas CPF)
+                    </span>
+                    {defaultWitnesses.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const shuffled = [...defaultWitnesses].sort(() => Math.random() - 0.5);
+                          handleWitnessChange(shuffled[0].id, shuffled[1].id);
+                          toast.success('2 testemunhas sorteadas do banco!');
+                        }}
+                        className="text-[11px] font-bold text-indigo-700 hover:underline flex items-center gap-1"
+                      >
+                        <Shuffle className="w-3 h-3" /> Sortear 2
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {[
+                      { label: 'Testemunha 1', value: witness1Id, onChange: (val: string) => handleWitnessChange(val, witness2Id), snap: effectiveWitnesses[0] },
+                      { label: 'Testemunha 2', value: witness2Id, onChange: (val: string) => handleWitnessChange(witness1Id, val), snap: effectiveWitnesses[1] },
+                    ].map((slot) => (
+                      <div key={slot.label} className="bg-white p-2.5 rounded-xl border border-slate-200 space-y-1.5">
+                        <label className="block text-[10px] font-bold uppercase text-slate-500">{slot.label}</label>
+                        <select
+                          value={slot.value}
+                          onChange={(e) => slot.onChange(e.target.value)}
+                          className="w-full px-2 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"
+                        >
+                          <option value="">Selecionar testemunha...</option>
+                          {defaultWitnesses.map((w) => (
+                            <option key={w.id} value={w.id}>
+                              {w.name} ({w.cpf})
+                            </option>
+                          ))}
+                        </select>
+                        {slot.snap && (
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 text-[10px] text-slate-600">
+                            <span className="font-mono">CPF: {slot.snap.cpf}</span>
+                            {slot.snap.signatureDataUrl ? (
+                              <img src={slot.snap.signatureDataUrl} alt="Assinatura" className="h-5 object-contain" />
+                            ) : (
+                              <span className="text-slate-400 italic">Sem assinatura salva</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <label className="flex items-start gap-3 p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 cursor-pointer">
                 <input
                   type="checkbox"
@@ -908,39 +1068,50 @@ export const GuieSignModal: React.FC<Props> = ({
                   className="mt-0.5 w-4 h-4 rounded accent-indigo-600"
                 />
                 <span className="text-xs font-semibold text-slate-800">
-                  O contratante concluiu a visualização integral do documento acima e está pronto para assinar.
+                  Confirmo a leitura integral do contrato acima e desejo escolher como assinar abaixo.
                 </span>
               </label>
+
+              {qrError && (
+                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800 flex items-center gap-2">
+                  <XCircle className="w-4 h-4 shrink-0" />
+                  <span>{qrError}</span>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
                 <button
                   type="button"
-                  disabled={!hasReadFullContract}
+                  disabled={qrLoading}
                   onClick={startTabletFlow}
-                  className="p-4 rounded-2xl border-2 border-indigo-200 bg-white hover:bg-indigo-50 disabled:opacity-45 disabled:pointer-events-none text-left transition flex items-start gap-3.5 cursor-pointer"
+                  className="p-4 rounded-2xl border-2 border-indigo-200 bg-white hover:bg-indigo-50 disabled:opacity-50 text-left transition flex items-start gap-3.5 cursor-pointer"
                 >
                   <span className="p-2.5 bg-indigo-600 text-white rounded-xl shrink-0">
                     <Tablet className="w-5 h-5" />
                   </span>
                   <div className="space-y-1">
-                    <div className="font-extrabold text-sm text-slate-900">Prosseguir para assinatura (Fluxo A — Tablet)</div>
+                    <div className="font-extrabold text-sm text-slate-900">
+                      Assinar neste Dispositivo (Notebook / Tablet)
+                    </div>
                     <p className="text-[11px] text-slate-600 leading-snug">
-                      O contratante aceita a declaração, captura a selfie frontal e assina diretamente na tela deste dispositivo.
+                      O contratante aceita a declaração, captura a selfie pela câmera do notebook/tablet e assina na tela.
                     </p>
                   </div>
                 </button>
 
                 <button
                   type="button"
-                  disabled={!hasReadFullContract}
+                  disabled={qrLoading}
                   onClick={startQrFlow}
-                  className="p-4 rounded-2xl border-2 border-emerald-200 bg-white hover:bg-emerald-50 disabled:opacity-45 disabled:pointer-events-none text-left transition flex items-start gap-3.5 cursor-pointer"
+                  className="p-4 rounded-2xl border-2 border-emerald-200 bg-white hover:bg-emerald-50 disabled:opacity-50 text-left transition flex items-start gap-3.5 cursor-pointer"
                 >
                   <span className="p-2.5 bg-emerald-600 text-white rounded-xl shrink-0">
-                    <QrCode className="w-5 h-5" />
+                    {qrLoading ? <RefreshCw className="w-5 h-5 animate-spin" /> : <QrCode className="w-5 h-5" />}
                   </span>
                   <div className="space-y-1">
-                    <div className="font-extrabold text-sm text-slate-900">Assinar pelo Celular via QR Code (Fluxo B — PC)</div>
+                    <div className="font-extrabold text-sm text-slate-900">
+                      {qrLoading ? 'Gerando QR Code Seguro...' : 'Assinar pelo Celular via QR Code (Fluxo B — PC)'}
+                    </div>
                     <p className="text-[11px] text-slate-600 leading-snug">
                       Gera QR Code exclusivo de uso único vinculado a esta versão exata. Este computador atualiza automaticamente após a assinatura.
                     </p>
@@ -954,7 +1125,13 @@ export const GuieSignModal: React.FC<Props> = ({
           {mode === 'qrcode' && tabletStep !== 'finalizing' && tabletStep !== 'done' && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center bg-slate-50 border border-slate-200 rounded-2xl p-5">
               <div className="flex flex-col items-center justify-center space-y-3 bg-white p-5 rounded-2xl border border-slate-200">
-                {qrDataUrl && <img src={qrDataUrl} alt="QR Code GUIE SIGN" className="w-56 h-56 object-contain" />}
+                {qrDataUrl ? (
+                  <img src={qrDataUrl} alt="QR Code GUIE SIGN" className="w-56 h-56 object-contain" />
+                ) : (
+                  <div className="w-56 h-56 flex items-center justify-center bg-slate-100 rounded-xl text-xs text-slate-500">
+                    Gerando QR Code...
+                  </div>
+                )}
                 <div className="text-center space-y-1">
                   <div className="text-xs font-extrabold text-slate-900 flex items-center justify-center gap-1.5">
                     <Smartphone className="w-4 h-4 text-emerald-600" />
@@ -1008,11 +1185,11 @@ export const GuieSignModal: React.FC<Props> = ({
 
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-bold uppercase text-slate-500">Link direto da operação (uso único)</label>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <input
                       readOnly
                       value={qrUrl}
-                      className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-[11px] text-slate-700"
+                      className="flex-1 min-w-[180px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-[11px] text-slate-700"
                     />
                     <button
                       type="button"
@@ -1024,10 +1201,27 @@ export const GuieSignModal: React.FC<Props> = ({
                     >
                       <Copy className="w-3.5 h-3.5" /> Copiar
                     </button>
+                    <a
+                      href={qrUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" /> Abrir Link
+                    </a>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 pt-2">
+                <div className="flex flex-wrap items-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={qrLoading}
+                    onClick={startQrFlow}
+                    className="px-3.5 py-2 bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${qrLoading ? 'animate-spin' : ''}`} />
+                    <span>Regerar QR Code</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => handleCancelFlow('QR Code cancelado no computador antes da assinatura')}
@@ -1167,29 +1361,43 @@ export const GuieSignModal: React.FC<Props> = ({
                 <div className="bg-slate-900 rounded-2xl p-4 flex flex-col items-center space-y-3">
                   {!photoDataUrl ? (
                     <>
-                      <video
-                        ref={videoRef}
-                        autoPlay
-                        playsInline
-                        muted
-                        className="w-full max-w-sm rounded-xl bg-black aspect-[4/3] object-cover border border-slate-700"
-                      />
+                      <div className="relative w-full max-w-sm">
+                        <video
+                          ref={videoRef}
+                          autoPlay
+                          playsInline
+                          muted
+                          onLoadedMetadata={() => {
+                            setVideoReady(true);
+                            videoRef.current?.play().catch(() => {});
+                          }}
+                          onCanPlay={() => setVideoReady(true)}
+                          className="w-full rounded-xl bg-black aspect-[4/3] object-cover border border-slate-700"
+                        />
+                        {(cameraLoading || (cameraActive && !videoReady)) && (
+                          <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/70 rounded-xl text-white text-xs font-semibold gap-2">
+                            <RefreshCw className="w-5 h-5 animate-spin text-indigo-400" />
+                            <span>Abrindo câmera do dispositivo...</span>
+                          </div>
+                        )}
+                      </div>
                       <div className="flex flex-wrap items-center justify-center gap-2">
                         <button
                           type="button"
-                          disabled={!cameraActive || !photoAuthAccepted}
+                          disabled={!cameraActive || !videoReady || !photoAuthAccepted}
                           onClick={captureSelfie}
                           className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-extrabold flex items-center gap-2"
                         >
                           <Camera className="w-4 h-4" /> Capturar Selfie Agora
                         </button>
-                        {!cameraActive && (
+                        {(!cameraActive || cameraError) && (
                           <button
                             type="button"
+                            disabled={cameraLoading}
                             onClick={startFrontCamera}
                             className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold"
                           >
-                            Ativar Câmera Frontal
+                            {cameraLoading ? 'Conectando...' : 'Ativar Câmera Frontal'}
                           </button>
                         )}
                       </div>
@@ -1237,13 +1445,13 @@ export const GuieSignModal: React.FC<Props> = ({
                     <span>Exceção Técnica de Câmera: {cameraError || 'Câmera indisponível'}</span>
                   </div>
                   <p className="text-slate-700">
-                    Por segurança, não é permitido selecionar fotos antigas da galeria. Caso este equipamento não possua câmera funcional, registre o motivo técnico para constar no certificado e na auditoria:
+                    Por segurança, não é permitido selecionar fotos antigas da galeria. Tente reativar a câmera do notebook, use a assinatura pelo celular via QR Code, ou registre o motivo técnico para constar no certificado:
                   </p>
                   <input
                     type="text"
                     value={photoFailureReason}
                     onChange={(e) => setPhotoFailureReason(e.target.value)}
-                    placeholder="Ex: Tablet sem câmera frontal funcional / permissão bloqueada pelo sistema"
+                    placeholder="Ex: Notebook sem webcam funcional / permissão bloqueada pelo navegador"
                     className="w-full px-3 py-2 bg-white border border-rose-300 rounded-xl outline-none"
                   />
                   <div className="flex flex-wrap gap-2">
@@ -1253,6 +1461,13 @@ export const GuieSignModal: React.FC<Props> = ({
                       className="px-3.5 py-2 bg-slate-800 text-white rounded-xl font-bold"
                     >
                       Tentar Câmera Novamente
+                    </button>
+                    <button
+                      type="button"
+                      onClick={startQrFlow}
+                      className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold flex items-center gap-1.5"
+                    >
+                      <QrCode className="w-3.5 h-3.5" /> Gerar QR Code p/ Celular
                     </button>
                     <button
                       type="button"

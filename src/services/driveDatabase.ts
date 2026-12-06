@@ -1,4 +1,5 @@
 import { GLOBAL_GAS_CONFIG } from '../config/gasConfig';
+import { buildAuthHeaders } from './sessionToken';
 
 export type DriveFolderCategory =
   | 'imagens'
@@ -293,7 +294,8 @@ export async function saveServerConfigOnBackend(payload: {
 }) {
   const res = await fetch('/api/server-config', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+    credentials: 'include',
     body: JSON.stringify(payload),
   });
   const json = await res.json();
@@ -328,7 +330,8 @@ export const executeDriveRequest = async (payload: {
 
   const res = await fetch('/api/drive-proxy', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+    credentials: 'include',
     body: JSON.stringify({
       ...(payload.extra || {}),
       targetUrl: check.normalizedUrl,

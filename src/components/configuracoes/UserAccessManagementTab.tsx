@@ -16,7 +16,7 @@ import {
   Cloud,
   MessageSquare,
 } from 'lucide-react';
-import { InviteLinkRecord, Student, Teacher, UserAccount, UserProfile } from '../../types';
+import { Colaborador, InviteLinkRecord, Student, Teacher, UserAccount, UserProfile } from '../../types';
 import {
   createInviteLink,
   deleteInviteLink,
@@ -33,6 +33,7 @@ interface UserAccessManagementTabProps {
   inviteLinks: InviteLinkRecord[];
   students: Student[];
   teachers: Teacher[];
+  colaboradores?: Colaborador[];
   schoolName: string;
   onUpdateAuthCollections: (payload: {
     userAccounts?: UserAccount[];
@@ -66,6 +67,7 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
   inviteLinks,
   students,
   teachers,
+  colaboradores = [],
   schoolName,
   onUpdateAuthCollections,
   onNotify,
@@ -80,11 +82,24 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
 
-  // Per-pending user selections
+  // Per-user linkage selections
   const [selectedRoleMap, setSelectedRoleMap] = useState<Record<string, UserProfile['role']>>({});
   const [selectedStudentMap, setSelectedStudentMap] = useState<Record<string, string>>({});
   const [selectedTeacherMap, setSelectedTeacherMap] = useState<Record<string, string>>({});
+  const [selectedColabMap, setSelectedColabMap] = useState<Record<string, string>>({});
+  const [selectedFamilyStudentsMap, setSelectedFamilyStudentsMap] = useState<Record<string, string[]>>({});
+  const [editingLinksUserId, setEditingLinksUserId] = useState<string | null>(null);
   const [processingUserId, setProcessingUserId] = useState<string | null>(null);
+
+  const toggleFamilyStudent = (userId: string, studentId: string, baseList: string[] = []) => {
+    setSelectedFamilyStudentsMap((prev) => {
+      const current = prev[userId] !== undefined ? prev[userId] : baseList;
+      const next = current.includes(studentId)
+        ? current.filter((id) => id !== studentId)
+        : [...current, studentId];
+      return { ...prev, [userId]: next };
+    });
+  };
 
   const runtimeInfo = getRuntimeServerConfig();
   const effectiveGasUrl = getEffectiveDriveUrl();
@@ -163,9 +178,10 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
     try {
       const chosenRole =
         overrideRole || selectedRoleMap[user.id] || user.requestedRole || user.role;
+      const isStaffRole = ['master', 'secretaria', 'comercial', 'marketing', 'professor'].includes(chosenRole);
       const autoStudent =
         chosenRole === 'aluno'
-          ? selectedStudentMap[user.id] ||
+          ? (selectedStudentMap[user.id] !== undefined ? selectedStudentMap[user.id] : user.studentId) ||
             students.find(
               (s) =>
                 (user.email && (s.email || '').toLowerCase() === user.email.toLowerCase()) ||
@@ -174,22 +190,39 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
           : undefined;
       const autoTeacher =
         chosenRole === 'professor'
-          ? selectedTeacherMap[user.id] ||
+          ? (selectedTeacherMap[user.id] !== undefined ? selectedTeacherMap[user.id] : user.teacherId) ||
             teachers.find(
               (t) =>
                 (user.email && (t.email || '').toLowerCase() === user.email.toLowerCase()) ||
                 (t.name || '').trim().toLowerCase() === (user.name || '').trim().toLowerCase()
             )?.id
           : undefined;
+      const autoColab = isStaffRole
+        ? (selectedColabMap[user.id] !== undefined ? selectedColabMap[user.id] : user.colaboradorId) ||
+          colaboradores.find(
+            (c) =>
+              (user.email && (c.email || '').toLowerCase() === user.email.toLowerCase()) ||
+              (c.name || '').trim().toLowerCase() === (user.name || '').trim().toLowerCase()
+          )?.id
+        : undefined;
+      const linkedStudents =
+        chosenRole === 'familia'
+          ? selectedFamilyStudentsMap[user.id] !== undefined
+            ? selectedFamilyStudentsMap[user.id]
+            : user.linkedStudentIds || []
+          : undefined;
 
       const res = await reviewUserAccess({
         userId: user.id,
         decision,
         role: chosenRole,
-        studentId: autoStudent,
-        teacherId: autoTeacher,
+        studentId: autoStudent || undefined,
+        teacherId: autoTeacher || undefined,
+        colaboradorId: autoColab || undefined,
+        linkedStudentIds: linkedStudents,
       });
       onUpdateAuthCollections({ userAccounts: res.userAccounts });
+      setEditingLinksUserId(null);
       onNotify(res.message, 'success');
     } catch (err: any) {
       onNotify(err?.message || 'Erro ao atualizar acesso do usuário.', 'error');
@@ -426,6 +459,55 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
                           </option>
                         ))}
                       </select>
+                    )}
+
+                    {['master', 'secretaria', 'comercial', 'marketing', 'professor'].includes(targetRole) &&
+                      colaboradores.length > 0 && (
+                        <select
+                          value={
+                            selectedColabMap[acc.id] ||
+                            colaboradores.find(
+                              (c) =>
+                                (acc.email && (c.email || '').toLowerCase() === acc.email.toLowerCase()) ||
+                                (c.name || '').trim().toLowerCase() === (acc.name || '').trim().toLowerCase()
+                            )?.id ||
+                            ''
+                          }
+                          onChange={(e) =>
+                            setSelectedColabMap((prev) => ({
+                              ...prev,
+                              [acc.id]: e.target.value,
+                            }))
+                          }
+                          className="px-2.5 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-700 max-w-44"
+                        >
+                          <option value="">Vincular Colaborador RH</option>
+                          {colaboradores.map((cb) => (
+                            <option key={cb.id} value={cb.id}>
+                              {cb.name} ({cb.jobTitle})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                    {targetRole === 'familia' && students.length > 0 && (
+                      <div className="px-2.5 py-1.5 border border-slate-300 rounded-xl bg-slate-50 max-h-24 overflow-y-auto text-[11px] space-y-1 min-w-44">
+                        <span className="font-bold text-slate-600 block">Filhos / Alunos:</span>
+                        {students.map((st) => {
+                          const list = selectedFamilyStudentsMap[acc.id] ?? acc.linkedStudentIds ?? [];
+                          return (
+                            <label key={st.id} className="flex items-center gap-1.5 cursor-pointer text-slate-700">
+                              <input
+                                type="checkbox"
+                                checked={list.includes(st.id)}
+                                onChange={() => toggleFamilyStudent(acc.id, st.id, acc.linkedStudentIds || [])}
+                                className="rounded accent-indigo-600"
+                              />
+                              <span className="truncate">{st.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
                     )}
 
                     <button
@@ -708,14 +790,34 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 <th className="py-2.5 px-4">Usuário</th>
                 <th className="py-2.5 px-4">Perfil</th>
+                <th className="py-2.5 px-4">Vínculo</th>
                 <th className="py-2.5 px-4">Status</th>
                 <th className="py-2.5 px-4">Aprovado por / Data</th>
                 <th className="py-2.5 px-4 text-right">Controle</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {otherAccounts.map((acc) => (
-                <tr key={acc.id} className="hover:bg-slate-50/70">
+              {otherAccounts.map((acc) => {
+                const isEditingLinks = editingLinksUserId === acc.id;
+                const linkedSummary =
+                  acc.role === 'aluno'
+                    ? students.find((s) => s.id === acc.studentId)?.name || 'Sem aluno vinculado'
+                    : acc.role === 'familia'
+                    ? (acc.linkedStudentIds || []).length > 0
+                      ? `${(acc.linkedStudentIds || []).length} aluno(s)`
+                      : 'Nenhum aluno vinculado'
+                    : acc.role === 'professor'
+                    ? [
+                        teachers.find((t) => t.id === acc.teacherId)?.name,
+                        colaboradores.find((c) => c.id === acc.colaboradorId)?.name ? 'RH OK' : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' • ') || 'Sem vínculo'
+                    : colaboradores.find((c) => c.id === acc.colaboradorId)?.name || 'RH opcional';
+
+                return (
+                <React.Fragment key={acc.id}>
+                <tr className="hover:bg-slate-50/70">
                   <td className="py-2.5 px-4">
                     <p className="font-semibold text-slate-900">{acc.name}</p>
                     <p className="font-mono text-[11px] text-slate-500">
@@ -741,6 +843,15 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
                         </option>
                       ))}
                     </select>
+                  </td>
+                  <td className="py-2.5 px-4">
+                    <button
+                      type="button"
+                      onClick={() => setEditingLinksUserId(isEditingLinks ? null : acc.id)}
+                      className="text-[11px] font-semibold text-indigo-700 hover:underline text-left"
+                    >
+                      {linkedSummary}
+                    </button>
                   </td>
                   <td className="py-2.5 px-4 font-semibold">
                     {acc.status === 'ativo' ? (
@@ -783,7 +894,100 @@ export const UserAccessManagementTab: React.FC<UserAccessManagementTabProps> = (
                     )}
                   </td>
                 </tr>
-              ))}
+                {isEditingLinks && (
+                  <tr className="bg-indigo-50/50">
+                    <td colSpan={6} className="px-4 py-3">
+                      <div className="flex flex-wrap items-start gap-3">
+                        {acc.role === 'aluno' && (
+                          <select
+                            value={selectedStudentMap[acc.id] ?? acc.studentId ?? ''}
+                            onChange={(e) =>
+                              setSelectedStudentMap((prev) => ({ ...prev, [acc.id]: e.target.value }))
+                            }
+                            className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                          >
+                            <option value="">Sem vínculo de aluno</option>
+                            {students.map((st) => (
+                              <option key={st.id} value={st.id}>
+                                {st.name} ({st.className || 'Sem turma'})
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        {acc.role === 'familia' && (
+                          <div className="flex flex-wrap gap-2 bg-white p-2 rounded-lg border border-slate-200 max-w-2xl">
+                            {students.map((st) => {
+                              const list = selectedFamilyStudentsMap[acc.id] ?? acc.linkedStudentIds ?? [];
+                              return (
+                                <label key={st.id} className="flex items-center gap-1.5 text-[11px] cursor-pointer px-2 py-1 rounded bg-slate-50 border border-slate-200">
+                                  <input
+                                    type="checkbox"
+                                    checked={list.includes(st.id)}
+                                    onChange={() => toggleFamilyStudent(acc.id, st.id, acc.linkedStudentIds || [])}
+                                    className="rounded accent-indigo-600"
+                                  />
+                                  <span>{st.name}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {acc.role === 'professor' && (
+                          <select
+                            value={selectedTeacherMap[acc.id] ?? acc.teacherId ?? ''}
+                            onChange={(e) =>
+                              setSelectedTeacherMap((prev) => ({ ...prev, [acc.id]: e.target.value }))
+                            }
+                            className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                          >
+                            <option value="">Sem vínculo docente</option>
+                            {teachers.map((tc) => (
+                              <option key={tc.id} value={tc.id}>
+                                {tc.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        {['master', 'secretaria', 'comercial', 'marketing', 'professor'].includes(acc.role) && (
+                          <select
+                            value={selectedColabMap[acc.id] ?? acc.colaboradorId ?? ''}
+                            onChange={(e) =>
+                              setSelectedColabMap((prev) => ({ ...prev, [acc.id]: e.target.value }))
+                            }
+                            className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                          >
+                            <option value="">Sem vínculo RH / Ponto</option>
+                            {colaboradores.map((cb) => (
+                              <option key={cb.id} value={cb.id}>
+                                {cb.name} ({cb.jobTitle})
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={processingUserId === acc.id}
+                            onClick={() => handleReview(acc, 'alterar_perfil', acc.role)}
+                            className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold"
+                          >
+                            Salvar Vínculos
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingLinksUserId(null)}
+                            className="px-2.5 py-1.5 bg-white border border-slate-300 text-slate-600 rounded-lg text-xs font-semibold"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+                </React.Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>

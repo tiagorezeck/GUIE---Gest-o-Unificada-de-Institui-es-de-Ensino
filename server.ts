@@ -11,6 +11,7 @@ import healthHandler from './api/health';
 import authHandler from './api/auth';
 import manifestHandler from './api/manifest';
 import guieSignHandler from './api/guie-sign';
+import publicEnrollHandler from './api/public-enroll';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,6 +31,7 @@ app.all('/api/runtime-config', (req, res) => runtimeConfigHandler(req, res));
 app.all('/api/server-config', (req, res) => serverConfigHandler(req, res));
 app.all('/api/health', (req, res) => healthHandler(req, res));
 app.all('/api/guie-sign', (req, res) => guieSignHandler(req, res));
+app.all('/api/public-enroll', (req, res) => publicEnrollHandler(req, res));
 
 // Dev / Prod static server routing
 if (process.env.NODE_ENV !== 'production') {

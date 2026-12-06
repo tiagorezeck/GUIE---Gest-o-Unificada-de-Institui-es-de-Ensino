@@ -1,19 +1,19 @@
 // =========================================================================
-// MOTOR DE BANCO DE DADOS GOOGLE v2.1-FAST: SISTEMA ESCOLAR / LEARNUP
-// Adaptado da arquitetura Agenda-Ativa (Apps Script + Drive + Sheets)
+// MOTOR DE BANCO DE DADOS GOOGLE v2.2-CLOUD: GUIE - SISTEMA ESCOLAR
+// Arquitetura Apps Script + Google Drive + Google Sheets (Multi-Dispositivo)
 // =========================================================================
 // Estrutura de Pastas no Google Drive:
 //   SistemaEscolar_DB/
-//     ├── AppDatabase_Data/   -> database_root.json + checkpoints.json + Planilha Mestre
+//     ├── AppDatabase_Data/   -> database_root.json + guie_sign_store.json + auth_credentials.json + Planilha Mestre
 //     ├── Backups/            -> Backups automaticos noturnos (JSON + Copia da Planilha)
 //     └── Arquivos/
 //         ├── Imagens/        -> Fotos da equipe, alunos e logo da escola
-//         ├── Documentos/     -> Declarações, atestados e históricos
-//         ├── Contratos/      -> Contratos assinados e minutas PDF
-//         ├── Boletos/        -> Carnês e boletos emitidos
+//         ├── Documentos/     -> Declarações, atestados e históricos (privado)
+//         ├── Contratos/      -> Contratos assinados e minutas PDF (privado)
+//         ├── Boletos/        -> Carnês e boletos emitidos (privado)
 //         ├── Apostilas/      -> Materiais de estudo para download direto do aluno
 //         ├── Exercicios/     -> Tarefas e listas postadas pelo professor
-//         └── Correcoes/      -> Entregas dos alunos e correções
+//         └── Correcoes/      -> Entregas dos alunos e correções (privado)
 // =========================================================================
 
 var ROOT_FOLDER_NAME = "SistemaEscolar_DB";
@@ -30,13 +30,15 @@ var CATEGORY_FOLDER_NAMES = {
   correcoes: "Correcoes"
 };
 
-var SPREADSHEET_BASE_NAME = "SISTEMA_ESCOLAR_DATABASE_SHEETS";
+var SPREADSHEET_BASE_NAME = "GUIE_ESCOLAR_DATABASE_SHEETS";
 var ROOT_FILE_NAME = "database_root.json";
 var AUTH_CREDENTIALS_FILE = "auth_credentials.json";
+var GUIE_SIGN_CLOUD_FILE = "guie_sign_store.json";
 var STORAGE_PREFIX = "sistema_escolar_v2_";
+var MAX_SHEET_CELL_CHARS = 45000;
 
 // CacheService chunking (80 KB por bloco para contornar limite de 100 KB/chave)
-var CACHE_KEY_PREFIX = "SE_DB_ROOT_V21";
+var CACHE_KEY_PREFIX = "SE_DB_ROOT_V22";
 var CACHE_CHUNK_SIZE = 80000;
 var CACHE_TTL_SECONDS = 21600; // 6 horas
 
@@ -70,6 +72,8 @@ var SHEET_NAME_MAP = {
   contractTemplates: "Modelos_Contrato",
   contractTemplateVersions: "Versoes_Contrato",
   schoolRepresentatives: "Representantes",
+  defaultWitnesses: "Testemunhas",
+  guieSignAudits: "Auditorias_GuieSign",
   attendance: "Frequencia",
   grades: "Notas",
   lessonLogs: "Diario_Aulas",
@@ -90,13 +94,16 @@ var SHEET_NAME_MAP = {
   colaboradores: "Time_Colaboradores",
   cargosRH: "Time_Cargos",
   pontos: "Time_Pontos",
+  pontoAdjustments: "Ajustes_Ponto",
   ocorrenciasRH: "Time_Ocorrencias",
   userAccounts: "Usuarios_Acesso",
-  inviteLinks: "Links_Cadastro"
+  inviteLinks: "Links_Cadastro",
+  rbacConfig: "Permissoes_RBAC"
 };
 
 var OBJECT_COLLECTIONS = {
-  schoolInfo: true
+  schoolInfo: true,
+  rbacConfig: true
 };
 
 // =========================================================================
@@ -156,9 +163,9 @@ function doGet(e) {
         exportXlsxUrl: exportUrl,
         cacheEnabled: true,
         lockEnabled: true,
-        version: "2.1-Fast",
+        version: "2.2-Cloud",
         timestamp: new Date().getTime(),
-        message: "Conexao ativa! Motor v2.1-Fast pronto (" + ss.getName() + ")."
+        message: "Conexao ativa! Motor GUIE v2.2-Cloud pronto (" + ss.getName() + ")."
       });
     }
 
@@ -207,7 +214,7 @@ function doGet(e) {
     // C) BAIXAR CONTEÚDO DE UM CHECKPOINT / ARQUIVO ESPECÍFICO
     if (action === "get_file") {
       var targetFileName = String(params.fileName || ROOT_FILE_NAME);
-      if (targetFileName === AUTH_CREDENTIALS_FILE) {
+      if (targetFileName === AUTH_CREDENTIALS_FILE || targetFileName === GUIE_SIGN_CLOUD_FILE) {
         return jsonResponse({ status: "unauthorized", statusCode: 403, message: "Arquivo restrito ao servidor." });
       }
       var targetFile = findJsonFileByName(dataFolder, targetFileName) || findJsonFileByName(folders.backup, targetFileName);
@@ -237,6 +244,24 @@ function doGet(e) {
       return jsonResponse({ status: "success", credentials: parsedCreds });
     }
 
+    // C3) LEITURA RESTRITA DO ARMAZENAMENTO DE SESSÕES & VERIFICAÇÕES GUIE SIGN
+    if (action === "get_guie_sign") {
+      var gsFile = findJsonFileByName(dataFolder, GUIE_SIGN_CLOUD_FILE);
+      if (!gsFile) {
+        return jsonResponse({ status: "success", store: { sessions: {}, verifications: {}, audits: [] } });
+      }
+      var gsRaw = gsFile.getBlob().getDataAsString("UTF-8");
+      var parsedGs = JSON.parse(gsRaw || "{}");
+      return jsonResponse({
+        status: "success",
+        store: {
+          sessions: parsedGs.sessions || {},
+          verifications: parsedGs.verifications || {},
+          audits: Array.isArray(parsedGs.audits) ? parsedGs.audits : []
+        }
+      });
+    }
+
     // D) LEITURA COMPLETA DO BANCO (GET / GET_DATABASE)
     if (action === "get" || action === "GET_DATABASE") {
       var bypassCache = params.nocache === "1" || params.nocache === "true";
@@ -247,10 +272,12 @@ function doGet(e) {
         var cachedRaw = readChunkedCache();
         if (cachedRaw) {
           var cachedData = JSON.parse(cachedRaw);
+          var cachedRev = Number((cachedData && cachedData._meta && cachedData._meta.rev) || 0);
           return jsonResponse({
             status: "success",
             source: "cache-fast",
             hasDatabase: true,
+            rev: cachedRev,
             spreadsheetName: ssGet.getName(),
             spreadsheetUrl: ssGet.getUrl(),
             spreadsheetId: ssGet.getId(),
@@ -263,13 +290,19 @@ function doGet(e) {
       var rootJson = findRootJsonFile(dataFolder);
       if (rootJson) {
         var jsonText = rootJson.getBlob().getDataAsString("UTF-8");
-        var parsedRoot = normalizeDatabasePayload(JSON.parse(jsonText || "{}"));
+        var rawParsedRoot = JSON.parse(jsonText || "{}");
+        var rootMeta = rawParsedRoot && rawParsedRoot._meta ? rawParsedRoot._meta : null;
+        var parsedRoot = normalizeDatabasePayload(rawParsedRoot);
+        if (rootMeta) {
+          parsedRoot._meta = rootMeta;
+        }
         writeChunkedCache(JSON.stringify(parsedRoot));
 
         return jsonResponse({
           status: "success",
           source: "drive-json",
           hasDatabase: true,
+          rev: Number((rootMeta && rootMeta.rev) || 0),
           spreadsheetName: ssGet.getName(),
           spreadsheetUrl: ssGet.getUrl(),
           spreadsheetId: ssGet.getId(),
@@ -380,31 +413,48 @@ function doPost(e) {
     var ss = getOrCreateSpreadsheet(dataFolder);
     var exportUrl = "https://docs.google.com/spreadsheets/d/" + ss.getId() + "/export?format=xlsx";
 
-    // A) SAVE COMPLETO (NO-SQL JSON + CACHE + ESPELHAMENTO EM LOTE NO SHEETS)
+    // A) SAVE COMPLETO (NO-SQL JSON + CONTROLE DE REVISÃO + CACHE + ESPELHAMENTO SEGURO NO SHEETS)
     if (action === "save") {
+      var propsRev = PropertiesService.getScriptProperties();
+      var currentRev = Number(propsRev.getProperty("SE_DB_REV") || "0");
+      var nextRev = currentRev + 1;
+
       var normalized = normalizeDatabasePayload(payload.data || payload);
+      var updatedAtIso = new Date().toISOString();
       normalized._meta = {
-        updatedAt: new Date().toISOString(),
-        engine: "SistemaEscolar-v2.1-Fast"
+        rev: nextRev,
+        updatedAt: updatedAtIso,
+        engine: "GUIE-v2.2-Cloud"
       };
 
       var jsonString = JSON.stringify(normalized);
       upsertRootJsonFile(dataFolder, jsonString);
+      propsRev.setProperty("SE_DB_REV", String(nextRev));
       writeChunkedCache(jsonString);
 
-      var mirrorStats = mirrorDatabaseToSheets(ss, normalized);
+      var mirrorStats = { collectionsSynced: 0, rowsWritten: 0, truncatedCells: 0 };
+      var sheetWarning = null;
+      try {
+        mirrorStats = mirrorDatabaseToSheets(ss, normalized);
+      } catch (eSheet) {
+        sheetWarning = "JSON salvo no Drive com sucesso, mas houve aviso ao espelhar planilha: " + eSheet.toString();
+      }
 
       return jsonResponse({
         status: "success",
         success: true,
+        rev: nextRev,
+        updatedAt: updatedAtIso,
         spreadsheetName: ss.getName(),
         spreadsheetUrl: ss.getUrl(),
         spreadsheetId: ss.getId(),
         exportXlsxUrl: exportUrl,
         collectionsSynced: mirrorStats.collectionsSynced,
         rowsWritten: mirrorStats.rowsWritten,
+        truncatedCells: mirrorStats.truncatedCells || 0,
+        warning: sheetWarning,
         timestamp: new Date().getTime(),
-        message: "Banco sincronizado no Drive e espelhado no Google Sheets."
+        message: sheetWarning || "Banco sincronizado no Drive e espelhado no Google Sheets."
       });
     }
 
@@ -486,6 +536,22 @@ function doPost(e) {
       return jsonResponse({
         status: "success",
         message: "Credenciais de autenticacao atualizadas com seguranca."
+      });
+    }
+
+    // D3) SALVAR SESSÕES & VERIFICAÇÕES GUIE SIGN NA NUVEM (USO EXCLUSIVO DO SERVIDOR /api/guie-sign)
+    if (action === "save_guie_sign") {
+      var gsPayload = payload.data && typeof payload.data === "object" ? payload.data : { sessions: {}, verifications: {}, audits: [] };
+      var gsJson = JSON.stringify(gsPayload);
+      var existingGsFile = findJsonFileByName(dataFolder, GUIE_SIGN_CLOUD_FILE);
+      if (existingGsFile) {
+        existingGsFile.setContent(gsJson);
+      } else {
+        dataFolder.createFile(GUIE_SIGN_CLOUD_FILE, gsJson, MimeType.PLAIN_TEXT);
+      }
+      return jsonResponse({
+        status: "success",
+        message: "Estado GUIE SIGN sincronizado no Google Drive."
       });
     }
 
@@ -740,7 +806,7 @@ function collectFolderFiles(folder, folderLabel, categoryKey, outList) {
   while (files.hasNext()) {
     var f = files.next();
     var name = f.getName();
-    if (name === AUTH_CREDENTIALS_FILE) continue;
+    if (name === AUTH_CREDENTIALS_FILE || name === GUIE_SIGN_CLOUD_FILE) continue;
     var fileId = f.getId();
     outList.push({
       id: fileId,
@@ -846,9 +912,45 @@ function findCollectionKeyBySheetName(sheetName) {
   return sheetName;
 }
 
+function sanitizeSheetCell(rawValue, counterRef) {
+  if (rawValue === undefined || rawValue === null) {
+    return "";
+  }
+  if (typeof rawValue === "boolean" || typeof rawValue === "number") {
+    return rawValue;
+  }
+  var str = "";
+  if (typeof rawValue === "object") {
+    try {
+      str = JSON.stringify(rawValue, function(k, v) {
+        if (typeof v === "string") {
+          if (v.length > 8000 && (v.indexOf("data:image/") === 0 || v.indexOf("data:application/pdf") === 0 || k.indexOf("Base64") >= 0 || k.indexOf("DataUrl") >= 0)) {
+            return "[ARQUIVO_BINARIO_NO_DRIVE:" + v.length + "_chars]";
+          }
+        }
+        return v;
+      });
+    } catch (eStr) {
+      str = String(rawValue);
+    }
+  } else {
+    str = String(rawValue);
+    if (str.length > 12000 && (str.indexOf("data:image/") === 0 || str.indexOf("data:application/pdf") === 0)) {
+      if (counterRef) counterRef.count++;
+      return "[MIDIA_EMBUTIDA_NO_JSON_DO_DRIVE:" + str.length + "_chars]";
+    }
+  }
+  if (str.length > MAX_SHEET_CELL_CHARS) {
+    if (counterRef) counterRef.count++;
+    return str.substring(0, MAX_SHEET_CELL_CHARS - 64) + "... [TRUNCADO_NO_SHEETS_COMPLETO_NO_DRIVE:" + str.length + "]";
+  }
+  return str;
+}
+
 function mirrorDatabaseToSheets(ss, dbObj) {
   var collectionsSynced = 0;
   var rowsWritten = 0;
+  var counterRef = { count: 0 };
   var keys = Object.keys(dbObj);
 
   for (var i = 0; i < keys.length; i++) {
@@ -858,10 +960,10 @@ function mirrorDatabaseToSheets(ss, dbObj) {
     var tabName = getSheetTabName(key);
 
     if (Array.isArray(val)) {
-      rowsWritten += writeCollectionSheet(ss, tabName, val);
+      rowsWritten += writeCollectionSheet(ss, tabName, val, counterRef);
       collectionsSynced++;
     } else if (val && typeof val === "object") {
-      rowsWritten += writeCollectionSheet(ss, tabName, [val]);
+      rowsWritten += writeCollectionSheet(ss, tabName, [val], counterRef);
       collectionsSynced++;
     }
   }
@@ -879,10 +981,10 @@ function mirrorDatabaseToSheets(ss, dbObj) {
     } catch (eDel) {}
   }
 
-  return { collectionsSynced: collectionsSynced, rowsWritten: rowsWritten };
+  return { collectionsSynced: collectionsSynced, rowsWritten: rowsWritten, truncatedCells: counterRef.count };
 }
 
-function writeCollectionSheet(ss, tabName, records) {
+function writeCollectionSheet(ss, tabName, records, counterRef) {
   var sheet = ss.getSheetByName(tabName);
   if (!sheet) {
     sheet = ss.insertSheet(tabName);
@@ -922,14 +1024,7 @@ function writeCollectionSheet(ss, tabName, records) {
     var rowObj = records[r] || {};
     var row = [];
     for (var c = 0; c < headers.length; c++) {
-      var cellVal = rowObj[headers[c]];
-      if (cellVal === undefined || cellVal === null) {
-        row.push("");
-      } else if (typeof cellVal === "object") {
-        row.push(JSON.stringify(cellVal));
-      } else {
-        row.push(cellVal);
-      }
+      row.push(sanitizeSheetCell(rowObj[headers[c]], counterRef));
     }
     matrix.push(row);
   }
@@ -973,8 +1068,7 @@ function upsertRowInSheet(ss, tabName, record) {
 
   var newRow = [];
   for (var c = 0; c < headers.length; c++) {
-    var v = record[headers[c]];
-    newRow.push(v === undefined || v === null ? "" : (typeof v === "object" ? JSON.stringify(v) : v));
+    newRow.push(sanitizeSheetCell(record[headers[c]], null));
   }
 
   if (idIdx >= 0 && record.id) {
@@ -1067,9 +1161,22 @@ function handleFileUpload(folders, payload) {
   var blob = Utilities.newBlob(decoded, mimeType, fileName);
   var created = targetFolder.createFile(blob);
 
-  try {
-    created.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-  } catch (eShare) {}
+  var isSensitiveFolder =
+    folderType === "contratos" ||
+    folderType === "documentos" ||
+    folderType === "boletos" ||
+    folderType === "correcoes";
+  var shouldSharePublic = payload.publicAccess === true || (!isSensitiveFolder && folderType === "imagens");
+
+  if (shouldSharePublic) {
+    try {
+      created.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (eShare) {}
+  } else {
+    try {
+      created.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+    } catch (ePriv) {}
+  }
 
   var createdId = created.getId();
   return jsonResponse({
@@ -1082,6 +1189,7 @@ function handleFileUpload(folders, payload) {
     mimeType: created.getMimeType(),
     folder: folderType,
     category: folderType,
+    isPrivate: !shouldSharePublic,
     size: created.getSize()
   });
 }

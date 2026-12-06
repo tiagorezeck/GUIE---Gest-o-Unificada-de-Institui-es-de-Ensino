@@ -2,6 +2,14 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import nodemailer from 'nodemailer';
+import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from './_driveUtils';
+import {
+  applySameOriginCors,
+  checkRateLimit,
+  getClientIpAddress,
+  verifyRequestSession,
+  VerifiedSessionClaims,
+} from './_sessionUtils';
 
 export const MANDATORY_CONSENT_TEXT =
   'Declaro que tive acesso ao conteúdo integral deste contrato, realizei sua leitura, compreendi suas condições e concordo livremente com todas as cláusulas, obrigações e disposições nele estabelecidas.';
@@ -129,8 +137,10 @@ function getStorageFilePath(): string {
 }
 
 let memoryFallbackDb: GuieSignDb | null = null;
+const SESSION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_EMAIL_ATTACHMENT_BASE64_LEN = 20 * 1024 * 1024; // ~15MB binary PDF
 
-function loadDb(): GuieSignDb {
+function loadLocalDb(): GuieSignDb {
   try {
     const file = getStorageFilePath();
     if (!fs.existsSync(file)) {
@@ -148,13 +158,111 @@ function loadDb(): GuieSignDb {
   }
 }
 
-function saveDb(db: GuieSignDb): void {
+function saveLocalDb(db: GuieSignDb): void {
   memoryFallbackDb = db;
   try {
     const file = getStorageFilePath();
     fs.writeFileSync(file, JSON.stringify(db, null, 2), 'utf8');
   } catch {
     // fallback in memory only if fs unavailable
+  }
+}
+
+function mergeGuieSignDbs(local: GuieSignDb, cloud: GuieSignDb | null): GuieSignDb {
+  if (!cloud) return local;
+  const sessions: Record<string, StoredSession> = { ...(local.sessions || {}) };
+  for (const [token, s] of Object.entries(cloud.sessions || {})) {
+    const cur = sessions[token];
+    if (!cur) {
+      sessions[token] = s;
+    } else {
+      // Concluido/cancelado sempre vence pendente
+      const rank = (st: string) =>
+        st === 'concluido' ? 4 : st === 'cancelado' ? 3 : st === 'expirado' ? 2 : 1;
+      if (rank(s.status) >= rank(cur.status)) {
+        sessions[token] = s;
+      }
+    }
+  }
+  const verifications: Record<string, StoredVerification> = {
+    ...(local.verifications || {}),
+    ...(cloud.verifications || {}),
+  };
+  const auditMap = new Map<string, any>();
+  for (const a of [...(local.audits || []), ...(cloud.audits || [])]) {
+    if (a?.operationId) auditMap.set(a.operationId, a);
+    else if (a?.id) auditMap.set(a.id, a);
+  }
+  const audits = Array.from(auditMap.values())
+    .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))
+    .slice(0, 300);
+
+  return { sessions, verifications, audits };
+}
+
+function pruneOldSessions(db: GuieSignDb): GuieSignDb {
+  const cutoff = Date.now() - SESSION_RETENTION_MS;
+  const prunedSessions: Record<string, StoredSession> = {};
+  for (const [token, s] of Object.entries(db.sessions || {})) {
+    const refTs = Date.parse(s.expiresAt || s.createdAt || '') || Date.now();
+    if (s.status === 'concluido') {
+      // Keep concluded session without giant duplicated photoDataUrl after 24h to keep cloud JSON lightweight
+      const completedTs = Date.parse(s.result?.completedAt || s.createdAt || '') || Date.now();
+      if (Date.now() - completedTs > 24 * 60 * 60 * 1000 && s.result?.photoDataUrl) {
+        prunedSessions[token] = {
+          ...s,
+          result: { ...s.result, photoDataUrl: undefined },
+        };
+      } else if (refTs > cutoff) {
+        prunedSessions[token] = s;
+      }
+    } else if (refTs > cutoff) {
+      prunedSessions[token] = s;
+    }
+  }
+  return {
+    sessions: prunedSessions,
+    verifications: db.verifications || {},
+    audits: (db.audits || []).slice(0, 300),
+  };
+}
+
+async function loadDbWithCloud(): Promise<{ db: GuieSignDb; cloudUrl: string }> {
+  const local = loadLocalDb();
+  const effective = resolveEffectiveServerConfig();
+  const cloudUrl = effective.webappUrl || '';
+  if (!cloudUrl) {
+    return { db: local, cloudUrl: '' };
+  }
+  try {
+    const res = await forwardToGoogleAppsScript({
+      targetUrl: cloudUrl,
+      action: 'get_guie_sign',
+    });
+    if (res.status === 200 && res.body?.store && typeof res.body.store === 'object') {
+      const merged = mergeGuieSignDbs(local, res.body.store as GuieSignDb);
+      saveLocalDb(merged);
+      return { db: merged, cloudUrl };
+    }
+  } catch {
+    // Graceful fallback to local/memory cache if Drive temporarily unreachable
+  }
+  return { db: local, cloudUrl };
+}
+
+async function persistDbWithCloud(db: GuieSignDb, cloudUrl: string): Promise<boolean> {
+  const cleaned = pruneOldSessions(db);
+  saveLocalDb(cleaned);
+  if (!cloudUrl) return false;
+  try {
+    const res = await forwardToGoogleAppsScript({
+      targetUrl: cloudUrl,
+      action: 'save_guie_sign',
+      data: cleaned,
+    });
+    return res.status === 200 && res.body?.status === 'success';
+  } catch {
+    return false;
   }
 }
 
@@ -226,25 +334,57 @@ function getClientIp(req: any): string {
 export async function handleGuieSignRequest(
   action: string,
   payload: any,
-  meta: { ip: string; userAgent: string }
+  meta: { ip: string; userAgent: string; session?: VerifiedSessionClaims | null }
 ): Promise<{ status: number; body: any }> {
-  const db = loadDb();
   const nowIso = new Date().toISOString();
 
   if (action === 'health') {
     const smtp = getSmtpConfig();
+    const effective = resolveEffectiveServerConfig();
     return {
       status: 200,
       body: {
         ok: true,
         service: 'guie-sign',
         smtpConfigured: Boolean(smtp),
+        cloudPersistenceConfigured: Boolean(effective.webappUrl),
         whatsappConfigured: false,
         clientIp: meta.ip,
         timestamp: nowIso,
       },
     };
   }
+
+  // Ações que exigem sessão autenticada da equipe escolar
+  if (['create_session', 'register_verification', 'send_emails'].includes(action)) {
+    if (!meta.session) {
+      return {
+        status: 401,
+        body: { ok: false, error: 'Autenticação necessária para executar esta operação GUIE SIGN.' },
+      };
+    }
+  }
+
+  // Limite de taxa para ações públicas / sensíveis
+  if (action === 'send_otp') {
+    const rl = checkRateLimit(`gs-otp:${meta.ip}`, 10, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      return { status: 429, body: { ok: false, error: `Muitos envios de código. Aguarde ${rl.retryAfterSec}s.` } };
+    }
+  } else if (action === 'verify_otp') {
+    const rl = checkRateLimit(`gs-votp:${meta.ip}`, 20, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      return { status: 429, body: { ok: false, error: `Muitas tentativas. Aguarde ${rl.retryAfterSec}s.` } };
+    }
+  } else if (action === 'verify_code') {
+    const rl = checkRateLimit(`gs-vcode:${meta.ip}`, 40, 5 * 60 * 1000);
+    if (!rl.allowed) {
+      return { status: 429, body: { ok: false, error: `Muitas consultas. Aguarde ${rl.retryAfterSec}s.` } };
+    }
+  }
+
+  const { db, cloudUrl } = await loadDbWithCloud();
+  const saveDb = async (next: GuieSignDb) => persistDbWithCloud(next, cloudUrl);
 
   if (action === 'create_session') {
     const snap = payload?.contractSnapshot;
@@ -303,7 +443,7 @@ export async function handleGuieSignRequest(
       createdAt: nowIso,
       updatedAt: nowIso,
     });
-    saveDb(db);
+    await saveDb(db);
 
     return {
       status: 201,
@@ -325,7 +465,7 @@ export async function handleGuieSignRequest(
     const session = db.sessions[token];
     if (session.status !== 'concluido' && session.status !== 'cancelado' && Date.now() > Date.parse(session.expiresAt)) {
       session.status = 'expirado';
-      saveDb(db);
+      await saveDb(db);
     }
 
     return {
@@ -359,7 +499,7 @@ export async function handleGuieSignRequest(
     }
     if (session.status !== 'concluido' && session.status !== 'cancelado' && Date.now() > Date.parse(session.expiresAt)) {
       session.status = 'expirado';
-      saveDb(db);
+      await saveDb(db);
     }
     return {
       status: 200,
@@ -434,7 +574,7 @@ export async function handleGuieSignRequest(
         messageId: info.messageId,
       };
       session.stepReached = 'otp_enviado';
-      saveDb(db);
+      await saveDb(db);
 
       return {
         status: 200,
@@ -481,14 +621,14 @@ export async function handleGuieSignRequest(
     const match = expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
 
     if (!match) {
-      saveDb(db);
+      await saveDb(db);
       return { status: 400, body: { ok: false, valid: false, error: 'Código OTP inválido.' } };
     }
 
     session.otp.used = true;
     session.otp.validatedAt = nowIso;
     session.stepReached = 'otp_validado';
-    saveDb(db);
+    await saveDb(db);
 
     return {
       status: 200,
@@ -528,7 +668,7 @@ export async function handleGuieSignRequest(
         updatedAt: nowIso,
       };
     }
-    saveDb(db);
+    await saveDb(db);
 
     return { status: 200, body: { ok: true, status: 'cancelado', cancelledAt: nowIso } };
   }
@@ -550,7 +690,7 @@ export async function handleGuieSignRequest(
     }
     if (Date.now() > Date.parse(session.expiresAt)) {
       session.status = 'expirado';
-      saveDb(db);
+      await saveDb(db);
       return { status: 410, body: { ok: false, error: 'QR Code expirado. Gere um novo QR Code no computador.' } };
     }
 
@@ -662,7 +802,7 @@ export async function handleGuieSignRequest(
       };
     }
 
-    saveDb(db);
+    await saveDb(db);
     return {
       status: 200,
       body: {
@@ -706,7 +846,7 @@ export async function handleGuieSignRequest(
       db.sessions[payload.token].result!.certificateNumber = record.certificateNumber;
     }
 
-    saveDb(db);
+    await saveDb(db);
     return { status: 200, body: { ok: true, verification: record } };
   }
 
@@ -755,6 +895,9 @@ export async function handleGuieSignRequest(
 
     const attachments: Array<{ filename: string; content: Buffer; contentType: string }> = [];
     if (contractPdfBase64) {
+      if (contractPdfBase64.length > MAX_EMAIL_ATTACHMENT_BASE64_LEN) {
+        return { status: 413, body: { ok: false, error: 'PDF do contrato excede o limite máximo de 15 MB para envio por e-mail.' } };
+      }
       attachments.push({
         filename: `Contrato_${contractNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}_Assinado.pdf`,
         content: Buffer.from(contractPdfBase64, 'base64'),
@@ -762,6 +905,9 @@ export async function handleGuieSignRequest(
       });
     }
     if (certificatePdfBase64) {
+      if (certificatePdfBase64.length > MAX_EMAIL_ATTACHMENT_BASE64_LEN) {
+        return { status: 413, body: { ok: false, error: 'PDF do certificado excede o limite máximo de 15 MB para envio por e-mail.' } };
+      }
       attachments.push({
         filename: `Certificado_GUIE_SIGN_${verificationCode}.pdf`,
         content: Buffer.from(certificatePdfBase64, 'base64'),
@@ -879,14 +1025,24 @@ export async function handleGuieSignRequest(
 }
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Cache-Control', 'no-store');
-  const action = String(req.query?.action || req.body?.action || '').trim();
-  const payload = req.method === 'GET' ? req.query : req.body || {};
+  const originAllowed = applySameOriginCors(req, res, 'GET, POST, OPTIONS');
+  if (req.method === 'OPTIONS') {
+    return res.status(originAllowed ? 204 : 403).end();
+  }
+  if (!originAllowed) {
+    return res.status(403).json({ ok: false, error: 'Origem não autorizada.' });
+  }
+
+  const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
+  const action = String(req.query?.action || body?.action || '').trim();
+  const payload = req.method === 'GET' ? req.query : body;
+  const session = verifyRequestSession(req);
 
   try {
     const result = await handleGuieSignRequest(action, payload, {
-      ip: getClientIp(req),
+      ip: getClientIpAddress(req) || getClientIp(req),
       userAgent: String(req.headers?.['user-agent'] || 'Desconhecido'),
+      session,
     });
     return res.status(result.status).json(result.body);
   } catch (err: any) {

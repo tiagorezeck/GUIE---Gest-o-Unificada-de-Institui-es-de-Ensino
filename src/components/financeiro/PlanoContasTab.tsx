@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
 } from 'lucide-react';
 import { ModalNovaContaHierarquica } from './ModalNovaContaHierarquica';
+import { ConfirmDialog } from '../shared/ConfirmDialog';
 
 interface Props {
   planoContas: PlanoContaItem[];
@@ -126,6 +127,7 @@ export const PlanoContasTab: React.FC<Props> = ({ planoContas, onSaveConta, onDe
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedParentForModal, setSelectedParentForModal] = useState<string | undefined>(undefined);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingDeleteCode, setPendingDeleteCode] = useState<string | null>(null);
 
   const toggleGroup = (key: string) => {
     setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -138,14 +140,19 @@ export const PlanoContasTab: React.FC<Props> = ({ planoContas, onSaveConta, onDe
   };
 
   const handleDelete = (codigo: string) => {
+    setActionError(null);
+    setPendingDeleteCode(codigo);
+  };
+
+  const confirmDeleteConta = () => {
+    if (!pendingDeleteCode) return;
     try {
       setActionError(null);
-      if (window.confirm(`Deseja realmente remover a conta ${codigo}?`)) {
-        onDeleteConta(codigo);
-      }
+      onDeleteConta(pendingDeleteCode);
     } catch (e: any) {
       setActionError(e.message || 'Erro ao excluir conta.');
     }
+    setPendingDeleteCode(null);
   };
 
   const filteredContas = useMemo(() => {
@@ -358,6 +365,15 @@ export const PlanoContasTab: React.FC<Props> = ({ planoContas, onSaveConta, onDe
         onSave={onSaveConta}
         existingAccounts={planoContas}
         defaultParentCode={selectedParentForModal}
+      />
+      <ConfirmDialog
+        open={Boolean(pendingDeleteCode)}
+        title="Remover conta contábil"
+        message={pendingDeleteCode ? `Deseja realmente remover a conta ${pendingDeleteCode}?` : ''}
+        confirmLabel="Remover"
+        variant="danger"
+        onConfirm={confirmDeleteConta}
+        onCancel={() => setPendingDeleteCode(null)}
       />
     </div>
   );

@@ -1,10 +1,21 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Course, ClassItem, Student, PreEnrollment, SchoolInfo, ContractTemplate, SchoolRepresentative, Contract } from '../../../types';
+import {
+  Course,
+  ClassItem,
+  Student,
+  PreEnrollment,
+  SchoolInfo,
+  ContractTemplate,
+  SchoolRepresentative,
+  Contract,
+  DefaultWitness,
+} from '../../../types';
 import { maskCPF, maskRG, maskPhone, maskCEP } from '../../../utils/masks';
 import { StudentPhotoModal } from '../../estudante/StudentPhotoModal';
 import { DigitalSignaturePad } from '../../shared/DigitalSignaturePad';
 import { formatBRL, buildDataReplacementMap, renderContractFromTemplate } from '../../../utils/contractEngine';
 import { INITIAL_CONTRACT_TEMPLATES, INITIAL_SCHOOL_INFO } from '../../../services/mockData';
+import { useResolvedMediaUrl } from '../../../services/offlineStorage';
 import {
   User,
   MapPin,
@@ -24,6 +35,7 @@ import {
   Building2,
   Printer,
   Link as LinkIcon,
+  Shuffle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -33,8 +45,19 @@ interface Props {
   schoolInfo?: SchoolInfo;
   contractTemplates?: ContractTemplate[];
   representatives?: SchoolRepresentative[];
+  defaultWitnesses?: DefaultWitness[];
+  onRandomizeWitnesses?: () => DefaultWitness[];
   initialPreEnrollment?: PreEnrollment | null;
-  onAddStudent: (data: Omit<Student, 'id' | 'academicHistory'>) => Student;
+  onAddStudent: (
+    data: Omit<Student, 'id' | 'academicHistory'>,
+    options?: {
+      skipAutoContract?: boolean;
+      skipAutoBillets?: boolean;
+      installments?: number;
+      enrollmentFee?: number;
+      paymentMethod?: string;
+    }
+  ) => Student;
   onSuccess: (newStudent: Student) => void;
   onSaveContract?: (contract: Contract) => void;
   onClearPreEnrollment?: () => void;
@@ -46,6 +69,8 @@ export const AddStudentTab: React.FC<Props> = ({
   schoolInfo,
   contractTemplates = [],
   representatives = [],
+  defaultWitnesses = [],
+  onRandomizeWitnesses,
   initialPreEnrollment,
   onAddStudent,
   onSuccess,
@@ -102,6 +127,8 @@ export const AddStudentTab: React.FC<Props> = ({
   // Step 5: Contract & Signatures
   const [signatureDataUrl, setSignatureDataUrl] = useState<string>('');
   const [schoolSignatureDataUrl, setSchoolSignatureDataUrl] = useState<string>('');
+  const [witness1Id, setWitness1Id] = useState<string>(() => defaultWitnesses[0]?.id || '');
+  const [witness2Id, setWitness2Id] = useState<string>(() => defaultWitnesses[1]?.id || '');
   const [contractNumber] = useState(() => `CTR-2026-${Math.floor(1000 + Math.random() * 9000)}`);
 
   // Pre-fill from initialPreEnrollment
@@ -137,6 +164,15 @@ export const AddStudentTab: React.FC<Props> = ({
     [contractTemplates]
   );
   const effectiveSchoolInfo = schoolInfo || INITIAL_SCHOOL_INFO;
+  const resolvedLogoUrl = useResolvedMediaUrl(effectiveSchoolInfo.logoUrl);
+
+  const selectedWitnesses = useMemo(() => {
+    const w1 = defaultWitnesses.find((w) => w.id === witness1Id) || defaultWitnesses[0];
+    const w2 =
+      defaultWitnesses.find((w) => w.id === witness2Id && w.id !== w1?.id) ||
+      defaultWitnesses.find((w) => w.id !== w1?.id);
+    return [w1, w2].filter(Boolean) as DefaultWitness[];
+  }, [defaultWitnesses, witness1Id, witness2Id]);
 
   const { renderedContractHtml, contractStartDate, contractEndDate, contractTotalAmount } = useMemo(() => {
     const startIso = new Date().toISOString().split('T')[0];
@@ -186,6 +222,7 @@ export const AddStudentTab: React.FC<Props> = ({
 
     const dataMap = {
       schoolInfo: effectiveSchoolInfo,
+      resolvedLogoUrl,
       student: draftStudent,
       classItem: targetClass,
       course: currentCourse,
@@ -252,6 +289,7 @@ export const AddStudentTab: React.FC<Props> = ({
     materialPaymentMethod,
     materialInstallments,
     defaultRep,
+    resolvedLogoUrl,
   ]);
 
   // Handle self responsible
@@ -296,56 +334,65 @@ export const AddStudentTab: React.FC<Props> = ({
 
   const handleFinishWithContract = () => {
     const targetClass = chosenClass || classes[0];
+    const courseInstallments = Math.max(1, Number(currentCourse?.durationMonths || 12));
 
-    // 1. Create Student
-    const student = onAddStudent({
-      name,
-      cpf: cpf || '000.000.000-00',
-      rg: rg || '00.000.000-0',
-      birthDate,
-      gender,
-      profession: profession || undefined,
-      email,
-      phone,
-      photoUrl: photoUrl || undefined,
-      address: {
-        street,
-        number,
-        complement,
-        neighborhood,
-        city,
-        state,
-        zip,
-      },
-      parent: {
-        name: parentName || name,
-        cpf: parentCpf || cpf,
-        relationship,
-        phone: parentPhone || phone,
-        email: parentEmail || email,
-        isFinancialResponsible: !isSelfResponsible && !!parentName,
-      },
-      classId: targetClass.id,
-      className: targetClass.name,
-      courseId: currentCourse.id,
-      courseName: currentCourse.name,
-      enrollmentDate: contractStartDate,
-      monthlyFee: currentCourse.monthlyFee,
-      dueDay,
-      status: 'Ativo',
-      notes,
-      documents: [
-        {
-          id: 'doc-' + Date.now(),
-          name: `Contrato de Prestação de Serviços Educacionais (#${contractNumber})`,
-          type: 'Digital',
-          uploadDate: contractStartDate,
-          status: 'Entregue',
+    // 1. Create Student (skip auto contract when AddStudentTab saves the rendered contract right below)
+    const student = onAddStudent(
+      {
+        name,
+        cpf: cpf.trim(),
+        rg: rg.trim(),
+        birthDate,
+        gender,
+        profession: profession || undefined,
+        email,
+        phone,
+        photoUrl: photoUrl || undefined,
+        address: {
+          street,
+          number,
+          complement,
+          neighborhood,
+          city,
+          state,
+          zip,
         },
-      ],
-    });
+        parent: {
+          name: parentName || name,
+          cpf: (parentCpf || cpf).trim(),
+          relationship,
+          phone: parentPhone || phone,
+          email: parentEmail || email,
+          isFinancialResponsible: !isSelfResponsible && !!parentName,
+        },
+        classId: targetClass.id,
+        className: targetClass.name,
+        courseId: currentCourse.id,
+        courseName: currentCourse.name,
+        enrollmentDate: contractStartDate,
+        monthlyFee: currentCourse.monthlyFee,
+        dueDay,
+        status: 'Ativo',
+        notes,
+        documents: [
+          {
+            id: 'doc-' + Date.now(),
+            name: `Contrato de Prestação de Serviços Educacionais (#${contractNumber})`,
+            type: 'Digital',
+            uploadDate: contractStartDate,
+            status: 'Entregue',
+          },
+        ],
+      },
+      {
+        skipAutoContract: Boolean(onSaveContract),
+        installments: courseInstallments,
+        enrollmentFee: Number(enrollmentFee || 0),
+        paymentMethod,
+      }
+    );
 
-    // 2. Save Contract
+    // 2. Save Official Single Contract
     if (onSaveContract) {
       const isSigned = !!signatureDataUrl;
       const contractData: Contract = {
@@ -362,7 +409,7 @@ export const AddStudentTab: React.FC<Props> = ({
         schoolRepresentativeName: repName,
         totalAmount: contractTotalAmount,
         enrollmentFee,
-        installments: 12,
+        installments: courseInstallments,
         installmentValue: currentCourse.monthlyFee,
         dueDay,
         studentProfession: profession || 'Estudante',
@@ -378,14 +425,21 @@ export const AddStudentTab: React.FC<Props> = ({
         status: isSigned ? 'Assinado' : 'Pendente',
         templateId: activeTemplate.id,
         templateVersion: activeTemplate.version,
+        documentVersion: 1,
         renderedText: renderedContractHtml,
-        hashValidation: `SHA256:${Math.random().toString(36).substring(2, 15)}${Math.random().toString(36).substring(2, 15)}`,
         signatureDataUrl: signatureDataUrl || undefined,
-        signedByName: parentName || student.name,
+        signedByName: isSigned ? parentName || student.name : undefined,
         signedAt: signatureDataUrl ? new Date().toISOString() : undefined,
         schoolSignatureDataUrl: schoolSignatureDataUrl || undefined,
-        schoolSignedByName: repName,
+        schoolSignedByName: schoolSignatureDataUrl ? repName : undefined,
         schoolSignedAt: schoolSignatureDataUrl ? new Date().toISOString() : undefined,
+        selectedWitnessIds: selectedWitnesses.map((w) => w.id),
+        witnessSnapshots: selectedWitnesses.map((w) => ({
+          id: w.id,
+          name: w.name,
+          cpf: w.cpf,
+          signatureDataUrl: w.signatureDataUrl,
+        })),
         createdAt: new Date().toISOString(),
         createdBy: 'Secretaria / Matrícula',
       };
@@ -1146,12 +1200,6 @@ export const AddStudentTab: React.FC<Props> = ({
             {/* Document Preview Box (Official Ficha de Matrícula + All 12 Clauses) */}
             <div className="border border-slate-300 rounded-xl p-5 bg-white max-h-[420px] overflow-y-auto shadow-inner text-slate-800 text-xs leading-relaxed">
               <div dangerouslySetInnerHTML={{ __html: renderedContractHtml }} />
-              <div className="mt-4 pt-3 border-t border-slate-200 flex flex-wrap justify-between gap-2 text-[10px] font-semibold text-slate-600">
-                <span><strong>Vistos:</strong> Contratante / Responsável legal __________</span>
-                <span>Contratada: ________</span>
-                <span>Testemunhas: ________</span>
-                <span>Orientadora: ______</span>
-              </div>
             </div>
 
             {/* Signature Area */}
@@ -1260,6 +1308,65 @@ export const AddStudentTab: React.FC<Props> = ({
                       </p>
                     </div>
                   )}
+                </div>
+              </div>
+
+              {/* 2 Witness Slots near footer (CPF + Signature from Witness Database) */}
+              <div className="border border-slate-300 rounded-2xl p-4 bg-white space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 uppercase text-[11px] tracking-wider flex items-center gap-1.5">
+                    <Users className="w-4 h-4 text-indigo-600" />
+                    Testemunhas do Contrato (2 Campos com CPF • Banco de Testemunhas)
+                  </span>
+                  {onRandomizeWitnesses && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const generated = onRandomizeWitnesses();
+                        if (generated[0]) setWitness1Id(generated[0].id);
+                        if (generated[1]) setWitness2Id(generated[1].id);
+                        toast.success('2 testemunhas preenchidas automaticamente!');
+                      }}
+                      className="text-[11px] font-bold text-indigo-700 hover:underline flex items-center gap-1"
+                    >
+                      <Shuffle className="w-3.5 h-3.5" /> Sortear 2 Testemunhas
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {[
+                    { label: 'Testemunha 1', id: witness1Id, onChange: setWitness1Id, snap: selectedWitnesses[0] },
+                    { label: 'Testemunha 2', id: witness2Id, onChange: setWitness2Id, snap: selectedWitnesses[1] },
+                  ].map((slot) => (
+                    <div key={slot.label} className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                      <label className="block text-[10px] font-bold uppercase text-slate-500">{slot.label}</label>
+                      {defaultWitnesses.length > 0 && (
+                        <select
+                          value={slot.id}
+                          onChange={(e) => slot.onChange(e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"
+                        >
+                          {defaultWitnesses.map((w) => (
+                            <option key={w.id} value={w.id}>
+                              {w.name} • CPF: {w.cpf}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <div className="h-10 border-b border-slate-400 flex items-end pb-1">
+                        {slot.snap?.signatureDataUrl ? (
+                          <img src={slot.snap.signatureDataUrl} alt={`Assinatura ${slot.label}`} className="h-9 object-contain" />
+                        ) : null}
+                      </div>
+                      <div className="text-[11px]">
+                        Nome: <strong>{slot.snap?.name || '________________________________'}</strong>
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums">
+                        CPF: <strong>{slot.snap?.cpf || '__________________'}</strong>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>

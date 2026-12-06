@@ -1,14 +1,37 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { 
-  Contract, ContractTemplate, Student, ClassItem, Course, 
-  SchoolInfo, SchoolRepresentative, Colaborador, DefaultWitness 
+import {
+  Contract,
+  ContractClause,
+  ContractTemplate,
+  Student,
+  ClassItem,
+  Course,
+  SchoolInfo,
+  SchoolRepresentative,
+  Colaborador,
+  DefaultWitness,
 } from '../../types';
-import { 
-  buildDataReplacementMap, 
-  renderContractFromTemplate, checkMissingContractData, formatBRL 
+import {
+  buildDataReplacementMap,
+  renderContractFromTemplate,
+  checkMissingContractData,
+  formatBRL,
 } from '../../utils/contractEngine';
-import { 
-  X, FileText, AlertTriangle, Sparkles, Send, Edit, Shuffle, ShieldCheck 
+import { useResolvedMediaUrl } from '../../services/offlineStorage';
+import {
+  X,
+  FileText,
+  AlertTriangle,
+  Sparkles,
+  Send,
+  Edit,
+  Shuffle,
+  ShieldCheck,
+  UserCheck,
+  Plus,
+  Trash2,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -23,6 +46,8 @@ interface Props {
   defaultWitnesses?: DefaultWitness[];
   onRandomizeWitnesses?: () => DefaultWitness[];
   preSelectedStudentId?: string;
+  initialTemplateId?: string;
+  editingContract?: Contract | null;
   onSaveContract: (contract: Contract) => void;
   onClose: () => void;
   onEditStudentProfile?: (studentId: string) => void;
@@ -39,18 +64,27 @@ export const GenerateContractModal: React.FC<Props> = ({
   defaultWitnesses = [],
   onRandomizeWitnesses,
   preSelectedStudentId,
+  initialTemplateId,
+  editingContract,
   onSaveContract,
   onClose,
   onEditStudentProfile,
 }) => {
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
-    preSelectedStudentId || students[0]?.id || ''
+    editingContract?.studentId || preSelectedStudentId || students[0]?.id || ''
   );
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
-    templates.find((t) => t.isDefault)?.id || templates[0]?.id || ''
+    editingContract?.templateId ||
+      initialTemplateId ||
+      templates.find((t) => t.isDefault)?.id ||
+      templates[0]?.id ||
+      ''
   );
   const [selectedRepId, setSelectedRepId] = useState<string>(
-    representatives.find((r) => r.isDefault)?.id || representatives[0]?.id || ''
+    representatives.find((r) => r.name === editingContract?.schoolRepresentativeName)?.id ||
+      representatives.find((r) => r.isDefault)?.id ||
+      representatives[0]?.id ||
+      ''
   );
 
   const eligibleSellers = useMemo(
@@ -67,24 +101,33 @@ export const GenerateContractModal: React.FC<Props> = ({
   );
 
   const [selectedSellerId, setSelectedSellerId] = useState<string>(
-    () => enabledSellers[0]?.id || eligibleSellers[0]?.id || ''
+    () =>
+      eligibleSellers.find((s) => s.name === editingContract?.sellerName)?.id ||
+      enabledSellers[0]?.id ||
+      eligibleSellers[0]?.id ||
+      ''
   );
-  const [witness1Id, setWitness1Id] = useState<string>(() => defaultWitnesses[0]?.id || '');
-  const [witness2Id, setWitness2Id] = useState<string>(() => defaultWitnesses[1]?.id || '');
+  const [witness1Id, setWitness1Id] = useState<string>(
+    () => editingContract?.selectedWitnessIds?.[0] || defaultWitnesses[0]?.id || ''
+  );
+  const [witness2Id, setWitness2Id] = useState<string>(
+    () => editingContract?.selectedWitnessIds?.[1] || defaultWitnesses[1]?.id || ''
+  );
 
-  // Contract specific editable terms
+  const resolvedLogoUrl = useResolvedMediaUrl(schoolInfo.logoUrl);
+
   const selectedStudent = useMemo(
     () => students.find((s) => s.id === selectedStudentId),
     [students, selectedStudentId]
   );
 
   const selectedClass = useMemo(
-    () => classes.find((c) => c.id === selectedStudent?.classId),
+    () => classes.find((c) => c.id === selectedStudent?.classId || c.name === selectedStudent?.className),
     [classes, selectedStudent]
   );
 
   const selectedCourse = useMemo(
-    () => courses.find((c) => c.id === selectedStudent?.courseId),
+    () => courses.find((c) => c.id === selectedStudent?.courseId || c.name === selectedStudent?.courseName),
     [courses, selectedStudent]
   );
 
@@ -113,32 +156,73 @@ export const GenerateContractModal: React.FC<Props> = ({
 
   const todayIso = new Date().toISOString().split('T')[0];
 
-  const [installments, setInstallments] = useState<number>(12);
+  const [installments, setInstallments] = useState<number>(editingContract?.installments ?? 12);
   const [installmentValue, setInstallmentValue] = useState<number>(
-    selectedStudent?.monthlyFee || 280
+    editingContract?.installmentValue ?? selectedStudent?.monthlyFee ?? 280
   );
-  const [enrollmentFee, setEnrollmentFee] = useState<number>(150);
-  const [dueDay, setDueDay] = useState<number>(selectedStudent?.dueDay || 10);
-  const [startDate, setStartDate] = useState<string>(todayIso);
+  const [enrollmentFee, setEnrollmentFee] = useState<number>(editingContract?.enrollmentFee ?? 150);
+  const [dueDay, setDueDay] = useState<number>(editingContract?.dueDay ?? selectedStudent?.dueDay ?? 10);
+  const [startDate, setStartDate] = useState<string>(editingContract?.startDate || todayIso);
   const [studentProfession, setStudentProfession] = useState<string>(
-    selectedStudent?.profession || 'Estudante'
+    editingContract?.studentProfession || selectedStudent?.profession || 'Estudante'
   );
-  const [paymentMethod, setPaymentMethod] = useState<string>('PIX');
-  const [entryPaymentDate, setEntryPaymentDate] = useState<string>(todayIso);
-  const [punctualityDiscountPercent, setPunctualityDiscountPercent] = useState<number>(10);
-  const [workbooksCount, setWorkbooksCount] = useState<number>(4);
-  const [materialPaymentMethod, setMaterialPaymentMethod] = useState<string>('Isento');
-  const [materialInstallments, setMaterialInstallments] = useState<number>(0);
+  const [paymentMethod, setPaymentMethod] = useState<string>(editingContract?.paymentMethod || 'PIX');
+  const [entryPaymentDate, setEntryPaymentDate] = useState<string>(
+    editingContract?.entryPaymentDate || editingContract?.startDate || todayIso
+  );
+  const [punctualityDiscountPercent, setPunctualityDiscountPercent] = useState<number>(
+    editingContract?.punctualityDiscountPercent ?? 10
+  );
+  const [workbooksCount, setWorkbooksCount] = useState<number>(editingContract?.workbooksCount ?? 4);
+  const [materialPaymentMethod, setMaterialPaymentMethod] = useState<string>(
+    editingContract?.materialPaymentMethod || 'Isento'
+  );
+  const [materialInstallments, setMaterialInstallments] = useState<number>(
+    editingContract?.materialInstallments ?? 0
+  );
+
+  // Turma, Horário e Pormenores (puxados do sistema e editáveis após o cadastro)
+  const [customClassName, setCustomClassName] = useState<string>(
+    editingContract?.className || selectedStudent?.className || selectedClass?.name || ''
+  );
+  const [customScheduleTime, setCustomScheduleTime] = useState<string>(
+    editingContract?.classScheduleOverride ||
+      (selectedClass?.scheduleTime ? `${selectedClass.scheduleTime.replace('-', ' às ')} horas` : '19:00 às 20:30 horas')
+  );
+  const [customNotes, setCustomNotes] = useState<string>(editingContract?.notes || '');
+
+  // Customização pontual de textos/cláusulas apenas para este contrato
+  const [customizeTextsHere, setCustomizeTextsHere] = useState<boolean>(false);
+  const [localPresentation, setLocalPresentation] = useState<string>(selectedTemplate?.presentationText || '');
+  const [localClauses, setLocalClauses] = useState<ContractClause[]>(() =>
+    (selectedTemplate?.clauses || []).map((c) => ({ ...c }))
+  );
 
   useEffect(() => {
-    if (selectedStudent) {
+    if (!editingContract && selectedStudent) {
       setInstallmentValue(selectedStudent.monthlyFee || 280);
       setDueDay(selectedStudent.dueDay || 10);
       setStudentProfession(selectedStudent.profession || 'Estudante');
+      setCustomClassName(selectedStudent.className || selectedClass?.name || 'Turma Regular');
+      setCustomScheduleTime(
+        selectedClass?.scheduleTime
+          ? `${selectedClass.scheduleTime.replace('-', ' às ')} horas`
+          : '19:00 às 20:30 horas'
+      );
     }
-  }, [selectedStudent]);
+  }, [selectedStudent, selectedClass, editingContract]);
+
+  useEffect(() => {
+    if (selectedTemplate && !customizeTextsHere) {
+      setLocalPresentation(selectedTemplate.presentationText || '');
+      setLocalClauses((selectedTemplate.clauses || []).map((c) => ({ ...c })));
+    }
+  }, [selectedTemplate, customizeTextsHere]);
 
   const endDate = useMemo(() => {
+    if (editingContract?.endDate && editingContract.startDate === startDate) {
+      return editingContract.endDate;
+    }
     try {
       const d = new Date(startDate);
       d.setFullYear(d.getFullYear() + 1);
@@ -146,7 +230,7 @@ export const GenerateContractModal: React.FC<Props> = ({
     } catch {
       return startDate;
     }
-  }, [startDate]);
+  }, [startDate, editingContract]);
 
   const totalAmount = useMemo(
     () => installments * installmentValue + (enrollmentFee || 0),
@@ -154,16 +238,26 @@ export const GenerateContractModal: React.FC<Props> = ({
   );
 
   const contractNumber = useMemo(
-    () => `CTR-2026-${Math.floor(1000 + Math.random() * 9000)}`,
-    []
+    () => editingContract?.contractNumber || `CTR-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+    [editingContract]
   );
 
-  // Missing data alerts check
+  const effectiveTemplate = useMemo<ContractTemplate | undefined>(() => {
+    if (!selectedTemplate) return undefined;
+    if (!customizeTextsHere) return selectedTemplate;
+    return {
+      ...selectedTemplate,
+      presentationText: localPresentation,
+      clauses: localClauses,
+    };
+  }, [selectedTemplate, customizeTextsHere, localPresentation, localClauses]);
+
   const dataMap = useMemo(() => {
     if (!selectedStudent) return null;
 
     return {
       schoolInfo,
+      resolvedLogoUrl,
       student: selectedStudent,
       classItem: selectedClass,
       course: selectedCourse,
@@ -180,14 +274,18 @@ export const GenerateContractModal: React.FC<Props> = ({
       studentProfession,
       paymentMethod,
       entryPaymentDate,
-      administrativeFee: 0,
+      administrativeFee: editingContract?.administrativeFee ?? 0,
       punctualityDiscountPercent,
       workbooksCount,
       materialPaymentMethod,
       materialInstallments,
+      customClassName: customClassName.trim() || undefined,
+      customScheduleTime: customScheduleTime.trim() || undefined,
+      customNotes: customNotes.trim() || undefined,
     };
   }, [
     schoolInfo,
+    resolvedLogoUrl,
     selectedStudent,
     selectedClass,
     selectedCourse,
@@ -208,6 +306,10 @@ export const GenerateContractModal: React.FC<Props> = ({
     workbooksCount,
     materialPaymentMethod,
     materialInstallments,
+    customClassName,
+    customScheduleTime,
+    customNotes,
+    editingContract,
   ]);
 
   const replacementMap = useMemo(() => {
@@ -221,9 +323,20 @@ export const GenerateContractModal: React.FC<Props> = ({
   }, [dataMap]);
 
   const renderedText = useMemo(() => {
-    if (!selectedTemplate || !dataMap) return '';
-    return renderContractFromTemplate(selectedTemplate, replacementMap, dataMap);
-  }, [selectedTemplate, dataMap, replacementMap]);
+    if (!effectiveTemplate || !dataMap) return '';
+    return renderContractFromTemplate(effectiveTemplate, replacementMap, dataMap);
+  }, [effectiveTemplate, dataMap, replacementMap]);
+
+  const handleAddLocalClause = () => {
+    setLocalClauses((prev) => [
+      ...prev,
+      {
+        id: `cls-local-${Date.now()}`,
+        title: `CLÁUSULA ${prev.length + 1} - DISPOSIÇÃO ESPECÍFICA`,
+        body: 'Descreva aqui a condição específica negociada para este contrato.',
+      },
+    ]);
+  };
 
   const handleGenerate = (status: 'Pendente' | 'Rascunho') => {
     if (!selectedStudent) {
@@ -244,16 +357,18 @@ export const GenerateContractModal: React.FC<Props> = ({
       );
     }
 
-    const newContract: Contract = {
-      id: 'ct-' + Date.now(),
+    const contractPayload: Contract = {
+      ...(editingContract || {}),
+      id: editingContract?.id || 'ct-' + Date.now(),
       contractNumber,
       studentId: selectedStudent.id,
       studentName: selectedStudent.name,
-      studentCpf: contratanteCpf,
+      studentCpf: selectedStudent.cpf || contratanteCpf,
       responsibleName: isParentContract ? selectedStudent.parent.name : undefined,
       responsibleCpf: isParentContract ? selectedStudent.parent.cpf : undefined,
       courseName: selectedStudent.courseName || selectedCourse?.name || 'Curso Regular',
-      className: selectedStudent.className || selectedClass?.name || 'Turma Regular',
+      className: customClassName.trim() || selectedStudent.className || selectedClass?.name || 'Turma Regular',
+      classScheduleOverride: customScheduleTime.trim() || undefined,
       sellerName: selectedSeller?.name || 'Departamento Comercial',
       sellerSignatureDataUrl:
         selectedSeller?.signatureEnabled && selectedSeller?.signatureDataUrl
@@ -262,7 +377,9 @@ export const GenerateContractModal: React.FC<Props> = ({
       schoolRepresentativeName: selectedRep?.name || schoolInfo.directorName,
       schoolSignatureDataUrl: selectedRep?.signatureDataUrl,
       schoolSignedByName: selectedRep?.signatureDataUrl ? selectedRep.name : undefined,
-      schoolSignedAt: selectedRep?.signatureDataUrl ? new Date().toISOString() : undefined,
+      schoolSignedAt: selectedRep?.signatureDataUrl
+        ? editingContract?.schoolSignedAt || new Date().toISOString()
+        : undefined,
       selectedWitnessIds: selectedWitnesses.map((w) => w.id),
       witnessSnapshots: selectedWitnesses.map((w) => ({
         id: w.id,
@@ -279,7 +396,7 @@ export const GenerateContractModal: React.FC<Props> = ({
       studentProfession,
       paymentMethod,
       entryPaymentDate,
-      administrativeFee: 0,
+      administrativeFee: editingContract?.administrativeFee ?? 0,
       punctualityDiscountPercent,
       workbooksCount,
       materialPaymentMethod,
@@ -287,27 +404,36 @@ export const GenerateContractModal: React.FC<Props> = ({
       startDate,
       endDate,
       status,
-      templateId: selectedTemplate?.id,
-      templateVersion: selectedTemplate?.version,
-      documentVersion: 1,
+      templateId: effectiveTemplate?.id,
+      templateVersion: effectiveTemplate?.version,
+      documentVersion: editingContract?.documentVersion || 1,
       renderedText,
-      hashValidation: `SHA256:${Math.random().toString(36).substring(2, 15)}${Math.random().toString(36).substring(2, 15)}`,
-      createdAt: new Date().toISOString(),
-      createdBy: 'Secretaria / Sistema',
+      notes: customNotes.trim() || undefined,
+      hashValidation:
+        editingContract?.hashValidation ||
+        `SHA256:${Math.random().toString(36).substring(2, 15)}${Math.random().toString(36).substring(2, 15)}`,
+      createdAt: editingContract?.createdAt || new Date().toISOString(),
+      createdBy: editingContract?.createdBy || 'Secretaria / Sistema',
     };
 
-    onSaveContract(newContract);
-    toast.success(
-      status === 'Pendente'
-        ? `Contrato ${contractNumber} gerado e liberado para assinatura!`
-        : `Rascunho do contrato ${contractNumber} salvo.`
-    );
-    onClose();
+    try {
+      onSaveContract(contractPayload);
+      toast.success(
+        editingContract
+          ? `Contrato ${contractNumber} atualizado com sucesso!`
+          : status === 'Pendente'
+          ? `Contrato ${contractNumber} gerado e liberado para assinatura!`
+          : `Rascunho do contrato ${contractNumber} salvo.`
+      );
+      onClose();
+    } catch (err: any) {
+      toast.error(err?.message || 'Não foi possível salvar este contrato.');
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="relative w-full max-w-5xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden my-6 flex flex-col max-h-[92vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
+      <div className="relative w-full max-w-5xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden my-4 flex flex-col max-h-[93vh]">
         {/* Modal Header */}
         <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
           <div className="flex items-center space-x-3">
@@ -316,15 +442,16 @@ export const GenerateContractModal: React.FC<Props> = ({
             </span>
             <div>
               <h3 className="font-extrabold text-base leading-tight">
-                Gerar Novo Contrato de Matrícula
+                {editingContract ? `Editar Contrato ${contractNumber}` : 'Gerar Novo Contrato de Matrícula'}
               </h3>
               <p className="text-xs text-slate-300">
-                Preenchimento automático da Ficha de Matrícula e cláusulas oficiais a partir do sistema.
+                Os dados pessoais, turma, horário e pagamentos são puxados do sistema e podem ser ajustados abaixo antes da assinatura.
               </p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
             className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition"
           >
@@ -364,7 +491,7 @@ export const GenerateContractModal: React.FC<Props> = ({
               >
                 {templates.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.title} {t.isDefault ? '(Padrão Ativo)' : ''}
+                    {t.title} {t.isDefault ? '(Padrão do Sistema)' : ''}
                   </option>
                 ))}
               </select>
@@ -388,6 +515,46 @@ export const GenerateContractModal: React.FC<Props> = ({
             </div>
           </div>
 
+          {/* Automatic Pulled Data Summary Card */}
+          {dataMap && (
+            <div className="bg-emerald-50/50 border border-emerald-200 rounded-2xl p-4 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-extrabold text-emerald-900 uppercase tracking-wider flex items-center gap-1.5 text-[11px]">
+                  <UserCheck className="w-4 h-4 text-emerald-600" />
+                  Dados Puxados Automaticamente do Cadastro
+                </span>
+                <span className="text-[11px] text-emerald-700 font-semibold">
+                  Sem marcação manual de dias da semana
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11px] text-slate-700">
+                <div className="bg-white p-2.5 rounded-xl border border-emerald-100">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Contratante & CPF</span>
+                  <strong className="text-slate-900 block">{replacementMap['{{contratante.nome}}']}</strong>
+                  <span className="font-mono">{replacementMap['{{contratante.cpf_cnpj}}']}</span>
+                </div>
+                <div className="bg-white p-2.5 rounded-xl border border-emerald-100">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Aluno & CPF</span>
+                  <strong className="text-slate-900 block">{replacementMap['{{aluno.nome}}']}</strong>
+                  <span className="font-mono">{replacementMap['{{aluno.cpf}}']}</span>
+                </div>
+                <div className="bg-white p-2.5 rounded-xl border border-emerald-100">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Endereço</span>
+                  <span className="text-slate-800 line-clamp-2">{replacementMap['{{aluno.endereco}}']}</span>
+                </div>
+                <div className="bg-white p-2.5 rounded-xl border border-emerald-100">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Turma, Hora & Total</span>
+                  <strong className="text-slate-900 block">
+                    {replacementMap['{{plano.nome}}']} • {replacementMap['{{turma.horario}}']}
+                  </strong>
+                  <span className="font-mono text-emerald-700 font-bold">
+                    {replacementMap['{{contrato.valor_parcela}}']}/mês • Total {replacementMap['{{contrato.valor_total}}']}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Seller & Default Witnesses Selection */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-indigo-50/50 p-4 rounded-2xl border border-indigo-200/80 text-xs">
             <div>
@@ -399,7 +566,9 @@ export const GenerateContractModal: React.FC<Props> = ({
                 onChange={(e) => setSelectedSellerId(e.target.value)}
                 className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"
               >
-                {eligibleSellers.length === 0 && <option value="">Departamento Comercial (Sem vendedor vinculado)</option>}
+                {eligibleSellers.length === 0 && (
+                  <option value="">Departamento Comercial (Sem vendedor vinculado)</option>
+                )}
                 {eligibleSellers.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name} ({s.signatureEnabled && s.signatureDataUrl ? 'Habilitado ✓' : 'Assinatura Pendente'})
@@ -477,6 +646,7 @@ export const GenerateContractModal: React.FC<Props> = ({
                     </span>
                     {selectedStudent && onEditStudentProfile && (
                       <button
+                        type="button"
                         onClick={() => onEditStudentProfile(selectedStudent.id)}
                         className="text-[10px] font-bold text-indigo-600 hover:underline uppercase flex items-center gap-1 ml-2"
                       >
@@ -489,8 +659,41 @@ export const GenerateContractModal: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Financial & Ficha de Matrícula Conditions Override */}
+          {/* Turma, Horário, Pormenores & Condições Financeiras */}
           <div className="bg-white p-4 rounded-2xl border border-slate-200 text-xs space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pb-3 border-b border-slate-100">
+              <div>
+                <span className="text-slate-500 font-bold block mb-1">Turma no Contrato</span>
+                <input
+                  type="text"
+                  value={customClassName}
+                  onChange={(e) => setCustomClassName(e.target.value)}
+                  placeholder="Ex: ING-A1-NOTURNO"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div>
+                <span className="text-slate-500 font-bold block mb-1">Horário das Aulas</span>
+                <input
+                  type="text"
+                  value={customScheduleTime}
+                  onChange={(e) => setCustomScheduleTime(e.target.value)}
+                  placeholder="Ex: 19:00 às 20:30 horas"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div>
+                <span className="text-slate-500 font-bold block mb-1">Pormenores / Observações Específicas</span>
+                <input
+                  type="text"
+                  value={customNotes}
+                  onChange={(e) => setCustomNotes(e.target.value)}
+                  placeholder="Ex: Aulas VIP às sextas / bolsa parcial..."
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            </div>
+
             <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
               <div>
                 <span className="text-slate-500 font-bold block mb-1">Taxa Matrícula (R$)</span>
@@ -513,7 +716,7 @@ export const GenerateContractModal: React.FC<Props> = ({
               </div>
 
               <div>
-                <span className="text-slate-500 font-bold block mb-1">Valor Parcela (R$)</span>
+                <span className="text-slate-500 font-bold block mb-1">Mensalidade / Parcela (R$)</span>
                 <input
                   type="number"
                   value={installmentValue}
@@ -535,7 +738,7 @@ export const GenerateContractModal: React.FC<Props> = ({
               </div>
 
               <div>
-                <span className="text-slate-500 font-bold block mb-1">Valor do Curso (R$)</span>
+                <span className="text-slate-500 font-bold block mb-1">Valor Total do Curso (R$)</span>
                 <span className="font-mono font-black tabular-nums text-emerald-700 text-base block pt-1">
                   {formatBRL(totalAmount)}
                 </span>
@@ -619,6 +822,97 @@ export const GenerateContractModal: React.FC<Props> = ({
             </div>
           </div>
 
+          {/* Optional Per-Contract Text & Clause Customization */}
+          <div className="bg-slate-50 rounded-2xl border border-slate-200 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setCustomizeTextsHere((prev) => !prev)}
+              className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-slate-100 transition"
+            >
+              <div>
+                <span className="text-xs font-extrabold text-slate-900">
+                  Personalizar Textos e Cláusulas Apenas para Este Contrato (Opcional)
+                </span>
+                <p className="text-[11px] text-slate-500">
+                  {customizeTextsHere
+                    ? 'Editando cópia exclusiva deste contrato (o modelo padrão do sistema permanece intacto).'
+                    : 'Clique se precisar adicionar, remover ou alterar cláusulas pontualmente para este aluno.'}
+                </p>
+              </div>
+              {customizeTextsHere ? (
+                <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+              )}
+            </button>
+
+            {customizeTextsHere && (
+              <div className="p-4 border-t border-slate-200 bg-white space-y-4">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                    Texto de Apresentação deste Contrato
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={localPresentation}
+                    onChange={(e) => setLocalPresentation(e.target.value)}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-800">
+                    Cláusulas deste Contrato ({localClauses.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleAddLocalClause}
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Nova Cláusula
+                  </button>
+                </div>
+
+                <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+                  {localClauses.map((cls, idx) => (
+                    <div key={cls.id} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={cls.title}
+                          onChange={(e) => {
+                            const copy = [...localClauses];
+                            copy[idx] = { ...copy[idx], title: e.target.value };
+                            setLocalClauses(copy);
+                          }}
+                          className="flex-1 px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setLocalClauses((prev) => prev.filter((c) => c.id !== cls.id))}
+                          className="p-1 text-rose-600 hover:bg-rose-50 rounded-lg"
+                          title="Remover cláusula"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={cls.body}
+                        onChange={(e) => {
+                          const copy = [...localClauses];
+                          copy[idx] = { ...copy[idx], body: e.target.value };
+                          setLocalClauses(copy);
+                        }}
+                        className="w-full p-2 bg-white border border-slate-300 rounded-lg text-xs text-slate-800"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Live Rendered Document Preview */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs font-bold text-slate-700">
@@ -626,9 +920,7 @@ export const GenerateContractModal: React.FC<Props> = ({
                 <Sparkles className="w-4 h-4 text-indigo-600" />
                 <span>Prévia do Documento Oficial (Ficha de Matrícula + Cláusulas)</span>
               </span>
-              <span className="font-mono text-slate-500 text-[11px] tabular-nums">
-                {contractNumber}
-              </span>
+              <span className="font-mono text-slate-500 text-[11px] tabular-nums">{contractNumber}</span>
             </div>
 
             <div className="bg-slate-100 p-4 sm:p-6 rounded-2xl border border-slate-300 max-h-[380px] overflow-y-auto">
@@ -640,12 +932,12 @@ export const GenerateContractModal: React.FC<Props> = ({
         </div>
 
         {/* Modal Footer */}
-        <div className="p-4 bg-slate-100 border-t border-slate-200 flex items-center justify-between shrink-0">
+        <div className="p-4 bg-slate-100 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="text-xs text-slate-500 font-medium">
             Representante: <strong>{selectedRep?.name}</strong>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onClose}
@@ -666,7 +958,7 @@ export const GenerateContractModal: React.FC<Props> = ({
               className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition shadow-xs flex items-center space-x-2"
             >
               <Send className="w-4 h-4" />
-              <span>Gerar & Liberar p/ Assinatura</span>
+              <span>{editingContract ? 'Salvar Alterações no Contrato' : 'Gerar & Liberar p/ Assinatura'}</span>
             </button>
           </div>
         </div>

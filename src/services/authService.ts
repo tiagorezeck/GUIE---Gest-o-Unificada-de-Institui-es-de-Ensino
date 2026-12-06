@@ -2,19 +2,13 @@ import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import { InviteLinkRecord, UserAccount, UserProfile } from '../types';
 import { getEffectiveDriveUrl, saveDriveConfig, validateGasUrlClient } from './driveDatabase';
 
-let memoryBearerToken = '';
+import {
+  clearAuthBearerToken,
+  getAuthBearerToken,
+  setAuthBearerToken,
+} from './sessionToken';
 
-export function getAuthBearerToken(): string {
-  return memoryBearerToken;
-}
-
-export function setAuthBearerToken(token?: string): void {
-  memoryBearerToken = token ? String(token) : '';
-}
-
-export function clearAuthBearerToken(): void {
-  memoryBearerToken = '';
-}
+export { clearAuthBearerToken, getAuthBearerToken, setAuthBearerToken };
 
 export interface AuthBootstrapStatus {
   hasAdmin: boolean;
@@ -88,8 +82,9 @@ async function authFetch(
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
-  if (memoryBearerToken) {
-    headers.Authorization = `Bearer ${memoryBearerToken}`;
+  const bearer = getAuthBearerToken();
+  if (bearer) {
+    headers.Authorization = `Bearer ${bearer}`;
   }
 
   let url = '/api/auth';

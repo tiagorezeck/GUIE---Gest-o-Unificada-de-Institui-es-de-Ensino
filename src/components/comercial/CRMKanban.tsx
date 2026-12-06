@@ -606,7 +606,7 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
                                   lead.name,
                                   lead.phone,
                                   lead.email,
-                                  `Olá ${lead.name}! Tudo bem? Sou da equipe comercial da LearnUp e gostaria de conversar sobre o curso de ${lead.courseOfInterest}.`
+                                  `Olá ${lead.name}! Tudo bem? Sou da equipe comercial e gostaria de conversar sobre o curso de ${lead.courseOfInterest}.`
                                 )
                               }
                               className="p-1 rounded-md bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-600 transition shadow-2xs"

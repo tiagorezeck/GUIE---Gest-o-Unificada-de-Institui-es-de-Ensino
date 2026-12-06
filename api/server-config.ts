@@ -4,12 +4,13 @@ import {
   validateGasUrl,
   writeLocalServerConfig,
 } from './_driveUtils';
+import { applySameOriginCors, verifyRequestSession } from './_sessionUtils';
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const originAllowed = applySameOriginCors(req, res, 'GET, POST, OPTIONS');
 
   if (req.method === 'OPTIONS') {
-    return res.status(204).end();
+    return res.status(originAllowed ? 204 : 403).end();
   }
 
   if (req.method === 'GET') {
@@ -25,6 +26,20 @@ export default async function handler(req: any, res: any) {
   }
 
   if (req.method === 'POST') {
+    if (!originAllowed) {
+      return res.status(403).json({ status: 'error', message: 'Origem não autorizada.' });
+    }
+    const session = verifyRequestSession(req);
+    if (!session) {
+      return res.status(401).json({ status: 'unauthorized', message: 'Autenticação necessária.' });
+    }
+    if (session.role !== 'master') {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Apenas administradores podem alterar a configuração do servidor.',
+      });
+    }
+
     try {
       const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
       const nextUrl = body.webappUrl !== undefined ? String(body.webappUrl).trim() : undefined;
@@ -49,7 +64,7 @@ export default async function handler(req: any, res: any) {
         hasToken: Boolean(config.apiToken || process.env.DRIVE_API_SECRET),
         message: savedToFile
           ? 'Configuração salva no servidor local.'
-          : 'Ambiente serverless sombreado (somente leitura): defina GAS_WEBAPP_URL e DRIVE_API_SECRET nas variáveis de ambiente da Vercel.',
+          : 'Ambiente serverless (somente leitura): defina GAS_WEBAPP_URL e DRIVE_API_SECRET nas variáveis de ambiente da nuvem.',
       });
     } catch (err: any) {
       return res.status(400).json({

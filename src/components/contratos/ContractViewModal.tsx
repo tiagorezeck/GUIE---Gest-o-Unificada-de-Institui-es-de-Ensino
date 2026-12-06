@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Contract,
+  DefaultWitness,
   GuieSignAuditEntry,
   GuieSignEmailLog,
   SchoolInfo,
@@ -13,6 +14,8 @@ import {
   generateGuieSignCertificatePdf,
   triggerBlobDownload,
 } from '../../utils/guieSignPdf';
+import { useResolvedMediaUrl } from '../../services/offlineStorage';
+import { buildAuthHeaders } from '../../services/sessionToken';
 import {
   X,
   Printer,
@@ -29,6 +32,8 @@ import {
   RefreshCw,
   History,
   EyeOff,
+  Users,
+  Shuffle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -36,11 +41,18 @@ interface Props {
   contract: Contract;
   schoolInfo: SchoolInfo;
   representatives: SchoolRepresentative[];
+  defaultWitnesses?: DefaultWitness[];
   currentUserRole?: UserProfile['role'];
   guieSignAudits?: GuieSignAuditEntry[];
   onClose: () => void;
   onSignClient?: (contractId: string, signatureDataUrl: string, name: string) => void;
   onSignSchool?: (contractId: string, signatureDataUrl: string, name: string) => void;
+  onUpdateWitnesses?: (
+    contractId: string,
+    selectedWitnessIds: string[],
+    witnessSnapshots: Contract['witnessSnapshots']
+  ) => void;
+  onRandomizeWitnesses?: () => DefaultWitness[];
   onOpenGuieSign?: (contract: Contract) => void;
   onCreateNewVersion?: (contractId: string) => void;
   onUpdateEmailLogs?: (contractId: string, logs: GuieSignEmailLog[]) => void;
@@ -59,11 +71,14 @@ export const ContractViewModal: React.FC<Props> = ({
   contract,
   schoolInfo,
   representatives,
+  defaultWitnesses = [],
   currentUserRole = 'master',
   guieSignAudits = [],
   onClose,
   onSignClient,
   onSignSchool,
+  onUpdateWitnesses,
+  onRandomizeWitnesses,
   onOpenGuieSign,
   onCreateNewVersion,
   onUpdateEmailLogs,
@@ -72,6 +87,11 @@ export const ContractViewModal: React.FC<Props> = ({
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [downloadingCert, setDownloadingCert] = useState(false);
   const [resendingMail, setResendingMail] = useState(false);
+
+  const resolvedLogoUrl = useResolvedMediaUrl(schoolInfo.logoUrl);
+  const effectiveLogoUrl =
+    resolvedLogoUrl ||
+    (schoolInfo.logoUrl && !schoolInfo.logoUrl.startsWith('offline-media://') ? schoolInfo.logoUrl : '');
 
   const isClientSigned = !!contract.signatureDataUrl;
   const isSchoolSigned = !!contract.schoolSignatureDataUrl;
@@ -168,7 +188,8 @@ export const ContractViewModal: React.FC<Props> = ({
 
       const res = await fetch('/api/guie-sign?action=send_emails', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           contractNumber: contract.contractNumber,
           verificationCode: gs.verificationCode,
@@ -210,7 +231,43 @@ export const ContractViewModal: React.FC<Props> = ({
     setSigningTarget(null);
   };
 
-  const witnesses = contract.witnessSnapshots || [];
+  const witnesses = useMemo(() => (contract.witnessSnapshots || []).slice(0, 2), [contract.witnessSnapshots]);
+
+  const selectedWitness1Id =
+    contract.selectedWitnessIds?.[0] || witnesses[0]?.id || '';
+  const selectedWitness2Id =
+    contract.selectedWitnessIds?.[1] || witnesses[1]?.id || '';
+
+  const applyWitnessSelection = (w1Id: string, w2Id: string) => {
+    if (!onUpdateWitnesses || isLocked) return;
+    const w1 = defaultWitnesses.find((w) => w.id === w1Id);
+    const w2 = defaultWitnesses.find((w) => w.id === w2Id);
+    const chosen = [w1, w2].filter(Boolean) as DefaultWitness[];
+    onUpdateWitnesses(
+      contract.id,
+      chosen.map((w) => w.id),
+      chosen.map((w) => ({
+        id: w.id,
+        name: w.name,
+        cpf: w.cpf,
+        signatureDataUrl: w.signatureDataUrl,
+      }))
+    );
+  };
+
+  const displayRenderedHtml = useMemo(() => {
+    const raw = contract.renderedText || '';
+    if (!raw || isLocked || !effectiveLogoUrl || raw.includes('data-school-logo="true"')) {
+      return raw;
+    }
+    if (raw.includes('data-contract-header="v2"')) {
+      return raw.replace(
+        /<div class="w-16 h-16 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-800 flex items-center justify-center font-black text-lg tracking-tight">[^<]*<\/div>/,
+        `<div class="w-20 h-20 rounded-xl border border-slate-200 bg-white p-1.5 flex items-center justify-center shadow-2xs"><img data-school-logo="true" src="${effectiveLogoUrl}" alt="Logo da Instituição" class="max-h-full max-w-full object-contain" /></div>`
+      );
+    }
+    return raw;
+  }, [contract.renderedText, isLocked, effectiveLogoUrl]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
@@ -354,17 +411,63 @@ export const ContractViewModal: React.FC<Props> = ({
         <div className="printable-area p-6 sm:p-8 overflow-y-auto flex-1 text-slate-800 space-y-6 text-xs leading-relaxed font-sans">
           {!contract.renderedText?.includes('data-ficha-matricula="true"') && (
             <>
-              <div className="text-center border-b pb-4 border-slate-200 space-y-1">
-                <h2 className="text-xl font-bold tracking-tight text-slate-900 uppercase">
-                  {schoolInfo.razaoSocial || schoolInfo.name}
-                </h2>
-                <p className="text-xs text-slate-500">
-                  CNPJ: {schoolInfo.cnpj} • {schoolInfo.address} - {schoolInfo.city}/{schoolInfo.state}
-                </p>
-                <h3 className="text-sm font-bold text-slate-800 pt-3 uppercase underline">
-                  INSTRUMENTO PARTICULAR DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS E CURSOS LIVRES
-                </h3>
-                <p className="text-[11px] font-mono text-slate-600">Registro do Contrato nº: {contract.contractNumber}</p>
+              <div className="border border-slate-300 rounded-2xl overflow-hidden bg-white">
+                <div className="bg-slate-900 text-white text-center font-extrabold uppercase tracking-wide py-2 px-4 text-xs">
+                  INSTRUMENTO PARTICULAR DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS
+                </div>
+                <div className="p-4 grid grid-cols-1 sm:grid-cols-12 gap-4 items-center bg-gradient-to-r from-slate-50 via-white to-slate-50">
+                  <div className="sm:col-span-2 flex items-center justify-center">
+                    {effectiveLogoUrl ? (
+                      <div className="w-20 h-20 rounded-xl border border-slate-200 bg-white p-1.5 flex items-center justify-center shadow-2xs">
+                        <img
+                          src={effectiveLogoUrl}
+                          alt={schoolInfo.name}
+                          className="max-h-full max-w-full object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <div className="w-16 h-16 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-800 flex items-center justify-center font-black text-lg">
+                        {(schoolInfo.name || 'IE').slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                  </div>
+                  <div className="sm:col-span-7 space-y-0.5 text-[11px]">
+                    <div className="text-[9px] font-black uppercase tracking-widest text-indigo-700">
+                      Contratada • Instituição de Ensino
+                    </div>
+                    <h2 className="text-sm font-black tracking-tight text-slate-900 uppercase">
+                      {schoolInfo.name || schoolInfo.razaoSocial}
+                    </h2>
+                    <p className="text-slate-700">
+                      <strong>Razão Social:</strong> {schoolInfo.razaoSocial || schoolInfo.name} •{' '}
+                      <strong>CNPJ:</strong> <span className="font-mono">{schoolInfo.cnpj}</span>
+                    </p>
+                    <p className="text-slate-700">
+                      <strong>Endereço:</strong> {schoolInfo.address} — {schoolInfo.city}/{schoolInfo.state}
+                    </p>
+                    <p className="text-slate-600 flex flex-wrap gap-x-4">
+                      {schoolInfo.phone && (
+                        <span>
+                          <strong>Tel:</strong> <span className="font-mono">{schoolInfo.phone}</span>
+                        </span>
+                      )}
+                      {schoolInfo.email && (
+                        <span>
+                          <strong>E-mail:</strong> {schoolInfo.email}
+                        </span>
+                      )}
+                      {schoolInfo.directorName && (
+                        <span>
+                          <strong>Direção:</strong> {schoolInfo.directorName}
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                  <div className="sm:col-span-3 bg-white border border-slate-300 rounded-xl p-2.5 text-[11px] font-mono sm:text-right">
+                    <div className="text-[9px] font-sans font-bold uppercase text-slate-400">Contrato Nº</div>
+                    <div className="font-black text-slate-900">{contract.contractNumber}</div>
+                  </div>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
@@ -388,8 +491,8 @@ export const ContractViewModal: React.FC<Props> = ({
 
           {/* Main Contract Body Text */}
           <div className="space-y-4">
-            {contract.renderedText ? (
-              <div dangerouslySetInnerHTML={{ __html: contract.renderedText }} />
+            {displayRenderedHtml ? (
+              <div dangerouslySetInnerHTML={{ __html: displayRenderedHtml }} />
             ) : (
               <div className="space-y-3">
                 <div>
@@ -486,8 +589,74 @@ export const ContractViewModal: React.FC<Props> = ({
               </div>
             )}
 
-            {/* Witnesses & Vistos Strip */}
+            {/* 2 Witnesses near footer (CPF + Signature from Witness Database) */}
             <div className="border border-slate-300 rounded-xl p-4 space-y-4 bg-white text-[11px] text-slate-700">
+              {!isLocked && defaultWitnesses.length > 0 && onUpdateWitnesses && (
+                <div className="no-print bg-indigo-50/60 border border-indigo-200 rounded-xl p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-extrabold text-[11px] text-indigo-950 uppercase tracking-wider flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-indigo-600" />
+                      Banco de Testemunhas (Selecionar para Assinatura)
+                    </span>
+                    {onRandomizeWitnesses && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const picked = onRandomizeWitnesses();
+                          const two = picked.slice(0, 2);
+                          onUpdateWitnesses(
+                            contract.id,
+                            two.map((w) => w.id),
+                            two.map((w) => ({
+                              id: w.id,
+                              name: w.name,
+                              cpf: w.cpf,
+                              signatureDataUrl: w.signatureDataUrl,
+                            }))
+                          );
+                          toast.success('2 testemunhas aleatórias preenchidas no rodapé do contrato!');
+                        }}
+                        className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 transition"
+                      >
+                        <Shuffle className="w-3 h-3" /> Sortear 2 Testemunhas
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Testemunha 1</label>
+                      <select
+                        value={selectedWitness1Id}
+                        onChange={(e) => applyWitnessSelection(e.target.value, selectedWitness2Id)}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="">Selecionar do banco de testemunhas...</option>
+                        {defaultWitnesses.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name} • CPF: {w.cpf}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Testemunha 2</label>
+                      <select
+                        value={selectedWitness2Id}
+                        onChange={(e) => applyWitnessSelection(selectedWitness1Id, e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="">Selecionar do banco de testemunhas...</option>
+                        {defaultWitnesses.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name} • CPF: {w.cpf}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
                 {[0, 1].map((idx) => {
                   const w = witnesses[idx];
@@ -498,7 +667,11 @@ export const ContractViewModal: React.FC<Props> = ({
                       </div>
                       <div className="h-10 border-b border-slate-400 flex items-end pb-1">
                         {w?.signatureDataUrl ? (
-                          <img src={w.signatureDataUrl} alt={`Assinatura Testemunha ${idx + 1}`} className="h-9 object-contain" />
+                          <img
+                            src={w.signatureDataUrl}
+                            alt={`Assinatura Testemunha ${idx + 1}`}
+                            className="h-9 object-contain"
+                          />
                         ) : null}
                       </div>
                       <div>
@@ -506,24 +679,10 @@ export const ContractViewModal: React.FC<Props> = ({
                       </div>
                       <div className="font-mono tabular-nums">
                         CPF: <strong>{w?.cpf || '__________________'}</strong>
-                        {w?.rg ? (
-                          <>
-                            {' '}
-                            • RG: <strong>{w.rg}</strong>
-                          </>
-                        ) : null}
                       </div>
                     </div>
                   );
                 })}
-              </div>
-              <div className="pt-2 border-t border-slate-200 flex flex-wrap justify-between gap-2 text-[10px] font-semibold text-slate-700">
-                <span>
-                  <strong>Vistos:</strong> Contratante / Responsável legal ______________
-                </span>
-                <span>Contratada: ____________</span>
-                <span>Testemunhas: ____________</span>
-                <span>Orientadora: ________</span>
               </div>
             </div>
 

@@ -16,6 +16,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { Lead, LeadStage, ClassItem, UserProfile } from '../../types';
+import { buildWhatsAppUrl, openExternalUrl } from '../../utils/externalLink';
 
 interface LeadDetailDrawerProps {
   isOpen: boolean;
@@ -111,16 +112,12 @@ export const LeadDetailDrawer: React.FC<LeadDetailDrawerProps> = ({
   };
 
   const handleWhatsApp = () => {
+    const defaultMsg = `Olá ${lead.name}! Tudo bem? Sou da equipe da escola e gostaria de conversar sobre o curso de ${lead.courseOfInterest}.`;
     if (onOpenWhatsApp) {
-      onOpenWhatsApp(
-        lead.name,
-        lead.phone,
-        lead.email,
-        `Olá ${lead.name}! Tudo bem? Sou da equipe LearnUp e gostaria de conversar sobre o curso de ${lead.courseOfInterest}.`
-      );
+      onOpenWhatsApp(lead.name, lead.phone, lead.email, defaultMsg);
     } else {
-      const cleanPhone = lead.phone.replace(/\D/g, '');
-      if (cleanPhone) window.open(`https://wa.me/55${cleanPhone}`, '_blank');
+      const url = buildWhatsAppUrl(lead.phone, defaultMsg);
+      if (url) openExternalUrl(url);
     }
   };
 

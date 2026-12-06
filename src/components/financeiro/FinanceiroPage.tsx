@@ -62,7 +62,7 @@ export function FinanceiroPage({ externalDates, onBackToDashboard }: Props) {
   const produtividadeMetrics = useMemo(() => {
     // 1. Boletos quitados no período
     const boletosNoPeriodo = (store.billets || []).filter((b) => {
-      const d = b.paymentDate || b.dueDate || '';
+      const d = b.paymentDate || b.paidDate || b.dueDate || '';
       return b.status === 'Pago' && d >= inicio && d <= fim;
     });
 
@@ -84,9 +84,15 @@ export function FinanceiroPage({ externalDates, onBackToDashboard }: Props) {
 
     const totalFaturado = totalFaturadoBoletos + totalOutrasReceitas;
 
-    // 3. Material Didático & Apostilas (Peças/Insumos)
+    // 3. Material Didático & Apostilas (somente RECEITAS de venda de material)
     const totalPecas = (store.transactions || [])
-      .filter((t) => t.date >= inicio && t.date <= fim && t.category === 'Material Didático')
+      .filter(
+        (t) =>
+          t.type === 'receita' &&
+          t.date >= inicio &&
+          t.date <= fim &&
+          (t.category === 'Material Didático' || t.category === 'Venda de Material')
+      )
       .reduce((s, t) => s + t.amount, 0);
 
     // 4. Cursos & Serviços de Ensino (Mão de Obra)
@@ -97,7 +103,7 @@ export function FinanceiroPage({ externalDates, onBackToDashboard }: Props) {
     const valorMedioMaoDeObraOS = qtdVendas > 0 ? totalMaoDeObra / qtdVendas : 0;
 
     const datasComMovimento = new Set([
-      ...boletosNoPeriodo.map((b) => b.paymentDate || b.dueDate),
+      ...boletosNoPeriodo.map((b) => b.paymentDate || b.paidDate || b.dueDate),
       ...receitasTransacoesNoPeriodo.map((t) => t.date),
     ]);
     const diasComVenda = datasComMovimento.size;

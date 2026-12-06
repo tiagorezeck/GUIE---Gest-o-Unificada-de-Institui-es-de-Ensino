@@ -48,17 +48,20 @@ export function ContasBancarias() {
       });
     }
 
-    // 3. Add settlement transaction in cash flow
-    store.addTransaction({
-      type: 'despesa',
-      category: 'Fatura de Cartão de Crédito',
-      description: `Liquidação Fatura ${cardAcc?.nome || 'Cartão Corporativo'} via ${sourceAcc?.nome || 'Conta Bancária'}`,
-      amount,
-      date,
-      status: 'Confirmado',
-      paymentMethod: 'Débito em Conta',
-      contaId: sourceAccountId,
-    });
+    // 3. Add settlement transaction in cash flow (source account already adjusted above)
+    store.addTransaction(
+      {
+        type: 'despesa',
+        category: 'Fatura de Cartão de Crédito',
+        description: `Liquidação Fatura ${cardAcc?.nome || 'Cartão Corporativo'} via ${sourceAcc?.nome || 'Conta Bancária'}`,
+        amount,
+        date,
+        status: 'Confirmado',
+        paymentMethod: 'Débito em Conta',
+        contaId: sourceAccountId,
+      },
+      { skipBalanceUpdate: true }
+    );
   };
 
   const handleReconcileTransaction = (txId: string, item: ReconciliationItem) => {
@@ -75,17 +78,6 @@ export function ContasBancarias() {
 
   const handleAddTransactionFromExtrato = (tx: Omit<Transaction, 'id'>) => {
     store.addTransaction(tx);
-    // Also update account balance if linked
-    if (tx.contaId) {
-      const acc = store.financialAccounts.find((a) => a.id === tx.contaId);
-      if (acc) {
-        const delta = tx.type === 'receita' ? tx.amount : -tx.amount;
-        store.saveFinancialAccount({
-          ...acc,
-          saldo: (acc.saldo || 0) + delta,
-        });
-      }
-    }
   };
 
   return (

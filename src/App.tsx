@@ -150,11 +150,42 @@ export default function App() {
     }
   };
 
+  const getEffectiveAllowedRoutes = (role: UserProfile['role']): string[] => {
+    if (role === 'master') return ROLE_ALLOWED_ROUTES.master;
+    const base = new Set(ROLE_ALLOWED_ROUTES[role] || ['/']);
+    const rbacPerms = store.rbacConfig?.permissions?.[role];
+    const routeToModule: Record<string, keyof NonNullable<typeof rbacPerms>> = {
+      '/secretaria': 'secretaria',
+      '/comercial': 'comercial',
+      '/marketing': 'marketing',
+      '/professores': 'professores',
+      '/adm': 'adm',
+      '/financeiro': 'financeiro',
+      '/aluno': 'aluno',
+      '/familia': 'familia',
+    };
+    if (rbacPerms && typeof rbacPerms === 'object') {
+      Object.entries(routeToModule).forEach(([route, modKey]) => {
+        const val = (rbacPerms as any)[modKey];
+        if (val === true) base.add(route);
+        else if (val === false) base.delete(route);
+      });
+    }
+    const enabledMods = store.rbacConfig?.enabledModules;
+    if (enabledMods && typeof enabledMods === 'object') {
+      Object.entries(routeToModule).forEach(([route, modKey]) => {
+        if (enabledMods[modKey] === false) base.delete(route);
+      });
+    }
+    base.add('/');
+    return Array.from(base);
+  };
+
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        await store.bootstrapFromCloud().catch(() => {});
+        await store.hydratePublicCatalog().catch(() => {});
         const [statusRes, sessionRes] = await Promise.all([
           fetchAuthStatus(urlInviteInfo.inviteCode).catch(() => null),
           fetchCurrentSession().catch(() => null),
@@ -170,15 +201,19 @@ export default function App() {
               inviteLinks: sessionRes.inviteLinks,
             });
           }
+          store.bootstrapFromCloud().then(() => {
+            if (active) store.startCloudLiveSync(30000);
+          }).catch(() => {});
+          const allowedForSession = getEffectiveAllowedRoutes(sessionRes.user.role);
           if (
             urlInviteInfo.initialConfigTab &&
-            (ROLE_ALLOWED_ROUTES[sessionRes.user.role] || []).includes('/configuracoes')
+            allowedForSession.includes('/configuracoes')
           ) {
             setConfigInitialTab(urlInviteInfo.initialConfigTab);
             setCurrentRoute('/configuracoes');
           } else if (activePortalApp !== 'sistema') {
             const portalMeta = getPortalAppMeta(activePortalApp);
-            if ((ROLE_ALLOWED_ROUTES[sessionRes.user.role] || []).includes(portalMeta.route)) {
+            if (allowedForSession.includes(portalMeta.route)) {
               setCurrentRoute(portalMeta.route);
             }
           }
@@ -189,6 +224,7 @@ export default function App() {
     })();
     return () => {
       active = false;
+      store.stopCloudLiveSync();
     };
   }, []);
 
@@ -219,12 +255,12 @@ export default function App() {
 
   useEffect(() => {
     if (!sessionUser) return;
-    const allowed = ROLE_ALLOWED_ROUTES[store.currentUser.role] || ['/'];
+    const allowed = getEffectiveAllowedRoutes(store.currentUser.role);
     if (currentRoute !== '/estudante/matricula' && !allowed.includes(currentRoute)) {
       const fallback = ROLE_DEFAULT_ROUTE[store.currentUser.role] || '/';
-      setCurrentRoute(fallback);
+      setCurrentRoute(allowed.includes(fallback) ? fallback : '/');
     }
-  }, [sessionUser, store.currentUser.role, currentRoute]);
+  }, [sessionUser, store.currentUser.role, store.rbacConfig, currentRoute]);
 
   const handleOpenNewStudentFromHome = () => {
     setSecretariaInitialTab(3);
@@ -237,6 +273,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    store.resetBootstrapLock();
     await logoutSession();
     setSessionUser(null);
     await refreshAuthStatus();
@@ -275,7 +312,7 @@ export default function App() {
       <ExternalEnroll
         courses={store.courses}
         schoolInfo={store.schoolInfo}
-        onSubmitEnrollment={(data) => store.addPreEnrollment(data)}
+        onSubmitEnrollment={(data) => store.submitPublicPreEnrollment(data)}
         onBackToSystem={() => navigate('/')}
       />
     );
@@ -301,7 +338,11 @@ export default function App() {
             if (userAccounts || inviteLinks) {
               store.setAuthCollections({ userAccounts, inviteLinks }, true);
             }
-            const allowedForUser = ROLE_ALLOWED_ROUTES[user.role] || ['/'];
+            store.resetBootstrapLock();
+            store.bootstrapFromCloud().then(() => {
+              store.startCloudLiveSync(30000);
+            }).catch(() => {});
+            const allowedForUser = getEffectiveAllowedRoutes(user.role);
             const portalMeta = getPortalAppMeta(activePortalApp);
             if (urlInviteInfo.initialConfigTab && allowedForUser.includes('/configuracoes')) {
               setConfigInitialTab(urlInviteInfo.initialConfigTab);
@@ -310,7 +351,7 @@ export default function App() {
               navigate(portalMeta.route);
             } else {
               const targetRoute = ROLE_DEFAULT_ROUTE[user.role] || '/';
-              navigate(targetRoute);
+              navigate(allowedForUser.includes(targetRoute) ? targetRoute : '/');
             }
           }}
         />
@@ -325,6 +366,8 @@ export default function App() {
 
   const pendingUsersCount = (store.userAccounts || []).filter((u) => u.status === 'pendente').length;
 
+  const isAdminPreview = sessionUser.role === 'master';
+
   const currentStudent =
     store.currentUser.role === 'aluno'
       ? store.students.find((s) => s.id === store.currentUser.studentId) ||
@@ -338,8 +381,10 @@ export default function App() {
             (s.name || '').trim().toLowerCase() ===
             (store.currentUser.name || '').trim().toLowerCase()
         ) ||
-        store.students[0]
-      : store.students[0];
+        (isAdminPreview ? store.students[0] || null : null)
+      : isAdminPreview
+      ? store.students[0] || null
+      : null;
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col text-slate-800">
@@ -437,9 +482,33 @@ export default function App() {
           />
         )}
 
+        {currentRoute === '/aluno' && !currentStudent && (
+          <div className="max-w-xl mx-auto mt-10 bg-white rounded-3xl border border-slate-200 shadow-xs p-8 text-center space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto font-black text-lg">
+              !
+            </div>
+            <h2 className="text-lg font-bold text-slate-900">
+              Conta ativa — aguardando vínculo de matrícula
+            </h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Seu login (<strong>{store.currentUser.name}</strong>) foi aprovado, mas ainda não está vinculado a uma ficha de aluno. Por segurança e privacidade, solicite à secretaria da{' '}
+              <strong>{store.schoolInfo.name}</strong> que associe sua conta à sua matrícula em{' '}
+              <em>Configurações → Usuários &amp; Acessos</em>.
+            </p>
+            {store.schoolInfo.phone && (
+              <p className="text-xs font-mono text-indigo-700 pt-1">
+                Atendimento: {store.schoolInfo.phone}
+              </p>
+            )}
+          </div>
+        )}
+
         {currentRoute === '/familia' && (
           <PortalFamilia
             parentUser={store.currentUser}
+            isAdminPreview={isAdminPreview}
+            schoolName={store.schoolInfo.name}
+            schoolPhone={store.schoolInfo.phone}
             students={store.students}
             classes={store.classes}
             grades={store.grades}
@@ -475,7 +544,9 @@ export default function App() {
             notificationLogs={store.notificationLogs}
             contractTemplates={store.contractTemplates}
             representatives={store.schoolRepresentatives}
-            onAddStudent={(s) => store.addStudent(s)}
+            defaultWitnesses={store.defaultWitnesses}
+            onRandomizeWitnesses={() => store.randomizeDefaultWitnesses()}
+            onAddStudent={(s, opts) => store.addStudent(s, opts)}
             onUpdateStudent={(id, s) => store.updateStudent(id, s)}
             onDeleteStudent={(id) => store.deleteStudent(id)}
             onAddClass={(c) => store.addClass(c)}
@@ -510,22 +581,7 @@ export default function App() {
               if (existing) {
                 setActiveContract(existing);
               } else {
-                const newCt: Contract = {
-                  id: 'ctr-' + Date.now(),
-                  contractNumber: `CTR-2026-${Math.floor(1000 + Math.random() * 9000)}`,
-                  studentId: st.id,
-                  studentName: st.name,
-                  studentCpf: st.cpf,
-                  courseName: st.courseName,
-                  className: st.className,
-                  totalAmount: st.monthlyFee * 12,
-                  installments: 12,
-                  installmentValue: st.monthlyFee,
-                  startDate: new Date().toISOString().split('T')[0],
-                  endDate: new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().split('T')[0],
-                  status: 'Pendente',
-                };
-                store.saveContract(newCt);
+                const newCt = store.createOfficialContractForStudent(st, { persist: true });
                 setActiveContract(newCt);
               }
             }}
@@ -561,6 +617,7 @@ export default function App() {
 
         {currentRoute === '/marketing' && (
           <Marketing
+            schoolName={store.schoolInfo.name}
             campaigns={store.campaigns}
             courses={store.courses}
             leads={store.leads}
@@ -578,6 +635,8 @@ export default function App() {
             classes={store.classes}
             students={store.students}
             teachers={store.teachers}
+            colaboradores={store.colaboradores}
+            courses={store.courses}
             attendance={store.attendance}
             grades={store.grades}
             lessonLogs={store.lessonLogs}
@@ -638,6 +697,10 @@ export default function App() {
               store.reviewPontoAdjustment(reqId, decision, rev, opts)
             }
             onOpenStandalonePonto={() => navigate('/ponto')}
+            financialAccounts={store.financialAccounts}
+            onPostPayrollToFinance={(monthRef, totalAmount, description, contaId) =>
+              store.postMonthlyPayrollToFinance(monthRef, totalAmount, description, contaId)
+            }
           />
         )}
 
@@ -695,8 +758,10 @@ export default function App() {
       {activeBillet && (
         <BilletModal
           billet={activeBillet}
+          schoolInfo={store.schoolInfo}
+          financialAccounts={store.financialAccounts}
           onClose={() => setActiveBillet(null)}
-          onWriteOff={(bId, method, amt) => store.writeOffBillet(bId, method, amt)}
+          onWriteOff={(bId, method, amt, contaId) => store.writeOffBillet(bId, method, amt, contaId)}
         />
       )}
 
@@ -705,9 +770,12 @@ export default function App() {
           contract={store.contracts.find((c) => c.id === activeContract.id) || activeContract}
           schoolInfo={store.schoolInfo}
           representatives={store.schoolRepresentatives || []}
+          defaultWitnesses={store.defaultWitnesses || []}
           currentUserRole={store.currentUser.role}
           guieSignAudits={store.guieSignAudits || []}
           onClose={() => setActiveContract(null)}
+          onUpdateWitnesses={(cId, ids, snaps) => store.updateContractWitnesses(cId, ids, snaps)}
+          onRandomizeWitnesses={() => store.randomizeDefaultWitnesses()}
           onOpenGuieSign={(ct) => {
             setActiveContract(null);
             setGuieSignContract(ct);
@@ -755,6 +823,7 @@ export default function App() {
           schoolInfo={store.schoolInfo}
           representatives={store.schoolRepresentatives || []}
           defaultWitnesses={store.defaultWitnesses || []}
+          onUpdateWitnesses={(cId, ids, snaps) => store.updateContractWitnesses(cId, ids, snaps)}
           onCompleted={(cId, record, sigUrl, extra) => {
             const updated = store.completeGuieSignContract(cId, record, sigUrl, extra);
             if (updated) {
@@ -809,6 +878,7 @@ export default function App() {
 
       {whatsAppData && (
         <WhatsAppNotificationModal
+          schoolName={store.schoolInfo.name}
           defaultRecipient={whatsAppData.recipient}
           defaultPhone={whatsAppData.phone}
           defaultEmail={whatsAppData.email}

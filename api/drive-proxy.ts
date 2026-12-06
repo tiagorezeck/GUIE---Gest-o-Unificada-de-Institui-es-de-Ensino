@@ -1,12 +1,39 @@
-import { forwardToGoogleAppsScript } from './_driveUtils';
+import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from './_driveUtils';
+import { applySameOriginCors, verifyRequestSession } from './_sessionUtils';
+
+const SERVER_ONLY_ACTIONS = new Set([
+  'get_credentials',
+  'save_credentials',
+  'get_guie_sign',
+  'save_guie_sign',
+]);
+
+const ADMIN_ONLY_ACTIONS = new Set([
+  'SET_API_SECRET',
+  'set_as_root',
+  'create_checkpoint',
+]);
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  const originAllowed = applySameOriginCors(req, res, 'GET, POST, OPTIONS');
 
   if (req.method === 'OPTIONS') {
-    return res.status(204).end();
+    return res.status(originAllowed ? 204 : 403).end();
+  }
+
+  if (!originAllowed) {
+    return res.status(403).json({
+      status: 'error',
+      message: 'Origem não autorizada para acessar o banco de dados.',
+    });
+  }
+
+  const session = verifyRequestSession(req);
+  if (!session) {
+    return res.status(401).json({
+      status: 'unauthorized',
+      message: 'Faça login para sincronizar ou acessar os dados da escola.',
+    });
   }
 
   try {
@@ -15,23 +42,35 @@ export default async function handler(req: any, res: any) {
     const merged = { ...query, ...body };
     const requestedAction = String(merged.action || '').trim();
 
-    if (['get_credentials', 'save_credentials'].includes(requestedAction)) {
+    if (SERVER_ONLY_ACTIONS.has(requestedAction)) {
       return res.status(403).json({
         status: 'error',
-        message: 'Ação restrita ao servidor de autenticação.',
+        message: 'Ação restrita ao servidor.',
       });
     }
 
+    if (ADMIN_ONLY_ACTIONS.has(requestedAction) && session.role !== 'master') {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Apenas administradores podem executar esta operação no banco de dados.',
+      });
+    }
+
+    const effectiveServer = resolveEffectiveServerConfig();
+    const resolvedTargetUrl =
+      session.role === 'master'
+        ? merged.targetUrl || effectiveServer.webappUrl
+        : effectiveServer.webappUrl || merged.targetUrl;
+
     const result = await forwardToGoogleAppsScript({
-      targetUrl: merged.targetUrl,
+      targetUrl: resolvedTargetUrl,
       action: requestedAction,
       data: merged.data,
-      apiToken: merged.apiToken,
-      token: merged.token,
+      apiToken: session.role === 'master' ? merged.apiToken : undefined,
+      token: session.role === 'master' ? merged.token : undefined,
       fileName: merged.fileName,
       nocache: merged.nocache,
       extraBody: body,
-      authHeader: req.headers?.authorization,
     });
 
     if (result.body?.data && typeof result.body.data === 'object') {
@@ -49,7 +88,7 @@ export default async function handler(req: any, res: any) {
   } catch (err: any) {
     return res.status(500).json({
       status: 'error',
-      message: err?.message || 'Erro interno no proxy Vercel do Google Drive.',
+      message: err?.message || 'Erro interno no proxy do Google Drive.',
     });
   }
 }

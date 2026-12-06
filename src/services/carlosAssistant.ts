@@ -83,8 +83,8 @@ export function parseFinancialTextLocally(
     contact = 'Provedor de Internet';
     description = 'Internet & Conectividade da Escola';
     categoryId = '3.1.03';
-  } else if (lower.includes('pro-labore') || lower.includes('pró-labore') || lower.includes('dono') || lower.includes('retirei') || lower.includes('juliano')) {
-    contact = 'Juliano (Direção Geral)';
+  } else if (lower.includes('pro-labore') || lower.includes('pró-labore') || lower.includes('dono') || lower.includes('retirei') || lower.includes('socio') || lower.includes('sócio')) {
+    contact = 'Direção Geral / Sócios';
     description = 'Retirada de Pró-Labore dos Sócios';
     categoryId = '3.4.01';
   } else if (lower.includes('aluguel') || lower.includes('imóvel') || lower.includes('predio')) {

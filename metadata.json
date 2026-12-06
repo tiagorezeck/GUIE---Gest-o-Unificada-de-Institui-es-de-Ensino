@@ -1,6 +1,6 @@
 {
   "name": "Sistema Escolar - Gestão Escolar",
   "description": "Sistema completo de gestão escolar para escolas de idiomas e cursos livres com Secretaria, Diário de Professores, Administração Financeira, Boletos, Contratos e Pré-Matrícula.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera", "geolocation"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

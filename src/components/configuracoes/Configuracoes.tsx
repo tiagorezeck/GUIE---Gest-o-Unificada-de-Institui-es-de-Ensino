@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Settings,
   Layers,
@@ -364,21 +364,58 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
     },
   ]);
 
+  useEffect(() => {
+    const savedMods = store.rbacConfig?.enabledModules;
+    if (savedMods && Object.keys(savedMods).length > 0) {
+      setModules((prev) =>
+        prev.map((m) => (savedMods[m.id] !== undefined ? { ...m, enabled: Boolean(savedMods[m.id]) } : m))
+      );
+    }
+    const savedPerms = store.rbacConfig?.permissions;
+    if (savedPerms && Object.keys(savedPerms).length > 0) {
+      setPermissions((prev) =>
+        prev.map((role) =>
+          savedPerms[role.roleId]
+            ? { ...role, modules: { ...role.modules, ...(savedPerms[role.roleId] as Record<string, boolean>) } }
+            : role
+        )
+      );
+    }
+  }, [store.rbacConfig?.updatedAt]);
+
+  const persistRbacSnapshot = (nextModules: typeof modules, nextPerms: RolePermission[]) => {
+    const enabledModules: Record<string, boolean> = {};
+    nextModules.forEach((m) => {
+      enabledModules[m.id] = m.enabled;
+    });
+    const permMap: Record<string, Record<string, boolean>> = {};
+    nextPerms.forEach((r) => {
+      permMap[r.roleId] = { ...r.modules };
+    });
+    store.saveRbacConfig({ enabledModules, permissions: permMap });
+  };
+
   const showNotification = (text: string, type: 'success' | 'info' | 'error' = 'success') => {
     setStatusMessage({ text, type });
     setTimeout(() => setStatusMessage(null), 4000);
   };
 
   const handleToggleModule = (id: string) => {
-    setModules((prev) =>
-      prev.map((m) => (m.id === id ? { ...m, enabled: !m.enabled } : m))
-    );
-    showNotification('Configuração do módulo atualizada com sucesso!', 'info');
+    setModules((prev) => {
+      const next = prev.map((m) => (m.id === id ? { ...m, enabled: !m.enabled } : m));
+      persistRbacSnapshot(next, permissions);
+      return next;
+    });
+    showNotification('Configuração do módulo salva e sincronizada!', 'success');
   };
 
   const handleTogglePermission = (roleId: string, moduleId: string) => {
-    setPermissions((prev) =>
-      prev.map((role) => {
+    if (roleId === 'master') {
+      showNotification('O perfil Master mantém acesso integral por segurança.', 'info');
+      return;
+    }
+    setPermissions((prev) => {
+      const next = prev.map((role) => {
         if (role.roleId === roleId) {
           return {
             ...role,
@@ -389,9 +426,11 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
           };
         }
         return role;
-      })
-    );
-    showNotification('Permissão de acesso atualizada para este perfil.', 'info');
+      });
+      persistRbacSnapshot(modules, next);
+      return next;
+    });
+    showNotification('Permissão de acesso salva na nuvem para este perfil!', 'success');
   };
 
   // Database operations
@@ -650,7 +689,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
             <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/30 text-indigo-300 border border-indigo-400/30 uppercase tracking-wider flex items-center gap-1">
               <Settings className="w-3 h-3" /> Configurações Gerais
             </span>
-            <span className="text-slate-400 text-xs">• LearnUp System</span>
+            <span className="text-slate-400 text-xs">• GUIE System</span>
           </div>
           <h1 className="text-2xl font-black tracking-tight mt-1 flex items-center gap-2">
             Painel de Configurações do Sistema
@@ -874,8 +913,8 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
             </div>
             <button
               onClick={() => {
-                setPermissions((prev) =>
-                  prev.map((role) => ({
+                setPermissions((prev) => {
+                  const next = prev.map((role) => ({
                     ...role,
                     modules: {
                       secretaria: true,
@@ -887,9 +926,11 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                       aluno: true,
                       familia: true,
                     },
-                  }))
-                );
-                showNotification('Matriz liberada: Acesso total concedido para todos os cargos.');
+                  }));
+                  persistRbacSnapshot(modules, next);
+                  return next;
+                });
+                showNotification('Matriz liberada e salva na nuvem para todos os cargos.');
               }}
               className="px-3 py-1.5 bg-indigo-600 text-white font-semibold rounded-xl text-xs hover:bg-indigo-700 transition"
             >
@@ -1781,6 +1822,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
           inviteLinks={store.inviteLinks || []}
           students={store.students}
           teachers={store.teachers}
+          colaboradores={store.colaboradores}
           schoolName={store.schoolInfo.name}
           onUpdateAuthCollections={(payload) => store.setAuthCollections(payload, true)}
           onNotify={(text, type) => showNotification(text, type || 'info')}

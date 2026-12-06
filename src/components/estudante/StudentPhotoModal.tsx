@@ -3,6 +3,7 @@ import { Camera, Upload, QrCode, X, Check, Smartphone, Video, Link as LinkIcon, 
 import { toast } from 'sonner';
 import { saveMediaOfflineFirst } from '../../services/offlineStorage';
 import { ResolvedImage } from '../shared/ResolvedImage';
+import { openFrontCameraStream } from '../../utils/camera';
 
 interface Props {
   currentPhoto?: string;
@@ -40,16 +41,23 @@ export function StudentPhotoModal({ currentPhoto, initialTab = 'webcam', onSaveP
     };
   }, [activeTab]);
 
+  useEffect(() => {
+    if (activeTab === 'webcam' && stream && videoRef.current) {
+      if (videoRef.current.srcObject !== stream) {
+        videoRef.current.srcObject = stream;
+      }
+      videoRef.current.play().catch(() => {});
+    }
+  }, [activeTab, stream, cameraError]);
+
   const startCamera = async () => {
     try {
       setCameraError(false);
-      const mediaStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
-        audio: false,
-      });
+      const { stream: mediaStream } = await openFrontCameraStream();
       setStream(mediaStream);
       if (videoRef.current) {
         videoRef.current.srcObject = mediaStream;
+        videoRef.current.play().catch(() => {});
       }
     } catch (err) {
       console.error('Webcam error:', err);
@@ -61,6 +69,9 @@ export function StudentPhotoModal({ currentPhoto, initialTab = 'webcam', onSaveP
     if (stream) {
       stream.getTracks().forEach((track) => track.stop());
       setStream(null);
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
     }
   };
 

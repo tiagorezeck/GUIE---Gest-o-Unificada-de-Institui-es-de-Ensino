@@ -1,4 +1,5 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
+import { toast } from 'sonner';
 import {
   X,
   Mic,
@@ -119,7 +120,7 @@ export function CarlosLaunchModal({
     const SpeechRecognitionClass = windowWithSpeech.SpeechRecognition || windowWithSpeech.webkitSpeechRecognition;
 
     if (!SpeechRecognitionClass) {
-      alert('Reconhecimento de voz não suportado neste navegador. Utilize o Google Chrome.');
+      toast.info('Reconhecimento de voz não suportado neste navegador. Utilize o Google Chrome.');
       return;
     }
 
@@ -157,7 +158,7 @@ export function CarlosLaunchModal({
 
   const handleAnalyze = () => {
     if (!inputText.trim()) {
-      alert('Por favor, digite ou dite o seu lançamento antes de analisar.');
+      toast.warning('Por favor, digite ou dite o seu lançamento antes de analisar.');
       return;
     }
 
@@ -205,7 +206,7 @@ export function CarlosLaunchModal({
 
   const handleSave = () => {
     if (!draft.description.trim() || draft.amount <= 0) {
-      alert('Preencha a descrição e o valor do lançamento.');
+      toast.warning('Preencha a descrição e o valor do lançamento.');
       return;
     }
 

@@ -25,6 +25,7 @@ import {
   Contract,
   ContractTemplate,
   SchoolRepresentative,
+  DefaultWitness,
 } from '../../types';
 import { SecretariaDashboardTab } from './tabs/SecretariaDashboardTab';
 import { StudentsTab } from './tabs/StudentsTab';
@@ -50,7 +51,18 @@ interface Props {
   notificationLogs?: NotificationLog[];
   contractTemplates?: ContractTemplate[];
   representatives?: SchoolRepresentative[];
-  onAddStudent: (data: Omit<Student, 'id' | 'academicHistory'>) => Student;
+  defaultWitnesses?: DefaultWitness[];
+  onRandomizeWitnesses?: () => DefaultWitness[];
+  onAddStudent: (
+    data: Omit<Student, 'id' | 'academicHistory'>,
+    options?: {
+      skipAutoContract?: boolean;
+      skipAutoBillets?: boolean;
+      installments?: number;
+      enrollmentFee?: number;
+      paymentMethod?: string;
+    }
+  ) => Student;
   onUpdateStudent: (id: string, updates: Partial<Student>) => void;
   onDeleteStudent: (id: string) => void;
   onAddClass: (classData: Omit<ClassItem, 'id' | 'enrolledStudentIds'>) => ClassItem;
@@ -92,6 +104,8 @@ export const Secretaria: React.FC<Props> = ({
   notificationLogs = [],
   contractTemplates = [],
   representatives = [],
+  defaultWitnesses = [],
+  onRandomizeWitnesses,
   onAddStudent,
   onUpdateStudent,
   onDeleteStudent,
@@ -230,6 +244,8 @@ export const Secretaria: React.FC<Props> = ({
             schoolInfo={schoolInfo}
             contractTemplates={contractTemplates}
             representatives={representatives}
+            defaultWitnesses={defaultWitnesses}
+            onRandomizeWitnesses={onRandomizeWitnesses}
             initialPreEnrollment={preEnrollmentForEnrollment}
             onAddStudent={onAddStudent}
             onSuccess={(newStudent) => {

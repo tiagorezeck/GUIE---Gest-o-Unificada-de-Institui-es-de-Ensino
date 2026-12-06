@@ -104,7 +104,7 @@ export const PORTAL_APPS: PortalAppMeta[] = [
   {
     key: 'sistema',
     title: 'Sistema Completo (Administração)',
-    shortName: 'LearnUp App',
+    shortName: 'GUIE App',
     route: '/',
     description: 'Acesso completo integrado a todos os módulos da escola.',
     themeColor: '#0f172a',

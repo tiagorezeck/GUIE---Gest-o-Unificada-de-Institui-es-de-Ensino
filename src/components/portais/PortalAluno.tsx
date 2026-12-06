@@ -1195,9 +1195,9 @@ export const PortalAluno: React.FC<Props> = ({
             <div className="p-8 space-y-6 text-slate-800 bg-slate-50/50">
               <div className="text-center border-b pb-4">
                 <h2 className="text-lg font-bold text-slate-900 uppercase tracking-wide">
-                  LearnUp Idiomas & Cursos Livres
+                  Secretaria Escolar — GUIE
                 </h2>
-                <p className="text-xs text-slate-500">Secretaria Escolar Geral • CNPJ 18.942.312/0001-45</p>
+                <p className="text-xs text-slate-500">Secretaria Escolar Geral • Documento Digital</p>
                 <div className="mt-4 inline-block px-3 py-1 bg-emerald-100 text-emerald-900 font-bold rounded-lg text-xs">
                   {previewDoc.docType}
                 </div>

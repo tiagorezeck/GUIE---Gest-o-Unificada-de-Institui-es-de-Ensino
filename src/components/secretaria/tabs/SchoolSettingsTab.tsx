@@ -17,6 +17,7 @@ import {
 import { toast } from 'sonner';
 import { saveMediaOfflineFirst } from '../../../services/offlineStorage';
 import { ResolvedImage } from '../../shared/ResolvedImage';
+import { ConfirmDialog } from '../../shared/ConfirmDialog';
 
 interface Props {
   courses: Course[];
@@ -45,6 +46,12 @@ export const SchoolSettingsTab: React.FC<Props> = ({
 }) => {
   // Add Course form state
   const [showCourseModal, setShowCourseModal] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    open: boolean;
+    title: string;
+    message: string;
+    onConfirm: () => void;
+  }>({ open: false, title: '', message: '', onConfirm: () => {} });
   const [courseName, setCourseName] = useState('');
   const [courseLevel, setCourseLevel] = useState('Iniciante');
   const [monthlyFee, setMonthlyFee] = useState(290);
@@ -374,9 +381,15 @@ export const SchoolSettingsTab: React.FC<Props> = ({
                     </button>
                     <button
                       onClick={() => {
-                        if (window.confirm(`Excluir o curso ${course.name}?`)) {
-                          onDeleteCourse(course.id);
-                        }
+                        setConfirmState({
+                          open: true,
+                          title: 'Excluir curso',
+                          message: `Deseja excluir o curso "${course.name}"?`,
+                          onConfirm: () => {
+                            onDeleteCourse(course.id);
+                            setConfirmState((prev) => ({ ...prev, open: false }));
+                          },
+                        });
                       }}
                       className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition"
                       title="Excluir Curso"
@@ -453,9 +466,15 @@ export const SchoolSettingsTab: React.FC<Props> = ({
                     </button>
                     <button
                       onClick={() => {
-                        if (window.confirm(`Excluir a sala ${room.name}?`)) {
-                          onDeleteRoom(room.id);
-                        }
+                        setConfirmState({
+                          open: true,
+                          title: 'Excluir sala',
+                          message: `Deseja excluir a sala "${room.name}"?`,
+                          onConfirm: () => {
+                            onDeleteRoom(room.id);
+                            setConfirmState((prev) => ({ ...prev, open: false }));
+                          },
+                        });
                       }}
                       className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition"
                       title="Excluir Sala"
@@ -797,6 +816,15 @@ export const SchoolSettingsTab: React.FC<Props> = ({
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={confirmState.open}
+        title={confirmState.title}
+        message={confirmState.message}
+        confirmLabel="Excluir"
+        variant="danger"
+        onConfirm={confirmState.onConfirm}
+        onCancel={() => setConfirmState((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 };

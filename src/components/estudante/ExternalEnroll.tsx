@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { toast } from 'sonner';
 import { Course, SchoolInfo, PreEnrollment } from '../../types';
 import {
   School,
@@ -19,7 +20,9 @@ import {
 interface Props {
   courses: Course[];
   schoolInfo: SchoolInfo;
-  onSubmitEnrollment: (data: Omit<PreEnrollment, 'id' | 'createdAt' | 'status'>) => PreEnrollment;
+  onSubmitEnrollment: (
+    data: Omit<PreEnrollment, 'id' | 'createdAt' | 'status'>
+  ) => PreEnrollment | Promise<{ ok: boolean; preEnrollment?: PreEnrollment; error?: string }>;
   onBackToSystem: () => void;
 }
 
@@ -40,31 +43,48 @@ export const ExternalEnroll: React.FC<Props> = ({
   const [preferredShift, setPreferredShift] = useState<'Manhã' | 'Tarde' | 'Noite' | 'Sábado'>('Noite');
   const [comments, setComments] = useState('');
   const [termsAccepted, setTermsAccepted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const [submittedProtocol, setSubmittedProtocol] = useState<string | null>(null);
 
   const selectedCourse = courses.find((c) => c.id === courseId) || courses[0];
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!termsAccepted) {
-      alert('Por favor, confirme o aceite dos termos para prosseguir.');
+      toast.error('Por favor, confirme o aceite dos termos para prosseguir.');
+      return;
+    }
+    if (!selectedCourse) {
+      toast.error('Selecione um curso válido para enviar a pré-matrícula.');
       return;
     }
 
-    const pre = onSubmitEnrollment({
-      studentName,
-      cpf: cpf || '000.000.000-00',
-      birthDate,
-      email,
-      phone,
-      courseId: selectedCourse.id,
-      courseName: selectedCourse.name,
-      preferredShift,
-      comments,
-    });
-
-    setSubmittedProtocol('MATR-' + Math.floor(100000 + Math.random() * 900000));
+    setSubmitting(true);
+    try {
+      const result = await Promise.resolve(
+        onSubmitEnrollment({
+          studentName: studentName.trim(),
+          cpf: cpf.trim(),
+          birthDate,
+          email: email.trim(),
+          phone: phone.trim(),
+          courseId: selectedCourse.id,
+          courseName: selectedCourse.name,
+          preferredShift,
+          comments: comments.trim(),
+        })
+      );
+      if (result && typeof result === 'object' && 'ok' in result && !result.ok) {
+        toast.error(result.error || 'Não foi possível enviar a pré-matrícula.');
+        return;
+      }
+      setSubmittedProtocol('MATR-' + Math.floor(100000 + Math.random() * 900000));
+    } catch {
+      toast.error('Erro de conexão ao enviar sua pré-matrícula. Tente novamente.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -410,11 +430,11 @@ export const ExternalEnroll: React.FC<Props> = ({
                     </button>
                     <button
                       type="submit"
-                      disabled={!termsAccepted}
+                      disabled={!termsAccepted || submitting}
                       className="px-8 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-extrabold flex items-center space-x-2 shadow-lg hover:shadow-emerald-600/25 transition"
                     >
                       <CheckCircle className="w-5 h-5" />
-                      <span>Finalizar Inscrição Online</span>
+                      <span>{submitting ? 'Enviando Inscrição...' : 'Finalizar Inscrição Online'}</span>
                     </button>
                   </div>
                 </form>

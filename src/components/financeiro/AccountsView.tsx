@@ -17,6 +17,7 @@ import {
   Copy,
   ExternalLink,
 } from 'lucide-react';
+import { ConfirmDialog } from '../shared/ConfirmDialog';
 
 interface Props {
   accounts: FinancialAccount[];
@@ -42,6 +43,7 @@ export const AccountsView: React.FC<Props> = ({
   const [filterType, setFilterType] = useState<string>('todos');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<FinancialAccount | null>(null);
+  const [accountPendingDelete, setAccountPendingDelete] = useState<FinancialAccount | null>(null);
 
   // Form states
   const [name, setName] = useState('');
@@ -327,11 +329,7 @@ export const AccountsView: React.FC<Props> = ({
                       <Edit2 size={13} />
                     </button>
                     <button
-                      onClick={() => {
-                        if (window.confirm(`Deseja remover a conta "${acc.nome || acc.label}"?`)) {
-                          onRemoveAccount(acc.id);
-                        }
-                      }}
+                      onClick={() => setAccountPendingDelete(acc)}
                       className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
                       title="Remover Conta"
                     >
@@ -578,6 +576,22 @@ export const AccountsView: React.FC<Props> = ({
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(accountPendingDelete)}
+        title="Remover conta financeira"
+        message={
+          accountPendingDelete
+            ? `Deseja remover a conta "${accountPendingDelete.nome || accountPendingDelete.label}"?`
+            : ''
+        }
+        confirmLabel="Remover"
+        variant="danger"
+        onConfirm={() => {
+          if (accountPendingDelete) onRemoveAccount(accountPendingDelete.id);
+          setAccountPendingDelete(null);
+        }}
+        onCancel={() => setAccountPendingDelete(null)}
+      />
     </div>
   );
 };

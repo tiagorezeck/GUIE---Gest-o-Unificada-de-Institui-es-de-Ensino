@@ -65,9 +65,9 @@ export const SecretariaDigitalTab: React.FC<Props> = ({
 
   const handleNotifyStudentWhatsApp = (req: DocumentRequest) => {
     const student = students.find((s) => s.id === req.studentId);
-    const phone = student?.phone || '(11) 98123-4567';
+    const phone = student?.phone || '';
     const email = student?.email || '';
-    const message = `Olá ${req.studentName}, informamos que sua solicitação de "${req.docType}" na Secretaria da LearnUp Idiomas foi atualizada para "${req.status}". ${
+    const message = `Olá ${req.studentName}, informamos que sua solicitação de "${req.docType}" na Secretaria Escolar foi atualizada para "${req.status}". ${
       req.status === 'Disponível'
         ? 'O documento já está pronto para download ou retirada com autenticação digital.'
         : 'Estamos processando seu documento com agilidade.'
@@ -456,9 +456,9 @@ export const SecretariaDigitalTab: React.FC<Props> = ({
             <div className="p-8 space-y-6 text-slate-800 bg-slate-50/50">
               <div className="text-center border-b pb-4">
                 <h2 className="text-lg font-bold text-slate-900 uppercase tracking-wide">
-                  LearnUp Idiomas & Cursos Livres
+                  Secretaria Escolar — GUIE
                 </h2>
-                <p className="text-xs text-slate-500">Secretaria Escolar Geral • CNPJ 18.942.312/0001-45</p>
+                <p className="text-xs text-slate-500">Secretaria Escolar Geral • Documento Digital Autenticado</p>
                 <div className="mt-4 inline-block px-3 py-1 bg-indigo-100 text-indigo-900 font-bold rounded-lg text-xs">
                   {previewDoc.docType}
                 </div>

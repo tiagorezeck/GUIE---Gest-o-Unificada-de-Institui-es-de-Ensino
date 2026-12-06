@@ -7,6 +7,7 @@ import {
   FileText,
   KeyRound,
   Lock,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -19,6 +20,7 @@ import {
   MANDATORY_CONSENT_TEXT,
   triggerBlobDownload,
 } from '../../utils/guieSignPdf';
+import { openFrontCameraStream } from '../../utils/camera';
 import { Contract, GuieSignContractRecord, SchoolInfo } from '../../types';
 
 const PHOTO_AUTH_TEXT =
@@ -48,6 +50,8 @@ export const MobileSignPage: React.FC<Props> = ({ token }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraLoading, setCameraLoading] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
   const [cameraError, setCameraError] = useState('');
   const [photoAuthAccepted, setPhotoAuthAccepted] = useState(true);
   const [photoDataUrl, setPhotoDataUrl] = useState('');
@@ -69,8 +73,29 @@ export const MobileSignPage: React.FC<Props> = ({ token }) => {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
     setCameraActive(false);
+    setVideoReady(false);
   };
+
+  useEffect(() => {
+    if (
+      cameraActive &&
+      streamRef.current &&
+      step === 'selfie' &&
+      !photoDataUrl &&
+      !photoExceptionMode &&
+      videoRef.current
+    ) {
+      const video = videoRef.current;
+      if (video.srcObject !== streamRef.current) {
+        video.srcObject = streamRef.current;
+      }
+      video.play().catch(() => {});
+    }
+  }, [cameraActive, step, photoDataUrl, photoExceptionMode]);
 
   useEffect(() => {
     let active = true;
@@ -103,36 +128,31 @@ export const MobileSignPage: React.FC<Props> = ({ token }) => {
   const startFrontCamera = async () => {
     setCameraError('');
     setPhotoExceptionMode(false);
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError('Navegador sem suporte à câmera frontal.');
-      setPhotoExceptionMode(true);
-      return;
-    }
+    setCameraLoading(true);
+    setVideoReady(false);
     try {
       stopCamera();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      });
+      const { stream } = await openFrontCameraStream();
       streamRef.current = stream;
       setCameraActive(true);
-      setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(() => {});
-        }
-      }, 60);
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        videoRef.current.play().catch(() => {});
+      }
     } catch (err: any) {
       setCameraError(err?.message || 'Permissão negada ou câmera indisponível.');
       setPhotoExceptionMode(true);
+    } finally {
+      setCameraLoading(false);
     }
   };
 
   const captureSelfie = () => {
     if (!videoRef.current) return;
     const video = videoRef.current;
-    const w = Math.min(480, video.videoWidth || 480);
-    const ratio = (video.videoHeight || 360) / (video.videoWidth || 480);
+    if (!video.videoWidth || !video.videoHeight) return;
+    const w = Math.min(480, video.videoWidth);
+    const ratio = video.videoHeight / video.videoWidth;
     const h = Math.round(w * ratio);
     const canvas = document.createElement('canvas');
     canvas.width = w;
@@ -225,6 +245,7 @@ export const MobileSignPage: React.FC<Props> = ({ token }) => {
         state: snap.schoolInfo?.state || '',
         directorName: snap.schoolInfo?.directorName || '',
         pedagogicalCoordinator: '',
+        logoUrl: snap.schoolInfo?.logoUrl,
       };
 
       const vCode = `GUIE-SIGN-${Math.random().toString(16).slice(2, 6).toUpperCase()}-${Math.random()
@@ -507,18 +528,31 @@ export const MobileSignPage: React.FC<Props> = ({ token }) => {
               <div className="bg-slate-900 rounded-2xl p-3 flex flex-col items-center space-y-3">
                 {!photoDataUrl ? (
                   <>
-                    <video
-                      ref={videoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      className="w-full rounded-xl bg-black aspect-[4/3] object-cover"
-                    />
+                    <div className="relative w-full">
+                      <video
+                        ref={videoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        onLoadedMetadata={() => {
+                          setVideoReady(true);
+                          videoRef.current?.play().catch(() => {});
+                        }}
+                        onCanPlay={() => setVideoReady(true)}
+                        className="w-full rounded-xl bg-black aspect-[4/3] object-cover"
+                      />
+                      {(cameraLoading || (cameraActive && !videoReady)) && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/70 rounded-xl text-white text-xs font-semibold gap-2">
+                          <RefreshCw className="w-5 h-5 animate-spin text-indigo-400" />
+                          <span>Abrindo câmera...</span>
+                        </div>
+                      )}
+                    </div>
                     <button
                       type="button"
-                      disabled={!cameraActive || !photoAuthAccepted}
+                      disabled={!cameraActive || !videoReady || !photoAuthAccepted}
                       onClick={captureSelfie}
-                      className="w-full min-h-[48px] bg-emerald-600 text-white rounded-xl text-sm font-extrabold"
+                      className="w-full min-h-[48px] bg-emerald-600 disabled:opacity-50 text-white rounded-xl text-sm font-extrabold"
                     >
                       Capturar Fotografia Atual
                     </button>

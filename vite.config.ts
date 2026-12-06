@@ -24,8 +24,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Sistema Escolar - LearnUp',
-          short_name: 'LearnUp',
+          name: 'GUIE - Sistema Escolar',
+          short_name: 'GUIE',
           description:
             'Sistema completo de gestão escolar com modo offline, sincronização Google Drive & Sheets, secretaria, financeiro e portal do aluno.',
           theme_color: '#0f172a',

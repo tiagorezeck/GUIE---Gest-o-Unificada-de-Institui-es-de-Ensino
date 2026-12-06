@@ -22,6 +22,7 @@ import {
 import { MarketingCampaign, Course, Lead } from '../../types';
 
 interface Props {
+  schoolName?: string;
   campaigns: MarketingCampaign[];
   courses: Course[];
   leads: Lead[];
@@ -32,6 +33,7 @@ interface Props {
 }
 
 export const Marketing: React.FC<Props> = ({
+  schoolName = 'GUIE',
   campaigns,
   courses,
   leads,
@@ -59,10 +61,11 @@ export const Marketing: React.FC<Props> = ({
   const [genCourse, setGenCourse] = useState('todos');
 
   // Broadcast state
+  const openLeadsCount = leads.length;
   const [broadcastChannel, setBroadcastChannel] = useState<'WhatsApp' | 'Email'>('WhatsApp');
-  const [broadcastTarget, setBroadcastTarget] = useState('Todos os Leads em Aberto (4 contatos)');
+  const [broadcastTarget, setBroadcastTarget] = useState(`Todos os Leads Cadastrados (${openLeadsCount} contatos)`);
   const [broadcastMessage, setBroadcastMessage] = useState(
-    '🚀 Oferta Especial LearnUp: Faça sua matrícula esta semana e ganhe 100% de isenção na taxa de inscrição + material didático do 1º semestre!'
+    `🚀 Oferta Especial ${schoolName}: Faça sua matrícula esta semana e ganhe 100% de isenção na taxa de inscrição + material didático do 1º semestre!`
   );
   const [broadcastSuccess, setBroadcastSuccess] = useState(false);
 
@@ -431,19 +434,26 @@ export const Marketing: React.FC<Props> = ({
       {/* TAB 3: BULK BROADCAST */}
       {activeTab === 'disparador' && (
         <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xs space-y-5 w-full">
-          <div>
-            <h3 className="font-bold text-sm text-slate-900">
-              Disparador de Campanhas em Massa
-            </h3>
-            <p className="text-xs text-slate-500 mt-1">
-              Envie comunicados de re-matrícula, descontos relâmpago e avisos de novas turmas para listas de leads e contatos cadastrados.
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-bold text-sm text-slate-900">
+                  Disparador de Campanhas em Massa
+                </h3>
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                  Modo Registro / Simulação
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-1">
+                Prepare comunicados de rematrícula, descontos e avisos de novas turmas. Esta ferramenta registra a campanha no histórico interno e não envia mensagens automáticas em massa sem integração oficial (API WhatsApp/SMTP).
+              </p>
+            </div>
           </div>
 
           {broadcastSuccess && (
             <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs flex items-center space-x-2">
               <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>Disparo simulado com sucesso! As mensagens foram registradas no log da Secretaria.</span>
+              <span>Campanha registrada no histórico interno (modo simulação — nenhum disparo externo foi realizado).</span>
             </div>
           )}
 
@@ -490,8 +500,8 @@ export const Marketing: React.FC<Props> = ({
                   onChange={(e) => setBroadcastTarget(e.target.value)}
                   className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-1 focus:ring-purple-500"
                 >
-                  <option value="Todos os Leads em Aberto (4 contatos)">
-                    Todos os Leads em Aberto (4 contatos)
+                  <option value={`Todos os Leads Cadastrados (${openLeadsCount} contatos)`}>
+                    Todos os Leads Cadastrados ({openLeadsCount} contatos)
                   </option>
                   <option value="Leads na Etapa de Proposta">
                     Leads na Etapa de Proposta / Negociação
@@ -533,7 +543,7 @@ export const Marketing: React.FC<Props> = ({
                 {[
                   {
                     label: 'Volta às Aulas 100% Isenção',
-                    msg: '🚀 Oferta Especial LearnUp: Faça sua matrícula esta semana e ganhe 100% de isenção na taxa de inscrição + material didático do 1º semestre!',
+                    msg: `🚀 Oferta Especial ${schoolName}: Faça sua matrícula esta semana e ganhe 100% de isenção na taxa de inscrição + material didático do 1º semestre!`,
                   },
                   {
                     label: 'Indique um Amigo (20% OFF)',
@@ -562,7 +572,7 @@ export const Marketing: React.FC<Props> = ({
                 className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold text-xs shadow transition flex items-center space-x-2"
               >
                 <Send className="w-4 h-4" />
-                <span>Disparar Campanha</span>
+                <span>Registrar Campanha</span>
               </button>
             </div>
           </form>
