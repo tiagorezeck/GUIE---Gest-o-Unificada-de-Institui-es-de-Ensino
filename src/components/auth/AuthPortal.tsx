@@ -22,6 +22,8 @@ import {
   ChevronDown,
   ChevronUp,
   Zap,
+  Database,
+  Code2,
 } from 'lucide-react';
 import { SchoolInfo, UserAccount, UserProfile } from '../../types';
 import {
@@ -36,6 +38,8 @@ import {
 } from '../../services/authService';
 import { PortalAppKey, getPortalAppMeta } from '../../utils/portalApps';
 import { PortalAppsInstallerSection } from '../pwa/PortalAppsInstallerSection';
+import { getEffectiveDriveUrl } from '../../services/driveDatabase';
+import { DatabaseInstallerModal } from './DatabaseInstallerModal';
 
 interface AuthPortalProps {
   schoolInfo: SchoolInfo;
@@ -123,6 +127,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [accessNotes, setAccessNotes] = useState('');
   const [inviteCode, setInviteCode] = useState(initialInviteCode);
   const [showPortalApps, setShowPortalApps] = useState(false);
+  const [showDbInstaller, setShowDbInstaller] = useState(false);
+  const [localDriveUrl, setLocalDriveUrl] = useState<string>(() => getEffectiveDriveUrl());
+
+  const isDatabaseInstalled = Boolean(
+    authStatus?.driveConnected || gasLinkedFromUrl || localDriveUrl
+  );
 
   const [showPassword, setShowPassword] = useState(false);
   const [rememberDevice, setRememberDevice] = useState(true);
@@ -390,21 +400,56 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               </p>
             </div>
 
-            {/* Connection Status Block */}
-            <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2 text-xs">
-              <div className="flex items-center gap-2 text-emerald-400 font-semibold">
-                <Cloud className="w-4 h-4 shrink-0" />
+            {/* Connection Status / Database Installer Block */}
+            <div
+              className={`p-3.5 rounded-xl border space-y-2.5 text-xs ${
+                isDatabaseInstalled
+                  ? 'bg-slate-950/70 border-slate-800'
+                  : 'bg-amber-500/10 border-amber-400/35'
+              }`}
+            >
+              <div
+                className={`flex items-center gap-2 font-semibold ${
+                  isDatabaseInstalled ? 'text-emerald-400' : 'text-amber-300'
+                }`}
+              >
+                {isDatabaseInstalled ? (
+                  <Cloud className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Database className="w-4 h-4 shrink-0" />
+                )}
                 <span>
-                  {authStatus?.driveConnected || gasLinkedFromUrl
+                  {isDatabaseInstalled
                     ? 'Sincronizado com Google Sheets & Drive'
-                    : 'Base Local Pronta para Uso'}
+                    : 'Banco de Dados Não Instalado'}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                {authStatus?.driveConnected || gasLinkedFromUrl
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                {isDatabaseInstalled
                   ? 'Usuários, aprovações, notas, contratos e apostilas são sincronizados automaticamente com a nuvem da escola.'
-                  : 'Após entrar como Administrador, você pode conectar o Google Apps Script em Configurações > Dados.'}
+                  : 'Conecte sua conta Google com o Apps Script para criar automaticamente a planilha, as pastas no Drive e sincronizar vários dispositivos.'}
               </p>
+              {!isDatabaseInstalled && (
+                <div className="pt-1 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowDbInstaller(true)}
+                    className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition"
+                  >
+                    <Code2 className="w-4 h-4" />
+                    <span>Instalar Sistema & Ver Código</span>
+                  </button>
+                  <a
+                    href="https://script.new"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-1.5 px-3 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-[11px] flex items-center justify-center gap-1.5 transition"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Abrir Google Apps Script (script.new)</span>
+                  </a>
+                </div>
+              )}
             </div>
           </div>
 
@@ -434,6 +479,35 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
             </div>
           ) : (
             <div className="space-y-5">
+              {/* Banner rápido de instalação quando o banco de dados ainda não está conectado */}
+              {!isDatabaseInstalled && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 mt-0.5">
+                      <Database className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-amber-950">
+                        Primeira instalação? Conecte o banco de dados
+                      </p>
+                      <p className="text-[11px] text-amber-800 leading-snug mt-0.5">
+                        Abra o código do Google Apps Script, publique no seu Google Drive e cole o link <code className="font-mono">/exec</code>.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowDbInstaller(true)}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs transition whitespace-nowrap"
+                    >
+                      <Code2 className="w-3.5 h-3.5" />
+                      <span>Instalar agora</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Mode Switcher: Entrar / Cadastrar sempre visíveis */}
               {mode !== 'pending_sent' && (
                 <div className="grid grid-cols-2 p-1 bg-slate-100 rounded-xl border border-slate-200">
@@ -1088,6 +1162,16 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       <footer className="text-center text-[11px] text-slate-500 pt-4">
         {schoolInfo.name} • Acesso protegido com criptografia de senha e aprovação de primeiro acesso
       </footer>
+
+      <DatabaseInstallerModal
+        open={showDbInstaller}
+        requiresAdminPasscode={Boolean(authStatus?.requiresAdminPasscode)}
+        onClose={() => setShowDbInstaller(false)}
+        onInstalled={async () => {
+          setLocalDriveUrl(getEffectiveDriveUrl());
+          await onRefreshStatus(inviteCode);
+        }}
+      />
     </div>
   );
 };

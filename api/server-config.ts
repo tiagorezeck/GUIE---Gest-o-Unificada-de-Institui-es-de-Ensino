@@ -1,10 +1,24 @@
+import crypto from 'crypto';
 import {
+  forwardToGoogleAppsScript,
   maskSecretUrl,
   resolveEffectiveServerConfig,
   validateGasUrl,
   writeLocalServerConfig,
 } from './_driveUtils';
-import { applySameOriginCors, verifyRequestSession } from './_sessionUtils';
+import {
+  applySameOriginCors,
+  checkRateLimit,
+  getClientIpAddress,
+  verifyRequestSession,
+} from './_sessionUtils';
+
+function safeCompareSecret(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 export default async function handler(req: any, res: any) {
   const originAllowed = applySameOriginCors(req, res, 'GET, POST, OPTIONS');
@@ -29,22 +43,110 @@ export default async function handler(req: any, res: any) {
     if (!originAllowed) {
       return res.status(403).json({ status: 'error', message: 'Origem não autorizada.' });
     }
-    const session = verifyRequestSession(req);
-    if (!session) {
-      return res.status(401).json({ status: 'unauthorized', message: 'Autenticação necessária.' });
-    }
-    if (session.role !== 'master') {
-      return res.status(403).json({
+
+    const ip = getClientIpAddress(req);
+    const rl = checkRateLimit(`server-config:${ip}`, 20, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      return res.status(429).json({
         status: 'error',
-        message: 'Apenas administradores podem alterar a configuração do servidor.',
+        message: `Muitas tentativas. Aguarde ${rl.retryAfterSec}s para tentar novamente.`,
       });
     }
 
     try {
       const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
-      const nextUrl = body.webappUrl !== undefined ? String(body.webappUrl).trim() : undefined;
+      const session = verifyRequestSession(req);
+      const effective = resolveEffectiveServerConfig();
+      const isAlreadyConfigured = Boolean(effective.webappUrl);
+      const isBootstrapRequest = body.bootstrapInstall === true && !isAlreadyConfigured;
 
-      if (nextUrl) {
+      if (!session && !isBootstrapRequest) {
+        return res.status(401).json({
+          status: 'unauthorized',
+          message: isAlreadyConfigured
+            ? 'Sistema já instalado. Entre como Administrador para alterar a configuração.'
+            : 'Autenticação necessária.',
+        });
+      }
+
+      if (session && session.role !== 'master') {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Apenas administradores podem alterar a configuração do servidor.',
+        });
+      }
+
+      const nextUrl = body.webappUrl !== undefined ? String(body.webappUrl).trim() : undefined;
+      const nextToken = body.apiToken !== undefined ? String(body.apiToken).trim() : undefined;
+
+      // First-time unauthenticated bootstrap test (ping only, no mutation)
+      if (isBootstrapRequest && body.action === 'test_bootstrap') {
+        const check = validateGasUrl(nextUrl || '');
+        if (!check.valid) {
+          return res.status(400).json({ status: 'error', message: check.error });
+        }
+        const ping = await forwardToGoogleAppsScript({
+          targetUrl: check.normalizedUrl,
+          action: 'ping',
+          apiToken: nextToken || undefined,
+        });
+        if (ping.status >= 400 || ping.body?.status === 'error' || ping.body?.status === 'unauthorized') {
+          return res.status(ping.status >= 400 ? ping.status : 502).json({
+            status: 'error',
+            message:
+              String(ping.body?.message || '') ||
+              'Não foi possível conectar ao Google Apps Script. Verifique a URL (/exec), permissões e token.',
+          });
+        }
+        return res.status(200).json({
+          status: 'success',
+          message: 'Conexão validada com sucesso! Pasta do Drive e planilha verificadas.',
+          normalizedUrl: check.normalizedUrl,
+          version: ping.body?.version,
+          hasDatabase: Boolean(ping.body?.hasDatabase),
+          securedWithToken: Boolean(ping.body?.securedWithToken),
+          spreadsheetName: ping.body?.spreadsheetName,
+          spreadsheetUrl: ping.body?.spreadsheetUrl,
+          spreadsheetId: ping.body?.spreadsheetId,
+          exportXlsxUrl: ping.body?.exportXlsxUrl,
+          folders: ping.body?.folders,
+        });
+      }
+
+      // First-time unauthenticated bootstrap installation: require valid live Apps Script + optional ADMIN_PASSCODE
+      let pingMeta: Record<string, unknown> | null = null;
+      if (isBootstrapRequest && !session) {
+        const requiredPasscode = String(process.env.ADMIN_PASSCODE || '').trim();
+        if (requiredPasscode) {
+          const provided = String(body.passcode || '').trim();
+          if (!provided || !safeCompareSecret(provided, requiredPasscode)) {
+            return res.status(403).json({
+              status: 'error',
+              message: 'Código de instalação (ADMIN_PASSCODE) inválido ou não informado.',
+            });
+          }
+        }
+
+        const check = validateGasUrl(nextUrl || '');
+        if (!check.valid) {
+          return res.status(400).json({ status: 'error', message: check.error });
+        }
+
+        const ping = await forwardToGoogleAppsScript({
+          targetUrl: check.normalizedUrl,
+          action: 'ping',
+          apiToken: nextToken || undefined,
+        });
+        if (ping.status >= 400 || ping.body?.status === 'error' || ping.body?.status === 'unauthorized') {
+          return res.status(ping.status >= 400 ? ping.status : 502).json({
+            status: 'error',
+            message:
+              String(ping.body?.message || '') ||
+              'O link do Apps Script não respondeu corretamente. Verifique se publicou como App da Web (Qualquer pessoa).',
+          });
+        }
+        pingMeta = ping.body;
+      } else if (nextUrl) {
         const check = validateGasUrl(nextUrl);
         if (!check.valid) {
           return res.status(400).json({ status: 'error', message: check.error });
@@ -53,8 +155,8 @@ export default async function handler(req: any, res: any) {
 
       const { savedToFile, config } = writeLocalServerConfig({
         webappUrl: nextUrl,
-        apiToken: body.apiToken !== undefined ? String(body.apiToken) : undefined,
-        autoSync: body.autoSync !== undefined ? Boolean(body.autoSync) : undefined,
+        apiToken: nextToken,
+        autoSync: body.autoSync !== undefined ? Boolean(body.autoSync) : true,
       });
 
       return res.status(200).json({
@@ -62,9 +164,22 @@ export default async function handler(req: any, res: any) {
         persistedOnServer: savedToFile,
         configured: Boolean(config.webappUrl || process.env.GAS_WEBAPP_URL),
         hasToken: Boolean(config.apiToken || process.env.DRIVE_API_SECRET),
+        normalizedUrl: config.webappUrl,
+        ...(pingMeta
+          ? {
+              version: pingMeta.version,
+              hasDatabase: Boolean(pingMeta.hasDatabase),
+              securedWithToken: Boolean(pingMeta.securedWithToken),
+              spreadsheetName: pingMeta.spreadsheetName,
+              spreadsheetUrl: pingMeta.spreadsheetUrl,
+              spreadsheetId: pingMeta.spreadsheetId,
+              exportXlsxUrl: pingMeta.exportXlsxUrl,
+              folders: pingMeta.folders,
+            }
+          : {}),
         message: savedToFile
-          ? 'Configuração salva no servidor local.'
-          : 'Ambiente serverless (somente leitura): defina GAS_WEBAPP_URL e DRIVE_API_SECRET nas variáveis de ambiente da nuvem.',
+          ? 'Banco de dados conectado e salvo no servidor com sucesso!'
+          : 'Conexão validada neste dispositivo! Como este servidor é somente leitura, adicione também GAS_WEBAPP_URL nas variáveis de ambiente da nuvem para sincronizar todos os aparelhos.',
       });
     } catch (err: any) {
       return res.status(400).json({

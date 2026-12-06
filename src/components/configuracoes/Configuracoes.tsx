@@ -1881,7 +1881,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                 </div>
                 <div>
                   <h3 className="font-bold text-base text-slate-900">
-                    Código Completo do Google Apps Script (v2.1-Fast)
+                    Código Completo do Google Apps Script (v2.2-Cloud)
                   </h3>
                   <p className="text-xs text-slate-500">
                     Cache em blocos, LockService, Checkpoints, Backup Noturno e Espelhamento Completo no Sheets
@@ -1917,7 +1917,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                   type="button"
                   onClick={() => {
                     navigator.clipboard.writeText(APPS_SCRIPT_SOURCE_CODE);
-                    showNotification('Código completo Code.gs (v2.1-Fast) copiado para a área de transferência!', 'success');
+                    showNotification('Código completo Code.gs (v2.2-Cloud) copiado para a área de transferência!', 'success');
                   }}
                   className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs flex items-center gap-1.5"
                 >
