@@ -1,0 +1,32 @@
+export type SessionRole =
+  | 'master'
+  | 'secretaria'
+  | 'comercial'
+  | 'marketing'
+  | 'professor'
+  | 'aluno'
+  | 'familia';
+
+export interface VerifiedSessionClaims {
+  sub: string;
+  email: string;
+  role: SessionRole;
+  exp: number;
+}
+
+export const SESSION_COOKIE_NAME: string;
+export function getSessionSigningKey(): string;
+export function timingSafeEqualStr(a: string, b: string): boolean;
+export function parseCookieHeader(cookieHeader?: string): Record<string, string>;
+export function extractSessionToken(req: any): { token: string; viaCookie: boolean };
+export function verifySignedSessionToken(token: string): VerifiedSessionClaims | null;
+export function verifyRequestSession(req: any): VerifiedSessionClaims | null;
+export function getRequestHost(req: any): string;
+export function isSameOriginRequest(req: any): boolean;
+export function applySameOriginCors(req: any, res: any, methods?: string): boolean;
+export function getClientIpAddress(req: any): string;
+export function checkRateLimit(
+  bucketKey: string,
+  maxRequests: number,
+  windowMs: number
+): { allowed: boolean; retryAfterSec: number };

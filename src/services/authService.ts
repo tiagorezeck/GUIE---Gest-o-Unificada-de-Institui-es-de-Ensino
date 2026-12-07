@@ -12,6 +12,7 @@ export { clearAuthBearerToken, getAuthBearerToken, setAuthBearerToken };
 
 export interface AuthBootstrapStatus {
   hasAdmin: boolean;
+  defaultAdminActive?: boolean;
   requiresAdminPasscode: boolean;
   allowDevQuickLogin?: boolean;
   totalAccounts: number;
@@ -189,6 +190,29 @@ export async function setupInitialAdmin(payload: {
   };
 }
 
+export async function completeAdminSetup(payload: {
+  name: string;
+  email?: string;
+  phone?: string;
+  password: string;
+  passcode?: string;
+}) {
+  const res = await authFetch('POST', {
+    action: 'complete_admin_setup',
+    ...payload,
+  });
+  if (res?.token) setAuthBearerToken(res.token);
+  return res as {
+    authenticated: boolean;
+    user: UserProfile;
+    needsAdminSetup?: boolean;
+    userAccounts?: UserAccount[];
+    inviteLinks?: InviteLinkRecord[];
+    driveSynced?: boolean;
+    message: string;
+  };
+}
+
 export async function registerFirstAccess(payload: {
   name: string;
   email?: string;
@@ -224,6 +248,8 @@ export async function loginWithPassword(
   return res as {
     authenticated: boolean;
     user: UserProfile;
+    needsAdminSetup?: boolean;
+    driveConnected?: boolean;
     userAccounts?: UserAccount[];
     inviteLinks?: InviteLinkRecord[];
   };

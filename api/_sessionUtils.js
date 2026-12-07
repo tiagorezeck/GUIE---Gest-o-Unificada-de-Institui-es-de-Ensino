@@ -1,32 +1,16 @@
 import crypto from 'crypto';
 
-export type SessionRole =
-  | 'master'
-  | 'secretaria'
-  | 'comercial'
-  | 'marketing'
-  | 'professor'
-  | 'aluno'
-  | 'familia';
-
-export interface VerifiedSessionClaims {
-  sub: string;
-  email: string;
-  role: SessionRole;
-  exp: number;
-}
-
 export const SESSION_COOKIE_NAME = 'learnup_session';
 
-const g = globalThis as any;
+const g = globalThis;
 if (!g.__learnupAuthSecret) {
   g.__learnupAuthSecret = crypto.randomBytes(32).toString('hex');
 }
 if (!g.__guieRateLimitBuckets) {
-  g.__guieRateLimitBuckets = new Map<string, number[]>();
+  g.__guieRateLimitBuckets = new Map();
 }
 
-export function getSessionSigningKey(): string {
+export function getSessionSigningKey() {
   return (
     process.env.SESSION_SECRET ||
     process.env.DRIVE_API_SECRET ||
@@ -34,15 +18,15 @@ export function getSessionSigningKey(): string {
   );
 }
 
-export function timingSafeEqualStr(a: string, b: string): boolean {
+export function timingSafeEqualStr(a, b) {
   const bufA = Buffer.from(String(a || ''), 'utf8');
   const bufB = Buffer.from(String(b || ''), 'utf8');
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-export function parseCookieHeader(cookieHeader?: string): Record<string, string> {
-  const out: Record<string, string> = {};
+export function parseCookieHeader(cookieHeader) {
+  const out = {};
   if (!cookieHeader) return out;
   for (const part of cookieHeader.split(';')) {
     const eq = part.indexOf('=');
@@ -60,7 +44,7 @@ export function parseCookieHeader(cookieHeader?: string): Record<string, string>
   return out;
 }
 
-export function extractSessionToken(req: any): { token: string; viaCookie: boolean } {
+export function extractSessionToken(req) {
   const authHeader = String(req?.headers?.authorization || '');
   if (/^Bearer\s+/i.test(authHeader)) {
     const token = authHeader.replace(/^Bearer\s+/i, '').trim();
@@ -73,7 +57,7 @@ export function extractSessionToken(req: any): { token: string; viaCookie: boole
   return { token: '', viaCookie: false };
 }
 
-export function verifySignedSessionToken(token: string): VerifiedSessionClaims | null {
+export function verifySignedSessionToken(token) {
   try {
     const [encoded, sig] = String(token || '').split('.');
     if (!encoded || !sig) return null;
@@ -86,26 +70,26 @@ export function verifySignedSessionToken(token: string): VerifiedSessionClaims |
     if (!parsed || !parsed.sub || !parsed.exp || Date.now() > Number(parsed.exp)) {
       return null;
     }
-    return parsed as VerifiedSessionClaims;
+    return parsed;
   } catch {
     return null;
   }
 }
 
-export function verifyRequestSession(req: any): VerifiedSessionClaims | null {
+export function verifyRequestSession(req) {
   const { token } = extractSessionToken(req);
   if (!token) return null;
   return verifySignedSessionToken(token);
 }
 
-export function getRequestHost(req: any): string {
+export function getRequestHost(req) {
   const xfHost = req?.headers?.['x-forwarded-host']
     ? String(req.headers['x-forwarded-host']).split(',')[0].trim()
     : '';
   return xfHost || (req?.headers?.host ? String(req.headers.host).trim() : '');
 }
 
-export function isSameOriginRequest(req: any): boolean {
+export function isSameOriginRequest(req) {
   const origin = req?.headers?.origin ? String(req.headers.origin).trim() : '';
   const host = getRequestHost(req);
   if (!origin || !host) return true;
@@ -117,7 +101,7 @@ export function isSameOriginRequest(req: any): boolean {
   }
 }
 
-export function applySameOriginCors(req: any, res: any, methods = 'GET, POST, OPTIONS'): boolean {
+export function applySameOriginCors(req, res, methods = 'GET, POST, OPTIONS') {
   const origin = req?.headers?.origin ? String(req.headers.origin).trim() : '';
   const allowed = isSameOriginRequest(req);
   res.setHeader('Vary', 'Origin');
@@ -131,7 +115,7 @@ export function applySameOriginCors(req: any, res: any, methods = 'GET, POST, OP
   return allowed;
 }
 
-export function getClientIpAddress(req: any): string {
+export function getClientIpAddress(req) {
   const xff = req?.headers?.['x-forwarded-for'];
   if (typeof xff === 'string' && xff.trim()) {
     return xff.split(',')[0].trim();
@@ -139,12 +123,8 @@ export function getClientIpAddress(req: any): string {
   return req?.socket?.remoteAddress || req?.ip || '127.0.0.1';
 }
 
-export function checkRateLimit(
-  bucketKey: string,
-  maxRequests: number,
-  windowMs: number
-): { allowed: boolean; retryAfterSec: number } {
-  const buckets: Map<string, number[]> = g.__guieRateLimitBuckets;
+export function checkRateLimit(bucketKey, maxRequests, windowMs) {
+  const buckets = g.__guieRateLimitBuckets;
   const now = Date.now();
   const cutoff = now - windowMs;
   const prev = (buckets.get(bucketKey) || []).filter((ts) => ts > cutoff);

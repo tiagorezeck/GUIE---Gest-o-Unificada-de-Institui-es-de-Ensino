@@ -29,12 +29,18 @@ import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 import { FirstOpenInstallModal } from './components/pwa/FirstOpenInstallModal';
 import { AuthPortal } from './components/auth/AuthPortal';
 import {
+  DatabaseInstallerModal,
+  OnboardingStep,
+} from './components/auth/DatabaseInstallerModal';
+import { Database, ShieldCheck } from 'lucide-react';
+import {
   AuthBootstrapStatus,
   fetchAuthStatus,
   fetchCurrentSession,
   hydrateInviteAndGasFromUrl,
   logoutSession,
 } from './services/authService';
+import { getEffectiveDriveUrl } from './services/driveDatabase';
 import {
   applyDynamicPortalManifest,
   getPortalAppMeta,
@@ -42,6 +48,17 @@ import {
   resolvePortalAppFromLocation,
 } from './utils/portalApps';
 import { Student, Billet, Contract, UserProfile } from './types';
+
+const ONBOARDING_DISMISSED_KEY = 'guie_onboarding_dismissed';
+
+function userRequiresAdminSetup(user: UserProfile | null | undefined): boolean {
+  if (!user || user.role !== 'master') return false;
+  return Boolean(
+    user.needsSetup === true ||
+      user.id === 'usr-default-admin' ||
+      user.id === 'usr-dev-master'
+  );
+}
 
 const ROLE_DEFAULT_ROUTE: Record<UserProfile['role'], string> = {
   master: '/',
@@ -115,6 +132,11 @@ export default function App() {
     () => urlInviteInfo.initialConfigTab || 'modulos'
   );
   const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>('database');
+  const [localDriveConnected, setLocalDriveConnected] = useState<boolean>(() =>
+    Boolean(getEffectiveDriveUrl())
+  );
 
   const [activeBillet, setActiveBillet] = useState<Billet | null>(null);
   const [activeContract, setActiveContract] = useState<Contract | null>(null);
@@ -204,6 +226,23 @@ export default function App() {
           store.bootstrapFromCloud().then(() => {
             if (active) store.startCloudLiveSync(30000);
           }).catch(() => {});
+          const restoredNeedsAdmin = userRequiresAdminSetup(sessionRes.user);
+          const restoredDbConnected = Boolean(
+            statusRes?.driveConnected || urlInviteInfo.gasLinkedFromUrl || getEffectiveDriveUrl()
+          );
+          setLocalDriveConnected(restoredDbConnected);
+          const dismissed =
+            typeof window !== 'undefined' &&
+            window.sessionStorage.getItem(ONBOARDING_DISMISSED_KEY) === '1';
+          if (sessionRes.user.role === 'master' && !dismissed) {
+            if (!restoredDbConnected) {
+              setOnboardingStep('database');
+              setOnboardingOpen(true);
+            } else if (restoredNeedsAdmin) {
+              setOnboardingStep('admin');
+              setOnboardingOpen(true);
+            }
+          }
           const allowedForSession = getEffectiveAllowedRoutes(sessionRes.user.role);
           if (
             urlInviteInfo.initialConfigTab &&
@@ -274,6 +313,12 @@ export default function App() {
 
   const handleLogout = async () => {
     store.resetBootstrapLock();
+    setOnboardingOpen(false);
+    try {
+      window.sessionStorage.removeItem(ONBOARDING_DISMISSED_KEY);
+    } catch {
+      // ignore
+    }
     await logoutSession();
     setSessionUser(null);
     await refreshAuthStatus();
@@ -332,11 +377,28 @@ export default function App() {
           gasLinkedFromUrl={urlInviteInfo.gasLinkedFromUrl}
           onRefreshStatus={refreshAuthStatus}
           onNavigateExternalEnroll={() => navigate('/estudante/matricula')}
-          onAuthenticated={({ user, userAccounts, inviteLinks }) => {
+          onAuthenticated={({ user, needsAdminSetup, driveConnected, userAccounts, inviteLinks }) => {
             setSessionUser(user);
             store.setCurrentUser(user);
             if (userAccounts || inviteLinks) {
               store.setAuthCollections({ userAccounts, inviteLinks }, true);
+            }
+            const dbConnectedNow = Boolean(
+              driveConnected ||
+                authStatus?.driveConnected ||
+                urlInviteInfo.gasLinkedFromUrl ||
+                getEffectiveDriveUrl()
+            );
+            setLocalDriveConnected(dbConnectedNow);
+            const pendingAdmin = Boolean(needsAdminSetup) || userRequiresAdminSetup(user);
+            if (user.role === 'master' && (!dbConnectedNow || pendingAdmin)) {
+              try {
+                window.sessionStorage.removeItem(ONBOARDING_DISMISSED_KEY);
+              } catch {
+                // ignore
+              }
+              setOnboardingStep(!dbConnectedNow ? 'database' : 'admin');
+              setOnboardingOpen(true);
             }
             store.resetBootstrapLock();
             store.bootstrapFromCloud().then(() => {
@@ -436,6 +498,53 @@ export default function App() {
 
       <div className="flex-1 flex flex-col pl-14 md:pl-16 min-w-0 overflow-x-hidden">
         <OfflineIndicator />
+
+        {sessionUser.role === 'master' &&
+          !onboardingOpen &&
+          (userRequiresAdminSetup(sessionUser) ||
+            !(authStatus?.driveConnected || localDriveConnected || getEffectiveDriveUrl())) && (
+            <div className="no-print bg-indigo-50 border-b border-indigo-200 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-950">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span className="truncate font-medium">
+                  {userRequiresAdminSetup(sessionUser) &&
+                  !(authStatus?.driveConnected || localDriveConnected || getEffectiveDriveUrl())
+                    ? 'Configuração inicial pendente: conecte o banco de dados e finalize o cadastro do administrador.'
+                    : userRequiresAdminSetup(sessionUser)
+                    ? 'Finalize o cadastro do administrador para desativar o acesso padrão admin/admin.'
+                    : 'Banco de dados em nuvem (Google Drive & Sheets) ainda não conectado.'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {!(authStatus?.driveConnected || localDriveConnected || getEffectiveDriveUrl()) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOnboardingStep('database');
+                      setOnboardingOpen(true);
+                    }}
+                    className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5 transition"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    <span>Conectar Banco</span>
+                  </button>
+                )}
+                {userRequiresAdminSetup(sessionUser) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOnboardingStep('admin');
+                      setOnboardingOpen(true);
+                    }}
+                    className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold inline-flex items-center gap-1.5 transition"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Finalizar Cadastro</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
         <main
           className={`flex-1 w-full mx-auto min-w-0 ${
@@ -913,6 +1022,42 @@ export default function App() {
         forceOpen={isInstallModalOpen}
         onCloseManual={() => setIsInstallModalOpen(false)}
       />
+
+      {sessionUser.role === 'master' && (
+        <DatabaseInstallerModal
+          open={onboardingOpen}
+          mode="onboarding"
+          initialStep={onboardingStep}
+          databaseAlreadyConnected={Boolean(
+            authStatus?.driveConnected || localDriveConnected || getEffectiveDriveUrl()
+          )}
+          needsAdminSetup={userRequiresAdminSetup(sessionUser)}
+          requiresAdminPasscode={Boolean(authStatus?.requiresAdminPasscode)}
+          onClose={() => {
+            setOnboardingOpen(false);
+            try {
+              window.sessionStorage.setItem(ONBOARDING_DISMISSED_KEY, '1');
+            } catch {
+              // ignore
+            }
+          }}
+          onInstalled={async () => {
+            setLocalDriveConnected(Boolean(getEffectiveDriveUrl()));
+            await refreshAuthStatus();
+            store.resetBootstrapLock();
+            await store.bootstrapFromCloud().catch(() => {});
+            store.startCloudLiveSync(30000);
+          }}
+          onAdminCompleted={async ({ user, userAccounts, inviteLinks }) => {
+            setSessionUser(user);
+            store.setCurrentUser(user);
+            if (userAccounts || inviteLinks) {
+              store.setAuthCollections({ userAccounts, inviteLinks }, true);
+            }
+            await refreshAuthStatus();
+          }}
+        />
+      )}
     </div>
   );
 }

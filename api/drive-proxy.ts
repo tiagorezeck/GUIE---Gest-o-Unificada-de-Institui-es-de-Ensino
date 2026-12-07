@@ -1,5 +1,5 @@
-import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from './_driveUtils';
-import { applySameOriginCors, verifyRequestSession } from './_sessionUtils';
+import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from './_driveUtils.js';
+import { applySameOriginCors, verifyRequestSession } from './_sessionUtils.js';
 
 const SERVER_ONLY_ACTIONS = new Set([
   'get_credentials',

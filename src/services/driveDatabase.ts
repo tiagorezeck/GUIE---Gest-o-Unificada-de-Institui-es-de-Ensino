@@ -298,7 +298,15 @@ export async function saveServerConfigOnBackend(payload: {
     credentials: 'include',
     body: JSON.stringify(payload),
   });
-  const json = await res.json();
+  const rawText = await res.text();
+  let json: any = null;
+  try {
+    json = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      `O servidor retornou uma resposta inesperada (HTTP ${res.status}). Verifique a implantação do backend ou configure GAS_WEBAPP_URL nas variáveis de ambiente.`
+    );
+  }
   if (!res.ok || json.status === 'error') {
     throw new Error(json.message || 'Falha ao salvar configuração no servidor.');
   }

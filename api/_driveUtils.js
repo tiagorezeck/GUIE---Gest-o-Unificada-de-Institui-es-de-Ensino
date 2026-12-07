@@ -1,35 +1,21 @@
 import fs from 'fs';
 import path from 'path';
 
-export interface ServerDriveConfig {
-  webappUrl: string;
-  apiToken: string;
-  autoSync: boolean;
-  updatedAt?: string;
-}
-
-export interface GasUrlValidation {
-  valid: boolean;
-  normalizedUrl: string;
-  deploymentId?: string;
-  error?: string;
-}
-
 const LOCAL_CONFIG_PATH = path.resolve(process.cwd(), 'server-config.json');
 
-export function normalizeGasUrl(rawUrl: string): string {
+export function normalizeGasUrl(rawUrl) {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) return '';
   return trimmed.replace(/\/macros\/u\/\d+\/s\//i, '/macros/s/');
 }
 
-export function validateGasUrl(rawUrl: string): GasUrlValidation {
+export function validateGasUrl(rawUrl) {
   const normalized = normalizeGasUrl(rawUrl);
   if (!normalized) {
     return { valid: false, normalizedUrl: '', error: 'URL do WebApp Google Apps Script não informada.' };
   }
 
-  let parsed: URL;
+  let parsed;
   try {
     parsed = new URL(normalized);
   } catch {
@@ -80,7 +66,7 @@ export function validateGasUrl(rawUrl: string): GasUrlValidation {
   return { valid: true, normalizedUrl: normalized };
 }
 
-export function readLocalServerConfig(): ServerDriveConfig {
+export function readLocalServerConfig() {
   try {
     if (fs.existsSync(LOCAL_CONFIG_PATH)) {
       const raw = fs.readFileSync(LOCAL_CONFIG_PATH, 'utf-8');
@@ -98,9 +84,9 @@ export function readLocalServerConfig(): ServerDriveConfig {
   return { webappUrl: '', apiToken: '', autoSync: true };
 }
 
-export function writeLocalServerConfig(next: Partial<ServerDriveConfig>): { savedToFile: boolean; config: ServerDriveConfig } {
+export function writeLocalServerConfig(next) {
   const current = readLocalServerConfig();
-  const merged: ServerDriveConfig = {
+  const merged = {
     webappUrl: next.webappUrl !== undefined ? normalizeGasUrl(next.webappUrl) : current.webappUrl,
     apiToken: next.apiToken !== undefined ? String(next.apiToken) : current.apiToken,
     autoSync: next.autoSync !== undefined ? Boolean(next.autoSync) : current.autoSync,
@@ -116,19 +102,14 @@ export function writeLocalServerConfig(next: Partial<ServerDriveConfig>): { save
   }
 }
 
-export function resolveEffectiveServerConfig(): {
-  webappUrl: string;
-  apiToken: string;
-  autoSync: boolean;
-  source: 'env' | 'server-config' | 'none';
-} {
+export function resolveEffectiveServerConfig() {
   const envUrl = normalizeGasUrl(process.env.GAS_WEBAPP_URL || process.env.VITE_GAS_WEBAPP_URL || '');
   const envSecret = String(process.env.DRIVE_API_SECRET || '');
   const local = readLocalServerConfig();
 
   const webappUrl = envUrl || local.webappUrl || '';
   const apiToken = envSecret || local.apiToken || '';
-  const source: 'env' | 'server-config' | 'none' = envUrl
+  const source = envUrl
     ? 'env'
     : local.webappUrl
     ? 'server-config'
@@ -142,7 +123,7 @@ export function resolveEffectiveServerConfig(): {
   };
 }
 
-export function maskSecretUrl(url: string): string {
+export function maskSecretUrl(url) {
   if (!url) return '';
   const match = url.match(/^(https:\/\/script\.google\.com\/macros\/s\/)([A-Za-z0-9_-]+)(\/exec.*)$/);
   if (!match) return url;
@@ -151,17 +132,7 @@ export function maskSecretUrl(url: string): string {
   return `${match[1]}${id.slice(0, 8)}...${id.slice(-4)}${match[3]}`;
 }
 
-export async function forwardToGoogleAppsScript(params: {
-  targetUrl?: string;
-  action?: string;
-  data?: unknown;
-  apiToken?: string;
-  token?: string;
-  fileName?: string;
-  nocache?: boolean | string;
-  extraBody?: Record<string, unknown>;
-  authHeader?: string;
-}): Promise<{ status: number; body: Record<string, unknown> }> {
+export async function forwardToGoogleAppsScript(params) {
   const effectiveServer = resolveEffectiveServerConfig();
   const candidateUrl = String(params.targetUrl || effectiveServer.webappUrl || '').trim();
   const validation = validateGasUrl(candidateUrl);
@@ -201,7 +172,7 @@ export async function forwardToGoogleAppsScript(params: {
 
   try {
     let fetchUrl = validation.normalizedUrl;
-    const fetchOptions: RequestInit = {
+    const fetchOptions = {
       redirect: 'follow',
       signal: controller.signal,
     };
@@ -229,7 +200,7 @@ export async function forwardToGoogleAppsScript(params: {
         Accept: 'application/json, text/plain, */*',
       };
 
-      const postPayload: Record<string, unknown> = {
+      const postPayload = {
         ...(params.extraBody || {}),
         action,
       };
@@ -275,7 +246,7 @@ export async function forwardToGoogleAppsScript(params: {
         },
       };
     }
-  } catch (err: any) {
+  } catch (err) {
     clearTimeout(timeout);
     const isTimeout = err?.name === 'AbortError';
     return {

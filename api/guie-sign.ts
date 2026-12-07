@@ -2,14 +2,14 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import nodemailer from 'nodemailer';
-import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from './_driveUtils';
+import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from './_driveUtils.js';
 import {
   applySameOriginCors,
   checkRateLimit,
   getClientIpAddress,
   verifyRequestSession,
-  VerifiedSessionClaims,
-} from './_sessionUtils';
+  type VerifiedSessionClaims,
+} from './_sessionUtils.js';
 
 export const MANDATORY_CONSENT_TEXT =
   'Declaro que tive acesso ao conteúdo integral deste contrato, realizei sua leitura, compreendi suas condições e concordo livremente com todas as cláusulas, obrigações e disposições nele estabelecidas.';

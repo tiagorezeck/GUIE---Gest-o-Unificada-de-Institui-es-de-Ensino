@@ -5,13 +5,13 @@ import {
   resolveEffectiveServerConfig,
   validateGasUrl,
   writeLocalServerConfig,
-} from './_driveUtils';
+} from './_driveUtils.js';
 import {
   applySameOriginCors,
   checkRateLimit,
   getClientIpAddress,
   verifyRequestSession,
-} from './_sessionUtils';
+} from './_sessionUtils.js';
 
 function safeCompareSecret(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, 'utf8');
@@ -21,6 +21,7 @@ function safeCompareSecret(provided: string, expected: string): boolean {
 }
 
 export default async function handler(req: any, res: any) {
+  try {
   const originAllowed = applySameOriginCors(req, res, 'GET, POST, OPTIONS');
 
   if (req.method === 'OPTIONS') {
@@ -79,8 +80,8 @@ export default async function handler(req: any, res: any) {
       const nextUrl = body.webappUrl !== undefined ? String(body.webappUrl).trim() : undefined;
       const nextToken = body.apiToken !== undefined ? String(body.apiToken).trim() : undefined;
 
-      // First-time unauthenticated bootstrap test (ping only, no mutation)
-      if (isBootstrapRequest && body.action === 'test_bootstrap') {
+      // Connection test (ping only, no mutation) — allowed for master session or first-time bootstrap
+      if ((isBootstrapRequest || session?.role === 'master') && body.action === 'test_bootstrap') {
         const check = validateGasUrl(nextUrl || '');
         if (!check.valid) {
           return res.status(400).json({ status: 'error', message: check.error });
@@ -113,17 +114,19 @@ export default async function handler(req: any, res: any) {
         });
       }
 
-      // First-time unauthenticated bootstrap installation: require valid live Apps Script + optional ADMIN_PASSCODE
+      // First-time bootstrap or verified install: require valid live Apps Script + optional ADMIN_PASSCODE when unauthenticated
       let pingMeta: Record<string, unknown> | null = null;
-      if (isBootstrapRequest && !session) {
-        const requiredPasscode = String(process.env.ADMIN_PASSCODE || '').trim();
-        if (requiredPasscode) {
-          const provided = String(body.passcode || '').trim();
-          if (!provided || !safeCompareSecret(provided, requiredPasscode)) {
-            return res.status(403).json({
-              status: 'error',
-              message: 'Código de instalação (ADMIN_PASSCODE) inválido ou não informado.',
-            });
+      if ((isBootstrapRequest && !session) || (body.verifyPing === true && nextUrl)) {
+        if (!session) {
+          const requiredPasscode = String(process.env.ADMIN_PASSCODE || '').trim();
+          if (requiredPasscode) {
+            const provided = String(body.passcode || '').trim();
+            if (!provided || !safeCompareSecret(provided, requiredPasscode)) {
+              return res.status(403).json({
+                status: 'error',
+                message: 'Código de instalação (ADMIN_PASSCODE) inválido ou não informado.',
+              });
+            }
           }
         }
 
@@ -190,4 +193,10 @@ export default async function handler(req: any, res: any) {
   }
 
   return res.status(405).json({ status: 'error', message: 'Método não permitido.' });
+  } catch (outerErr: any) {
+    return res.status(500).json({
+      status: 'error',
+      message: outerErr?.message || 'Erro interno no servidor de configuração.',
+    });
+  }
 }

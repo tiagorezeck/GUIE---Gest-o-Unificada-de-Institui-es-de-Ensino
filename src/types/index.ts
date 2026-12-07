@@ -592,6 +592,7 @@ export interface UserProfile {
   studentId?: string;
   linkedStudentIds?: string[];
   colaboradorId?: string;
+  needsSetup?: boolean;
 }
 
 export interface UserAccount {

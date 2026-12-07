@@ -11,8 +11,8 @@ import {
   forwardToGoogleAppsScript,
   resolveEffectiveServerConfig,
   validateGasUrl,
-} from './_driveUtils';
-import { getSessionSigningKey } from './_sessionUtils';
+} from './_driveUtils.js';
+import { getSessionSigningKey } from './_sessionUtils.js';
 
 type UserRole =
   | 'master'
@@ -43,6 +43,8 @@ interface StoredAccount {
   createdAt: string;
   approvedAt?: string;
   approvedBy?: string;
+  isDefaultAdmin?: boolean;
+  needsSetup?: boolean;
 }
 
 interface StoredInviteLink {
@@ -529,12 +531,32 @@ function resolveDriveUrl(candidate?: string): string {
   return '';
 }
 
+const DEFAULT_ADMIN_ID = 'usr-default-admin';
+const DEV_MASTER_ID = 'usr-dev-master';
+
+function isPlaceholderAdmin(acc?: StoredAccount | null): boolean {
+  if (!acc) return false;
+  return Boolean(
+    acc.isDefaultAdmin === true ||
+      acc.id === DEFAULT_ADMIN_ID ||
+      acc.id === DEV_MASTER_ID
+  );
+}
+
+function hasRealConfiguredAdmin(store: AuthStoreData): boolean {
+  return store.userAccounts.some(
+    (u) => u.role === 'master' && u.status === 'ativo' && !isPlaceholderAdmin(u)
+  );
+}
+
 function sanitizeAccount(acc: StoredAccount): StoredAccount {
   const { ...copy } = acc;
   delete (copy as any).passwordHash;
+  const needsSetup = isPlaceholderAdmin(acc);
   return {
     ...copy,
     avatar: copy.avatar || defaultAvatarForRole(copy.role),
+    ...(needsSetup ? { needsSetup: true } : { needsSetup: false }),
   };
 }
 
@@ -751,9 +773,6 @@ export default async function handler(req: any, res: any) {
     // 1. STATUS / PUBLIC BOOTSTRAP CHECK (+ INVITE METADATA)
     if (req.method === 'GET' && action === 'status') {
       const { store, driveUrl } = await loadAuthState({ targetUrl });
-      const activeAdmins = store.userAccounts.filter(
-        (u) => u.role === 'master' && u.status === 'ativo'
-      );
       const inviteCode = String(query.invite || '').trim().toUpperCase();
       let inviteMeta: Record<string, any> | null = null;
       if (inviteCode) {
@@ -786,21 +805,28 @@ export default async function handler(req: any, res: any) {
           }
         : null;
 
+      const hasRealAdmin = hasRealConfiguredAdmin(store);
       const effective = resolveEffectiveServerConfig();
       const passkeysList = store.passkeys || [];
       return res.status(200).json({
         status: 'success',
-        hasAdmin: activeAdmins.length > 0,
+        hasAdmin: hasRealAdmin,
+        defaultAdminActive: !hasRealAdmin,
         requiresAdminPasscode: Boolean(process.env.ADMIN_PASSCODE),
         allowDevQuickLogin: isDevQuickLoginAllowed(),
-        totalAccounts: store.userAccounts.length,
+        totalAccounts: store.userAccounts.filter((u) => !isPlaceholderAdmin(u)).length,
         driveConnected: Boolean(driveUrl),
         driveSource: effective.source,
         invite: inviteMeta,
-        quickLoginAccount: safeQuickAccount,
+        quickLoginAccount:
+          safeQuickAccount && !isPlaceholderAdmin(deviceMatch?.account)
+            ? safeQuickAccount
+            : null,
         hasAnyPasskey: passkeysList.length > 0,
         quickAccountHasPasskey: Boolean(
-          deviceMatch && passkeysList.some((p) => p.userId === deviceMatch.account.id)
+          deviceMatch &&
+            !isPlaceholderAdmin(deviceMatch.account) &&
+            passkeysList.some((p) => p.userId === deviceMatch.account.id)
         ),
       });
     }
@@ -853,6 +879,7 @@ export default async function handler(req: any, res: any) {
         authenticated: true,
         token: activeSessionToken,
         user: safeUser,
+        needsAdminSetup: Boolean(safeUser.needsSetup),
         ...(account.role === 'master'
           ? {
               userAccounts: store.userAccounts.map(sanitizeAccount),
@@ -1019,10 +1046,7 @@ export default async function handler(req: any, res: any) {
     // 4. FIRST-RUN ATOMIC ADMIN CLAIM
     if (action === 'setup_admin') {
       const { store, driveDbSnapshot, driveUrl } = await loadAuthState({ targetUrl });
-      const existingAdmin = store.userAccounts.find(
-        (u) => u.role === 'master' && u.status === 'ativo'
-      );
-      if (existingAdmin) {
+      if (hasRealConfiguredAdmin(store)) {
         return res.status(403).json({
           status: 'error',
           message: 'Administrador Geral já cadastrado. Faça login com suas credenciais.',
@@ -1076,18 +1100,23 @@ export default async function handler(req: any, res: any) {
         approvedBy: 'Configuração Inicial do Sistema',
       };
 
+      const cleanedCredentials = { ...store.credentials };
+      delete cleanedCredentials[DEFAULT_ADMIN_ID];
+      delete cleanedCredentials[DEV_MASTER_ID];
+
       const nextStore: AuthStoreData = {
         ...store,
         userAccounts: [
           adminAccount,
           ...store.userAccounts.filter((u) => {
+            if (isPlaceholderAdmin(u)) return false;
             if (email && normalizeEmail(u.email) === email) return false;
             return normalizeName(u.name) !== normalizeName(name);
           }),
         ],
         inviteLinks: store.inviteLinks,
         credentials: {
-          ...store.credentials,
+          ...cleanedCredentials,
           [adminId]: {
             userId: adminId,
             email,
@@ -1095,6 +1124,9 @@ export default async function handler(req: any, res: any) {
             updatedAt: nowIso,
           },
         },
+        deviceTokens: (store.deviceTokens || []).filter(
+          (t) => t.userId !== DEFAULT_ADMIN_ID && t.userId !== DEV_MASTER_ID
+        ),
       };
 
       const nextStoreWithDevice = issueTrustedDeviceToken(req, res, nextStore, adminId);
@@ -1117,6 +1149,137 @@ export default async function handler(req: any, res: any) {
         inviteLinks: nextStoreWithDevice.inviteLinks,
         driveSynced,
         message: 'Administrador Geral criado com sucesso!',
+      });
+    }
+
+    // 4B. COMPLETE ADMIN SETUP AFTER FIRST-RUN (admin/admin -> real scrypt credential)
+    if (action === 'complete_admin_setup') {
+      const claims = reqAuth.token ? verifySessionToken(reqAuth.token) : null;
+      if (!claims || claims.role !== 'master') {
+        return res.status(401).json({
+          status: 'unauthorized',
+          message: 'Entre como Administrador para concluir o cadastro inicial.',
+        });
+      }
+
+      const { store, driveDbSnapshot, driveUrl } = await loadAuthState({ targetUrl });
+      const caller = store.userAccounts.find((u) => u.id === claims.sub);
+      const alreadyHasRealAdmin = hasRealConfiguredAdmin(store);
+
+      if (alreadyHasRealAdmin && !isPlaceholderAdmin(caller)) {
+        return res.status(403).json({
+          status: 'error',
+          message: 'O cadastro do Administrador Geral já foi concluído.',
+        });
+      }
+
+      const expectedPasscode = String(process.env.ADMIN_PASSCODE || '').trim();
+      if (expectedPasscode) {
+        const providedPasscode = String(body.passcode || '').trim();
+        if (!providedPasscode || !timingSafeStringEqual(providedPasscode, expectedPasscode)) {
+          return res.status(403).json({
+            status: 'error',
+            message: 'Código de autorização de administrador inválido.',
+          });
+        }
+      }
+
+      const name = String(body.name || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+      const email = normalizeEmail(body.email || '');
+      const phone = String(body.phone || '').trim().slice(0, 40);
+      const password = String(body.password || '');
+
+      if (name.length < 2) {
+        return res.status(400).json({ status: 'error', message: 'Informe seu nome completo.' });
+      }
+      if (email && !isValidEmail(email)) {
+        return res.status(400).json({ status: 'error', message: 'Formato de e-mail inválido.' });
+      }
+      if (password.length < 6 || password.length > 128) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'A nova senha deve ter no mínimo 6 caracteres.',
+        });
+      }
+      if (password.trim().toLowerCase() === 'admin' || password.trim() === '123456') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Por segurança, escolha uma senha diferente da senha padrão.',
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const adminId = `usr-master-${crypto.randomBytes(4).toString('hex')}`;
+      const passwordHash = await hashPassword(password);
+
+      const adminAccount: StoredAccount = {
+        id: adminId,
+        name,
+        email,
+        phone,
+        role: 'master',
+        requestedRole: 'master',
+        status: 'ativo',
+        isDefaultAdmin: false,
+        avatar: defaultAvatarForRole('master'),
+        createdAt: nowIso,
+        approvedAt: nowIso,
+        approvedBy: 'Configuração Inicial do Sistema',
+      };
+
+      const cleanedCredentials = { ...store.credentials };
+      delete cleanedCredentials[DEFAULT_ADMIN_ID];
+      delete cleanedCredentials[DEV_MASTER_ID];
+      if (caller && isPlaceholderAdmin(caller)) {
+        delete cleanedCredentials[caller.id];
+      }
+
+      const nextStore: AuthStoreData = {
+        ...store,
+        userAccounts: [
+          adminAccount,
+          ...store.userAccounts.filter((u) => {
+            if (isPlaceholderAdmin(u)) return false;
+            if (email && normalizeEmail(u.email) === email) return false;
+            return normalizeName(u.name) !== normalizeName(name);
+          }),
+        ],
+        inviteLinks: store.inviteLinks,
+        credentials: {
+          ...cleanedCredentials,
+          [adminId]: {
+            userId: adminId,
+            email,
+            passwordHash,
+            updatedAt: nowIso,
+          },
+        },
+        deviceTokens: (store.deviceTokens || []).filter(
+          (t) => t.userId !== DEFAULT_ADMIN_ID && t.userId !== DEV_MASTER_ID
+        ),
+      };
+
+      const nextStoreWithDevice = issueTrustedDeviceToken(req, res, nextStore, adminId);
+
+      const { driveSynced } = await persistAuthState({
+        nextStore: nextStoreWithDevice,
+        driveUrl,
+        driveDbSnapshot,
+      });
+
+      const token = signSessionToken(adminAccount);
+      setSessionCookie(req, res, token);
+
+      return res.status(200).json({
+        status: 'success',
+        authenticated: true,
+        token,
+        user: sanitizeAccount(adminAccount),
+        needsAdminSetup: false,
+        userAccounts: nextStoreWithDevice.userAccounts.map(sanitizeAccount),
+        inviteLinks: nextStoreWithDevice.inviteLinks,
+        driveSynced,
+        message: 'Cadastro do Administrador concluído! O acesso padrão admin/admin foi desativado.',
       });
     }
 
@@ -1267,11 +1430,63 @@ export default async function handler(req: any, res: any) {
         });
       }
 
-      const { store } = await loadAuthState({ targetUrl });
+      const { store, driveUrl } = await loadAuthState({ targetUrl });
+      const realAdminExists = hasRealConfiguredAdmin(store);
+
+      // Primeiro acesso simplificado: admin / admin (ou ADMIN_PASSCODE se definido)
+      // Ativo SOMENTE enquanto nenhum Administrador real concluir o cadastro.
+      if (!realAdminExists && rawIdentifier.toLowerCase() === 'admin') {
+        const envPasscode = String(process.env.ADMIN_PASSCODE || '').trim();
+        const expectedBootstrapSecret = envPasscode || 'admin';
+        if (timingSafeStringEqual(password, expectedBootstrapSecret)) {
+          const nowIso = new Date().toISOString();
+          let responseStore = store;
+          let defaultAccount = store.userAccounts.find((u) => u.id === DEFAULT_ADMIN_ID);
+          if (!defaultAccount) {
+            defaultAccount = {
+              id: DEFAULT_ADMIN_ID,
+              name: 'Administrador',
+              email: '',
+              role: 'master',
+              requestedRole: 'master',
+              status: 'ativo',
+              isDefaultAdmin: true,
+              avatar: defaultAvatarForRole('master'),
+              createdAt: nowIso,
+              approvedAt: nowIso,
+              approvedBy: 'Primeiro Acesso (Pendente Conclusão)',
+            };
+            responseStore = {
+              ...store,
+              userAccounts: [
+                defaultAccount,
+                ...store.userAccounts.filter((u) => u.id !== DEFAULT_ADMIN_ID),
+              ],
+            };
+            writeLocalAuthFile(responseStore);
+          }
+
+          const token = signSessionToken(defaultAccount);
+          setSessionCookie(req, res, token);
+
+          return res.status(200).json({
+            status: 'success',
+            authenticated: true,
+            token,
+            user: sanitizeAccount(defaultAccount),
+            needsAdminSetup: true,
+            driveConnected: Boolean(driveUrl),
+            userAccounts: responseStore.userAccounts.map(sanitizeAccount),
+            inviteLinks: responseStore.inviteLinks,
+          });
+        }
+      }
+
       const normName = normalizeName(rawIdentifier);
       const normEmail = normalizeEmail(rawIdentifier);
 
       const candidates = store.userAccounts.filter((u) => {
+        if (isPlaceholderAdmin(u)) return false;
         if (normalizeName(u.name) === normName) return true;
         if (u.email && normalizeEmail(u.email) === normEmail) return true;
         return false;
