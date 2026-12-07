@@ -360,7 +360,11 @@ export async function handleGuieSignRequest(
     if (!meta.session) {
       return {
         status: 401,
-        body: { ok: false, error: 'Autenticação necessária para executar esta operação GUIE SIGN.' },
+        body: {
+          ok: false,
+          code: 'SESSION_EXPIRED',
+          error: 'Sua sessão expirou. Faça login novamente para executar esta operação GUIE SIGN.',
+        },
       };
     }
   }

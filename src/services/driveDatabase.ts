@@ -1,5 +1,45 @@
 import { GLOBAL_GAS_CONFIG } from '../config/gasConfig';
-import { buildAuthHeaders } from './sessionToken';
+import {
+  buildAuthHeaders,
+  notifySessionExpired,
+  tryRenewSessionToken,
+} from './sessionToken';
+
+async function fetchJsonWithSessionRetry(
+  url: string,
+  buildInit: () => RequestInit
+): Promise<{ res: Response; rawText: string; json: any | null }> {
+  const exec = async () => {
+    const res = await fetch(url, buildInit());
+    const rawText = await res.text();
+    let json: any | null = null;
+    try {
+      json = JSON.parse(rawText || '{}');
+    } catch {
+      json = null;
+    }
+    return { res, rawText, json };
+  };
+
+  let attempt = await exec();
+  const isSessionExpired =
+    attempt.res.status === 401 &&
+    (attempt.json?.code === 'SESSION_EXPIRED' ||
+      String(attempt.json?.message || '').toLowerCase().includes('faça login'));
+
+  if (isSessionExpired) {
+    const renewed = await tryRenewSessionToken();
+    if (renewed) {
+      attempt = await exec();
+    } else {
+      notifySessionExpired(
+        'Sua sessão expirou (o servidor foi atualizado ou reiniciado). Entre novamente para continuar.'
+      );
+    }
+  }
+
+  return attempt;
+}
 
 export type DriveFolderCategory =
   | 'imagens'
@@ -294,17 +334,13 @@ export async function saveServerConfigOnBackend(payload: {
   apiToken?: string;
   autoSync?: boolean;
 }) {
-  const res = await fetch('/api/server-config', {
+  const { res, json } = await fetchJsonWithSessionRetry('/api/server-config', () => ({
     method: 'POST',
     headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     credentials: 'include',
     body: JSON.stringify(payload),
-  });
-  const rawText = await res.text();
-  let json: any = null;
-  try {
-    json = JSON.parse(rawText);
-  } catch {
+  }));
+  if (!json) {
     throw new Error(
       `O servidor retornou uma resposta inesperada (HTTP ${res.status}). Verifique a implantação do backend ou configure GAS_WEBAPP_URL nas variáveis de ambiente.`
     );
@@ -338,27 +374,25 @@ export const executeDriveRequest = async (payload: {
   const localCfg = getDriveConfig();
   const effectiveToken = payload.apiToken !== undefined ? payload.apiToken : localCfg.apiToken;
 
-  const res = await fetch('/api/drive-proxy', {
+  const requestBody = JSON.stringify({
+    ...(payload.extra || {}),
+    targetUrl: check.normalizedUrl,
+    action: payload.action,
+    data: payload.data,
+    apiToken: effectiveToken || undefined,
+    fileName: payload.fileName,
+    nocache: payload.nocache,
+  });
+
+  const { res, rawText, json: data } = await fetchJsonWithSessionRetry('/api/drive-proxy', () => ({
     method: 'POST',
     headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     credentials: 'include',
-    body: JSON.stringify({
-      ...(payload.extra || {}),
-      targetUrl: check.normalizedUrl,
-      action: payload.action,
-      data: payload.data,
-      apiToken: effectiveToken || undefined,
-      fileName: payload.fileName,
-      nocache: payload.nocache,
-    }),
-  });
+    body: requestBody,
+  }));
 
-  const text = await res.text();
-  let data: any;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    throw new Error(`Resposta inválida do proxy (${res.status}): ${text.slice(0, 180)}`);
+  if (!data) {
+    throw new Error(`Resposta inválida do proxy (${res.status}): ${rawText.slice(0, 180)}`);
   }
 
   if (!res.ok || data.status === 'error' || data.status === 'unauthorized') {
@@ -491,28 +525,26 @@ export const resetGoogleDriveDatabase = async (
 ): Promise<CloudResetResult> => {
   const cfg = getDriveConfig();
   const effectiveUrl = getEffectiveDriveUrl();
-  const res = await fetch('/api/drive-proxy', {
+  const requestBody = JSON.stringify({
+    action: 'reset_all',
+    confirm: options.confirm,
+    targetUrl: effectiveUrl || undefined,
+    apiToken: cfg.apiToken || undefined,
+    data: options.emptySnapshot,
+    wipeFiles: options.wipeFiles !== false,
+    wipeCheckpoints: options.wipeCheckpoints !== false,
+    wipeBackups: options.wipeBackups !== false,
+    wipeUsers: options.wipeUsers === true,
+  });
+
+  const { res, json } = await fetchJsonWithSessionRetry('/api/drive-proxy', () => ({
     method: 'POST',
     headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     credentials: 'include',
-    body: JSON.stringify({
-      action: 'reset_all',
-      confirm: options.confirm,
-      targetUrl: effectiveUrl || undefined,
-      apiToken: cfg.apiToken || undefined,
-      data: options.emptySnapshot,
-      wipeFiles: options.wipeFiles !== false,
-      wipeCheckpoints: options.wipeCheckpoints !== false,
-      wipeBackups: options.wipeBackups !== false,
-      wipeUsers: options.wipeUsers === true,
-    }),
-  });
+    body: requestBody,
+  }));
 
-  const text = await res.text();
-  let json: any;
-  try {
-    json = JSON.parse(text || '{}');
-  } catch {
+  if (!json) {
     throw new Error(`Resposta inválida do servidor ao zerar o banco (${res.status}).`);
   }
 

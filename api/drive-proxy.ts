@@ -90,7 +90,8 @@ export default async function handler(req: any, res: any) {
   if (!session) {
     return res.status(401).json({
       status: 'unauthorized',
-      message: 'Faça login para sincronizar ou acessar os dados da escola.',
+      code: 'SESSION_EXPIRED',
+      message: 'Sua sessão expirou. Faça login novamente para sincronizar ou acessar os dados da escola.',
     });
   }
 

@@ -8,4 +8,5 @@ coverage/
 !.env.example
 server-config.json
 auth-store.json
+.data/
 

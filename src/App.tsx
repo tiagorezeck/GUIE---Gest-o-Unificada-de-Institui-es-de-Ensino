@@ -41,6 +41,7 @@ import {
   logoutSession,
 } from './services/authService';
 import { getEffectiveDriveUrl } from './services/driveDatabase';
+import { subscribeSessionExpired } from './services/sessionToken';
 import {
   applyDynamicPortalManifest,
   getPortalAppMeta,
@@ -125,6 +126,19 @@ export default function App() {
   const [sessionUser, setSessionUser] = useState<UserProfile | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthBootstrapStatus | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
+  const [sessionExpiredBanner, setSessionExpiredBanner] = useState<string | null>(null);
+
+  useEffect(() => {
+    return subscribeSessionExpired((reason) => {
+      store.resetBootstrapLock();
+      setOnboardingOpen(false);
+      setSessionExpiredBanner(
+        reason || 'Sua sessão expirou. Faça login novamente para continuar.'
+      );
+      setSessionUser(null);
+      void refreshAuthStatus();
+    });
+  }, []);
 
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [secretariaInitialTab, setSecretariaInitialTab] = useState(0);
@@ -367,6 +381,18 @@ export default function App() {
     const rawPath = typeof window !== 'undefined' ? window.location.pathname : '/';
     return (
       <>
+        {sessionExpiredBanner && (
+          <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 max-w-lg w-[calc(100%-1.5rem)] bg-amber-50 border border-amber-300 text-amber-950 px-4 py-2.5 rounded-xl shadow-lg text-xs font-medium flex items-center justify-between gap-3">
+            <span>{sessionExpiredBanner}</span>
+            <button
+              type="button"
+              onClick={() => setSessionExpiredBanner(null)}
+              className="text-amber-700 hover:text-amber-950 font-bold shrink-0"
+            >
+              OK
+            </button>
+          </div>
+        )}
         <AuthPortal
           schoolInfo={store.schoolInfo}
           authStatus={authStatus}
@@ -378,6 +404,7 @@ export default function App() {
           onRefreshStatus={refreshAuthStatus}
           onNavigateExternalEnroll={() => navigate('/estudante/matricula')}
           onAuthenticated={({ user, needsAdminSetup, driveConnected, userAccounts, inviteLinks }) => {
+            setSessionExpiredBanner(null);
             setSessionUser(user);
             store.setCurrentUser(user);
             if (userAccounts || inviteLinks) {

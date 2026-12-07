@@ -5,7 +5,9 @@ import { getEffectiveDriveUrl, saveDriveConfig, validateGasUrlClient } from './d
 import {
   clearAuthBearerToken,
   getAuthBearerToken,
+  notifySessionExpired,
   setAuthBearerToken,
+  tryRenewSessionToken,
 } from './sessionToken';
 
 export { clearAuthBearerToken, getAuthBearerToken, setAuthBearerToken };
@@ -123,6 +125,39 @@ async function authFetch(
     json = JSON.parse(text);
   } catch {
     throw new Error(`Resposta inválida do servidor de autenticação (${res.status}).`);
+  }
+
+  const reqAction = String(queryOrBody.action || '');
+  if (
+    res.status === 401 &&
+    json?.code === 'SESSION_EXPIRED' &&
+    reqAction !== 'me' &&
+    reqAction !== 'login'
+  ) {
+    const renewed = await tryRenewSessionToken();
+    if (renewed) {
+      const nextBearer = getAuthBearerToken();
+      if (nextBearer) {
+        headers.Authorization = `Bearer ${nextBearer}`;
+      }
+      const retryRes = await fetch(url, { ...init, headers });
+      const retryText = await retryRes.text();
+      let retryJson: any;
+      try {
+        retryJson = JSON.parse(retryText);
+      } catch {
+        throw new Error(`Resposta inválida do servidor de autenticação (${retryRes.status}).`);
+      }
+      if (retryRes.ok) return retryJson;
+      const retryErr: any = new Error(retryJson.message || 'Erro de autenticação.');
+      retryErr.code = retryJson.code;
+      retryErr.status = retryRes.status;
+      retryErr.payload = retryJson;
+      throw retryErr;
+    }
+    notifySessionExpired(
+      'Sua sessão expirou (o servidor foi atualizado ou reiniciado). Entre novamente para continuar.'
+    );
   }
 
   if (!res.ok) {

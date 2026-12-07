@@ -1,20 +1,56 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 
 export const SESSION_COOKIE_NAME = 'learnup_session';
 
+const SECRET_FILE_CANDIDATES = [
+  path.resolve(process.cwd(), '.data', '.session_secret'),
+  path.resolve('/tmp', '.guie_data', '.session_secret'),
+];
+
 const g = globalThis;
-if (!g.__learnupAuthSecret) {
-  g.__learnupAuthSecret = crypto.randomBytes(32).toString('hex');
-}
 if (!g.__guieRateLimitBuckets) {
   g.__guieRateLimitBuckets = new Map();
+}
+
+function loadOrCreatePersistentSecret() {
+  if (g.__learnupAuthSecret) return String(g.__learnupAuthSecret);
+
+  for (const filePath of SECRET_FILE_CANDIDATES) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const stored = fs.readFileSync(filePath, 'utf8').trim();
+        if (stored.length >= 32) {
+          g.__learnupAuthSecret = stored;
+          return stored;
+        }
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  const fresh = crypto.randomBytes(32).toString('hex');
+  for (const filePath of SECRET_FILE_CANDIDATES) {
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(filePath, fresh, { encoding: 'utf8', mode: 0o600 });
+      break;
+    } catch {
+      // Serverless read-only filesystem: try next candidate
+    }
+  }
+
+  g.__learnupAuthSecret = fresh;
+  return fresh;
 }
 
 export function getSessionSigningKey() {
   return (
     process.env.SESSION_SECRET ||
     process.env.DRIVE_API_SECRET ||
-    String(g.__learnupAuthSecret)
+    loadOrCreatePersistentSecret()
   );
 }
 

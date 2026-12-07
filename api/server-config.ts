@@ -64,8 +64,9 @@ export default async function handler(req: any, res: any) {
       if (!session && !isBootstrapRequest) {
         return res.status(401).json({
           status: 'unauthorized',
+          code: 'SESSION_EXPIRED',
           message: isAlreadyConfigured
-            ? 'Sistema já instalado. Entre como Administrador para alterar a configuração.'
+            ? 'Sua sessão expirou. Entre novamente como Administrador para alterar a configuração.'
             : 'Autenticação necessária.',
         });
       }

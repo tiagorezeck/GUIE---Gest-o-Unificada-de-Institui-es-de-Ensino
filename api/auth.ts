@@ -113,9 +113,6 @@ const ALLOWED_PUBLIC_ROLES: UserRole[] = [
 const ALL_ROLES: UserRole[] = ['master', ...ALLOWED_PUBLIC_ROLES];
 
 const g = globalThis as any;
-if (!g.__learnupAuthSecret) {
-  g.__learnupAuthSecret = crypto.randomBytes(32).toString('hex');
-}
 if (!g.__learnupAuthStore) {
   g.__learnupAuthStore = null;
 }
@@ -1158,6 +1155,7 @@ export default async function handler(req: any, res: any) {
       if (!claims || claims.role !== 'master') {
         return res.status(401).json({
           status: 'unauthorized',
+          code: 'SESSION_EXPIRED',
           message: 'Entre como Administrador para concluir o cadastro inicial.',
         });
       }
