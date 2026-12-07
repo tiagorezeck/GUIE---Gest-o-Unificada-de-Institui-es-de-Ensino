@@ -1,11 +1,13 @@
 // =========================================================================
-// MOTOR DE BANCO DE DADOS GOOGLE v2.2-CLOUD: GUIE - SISTEMA ESCOLAR
+// MOTOR DE BANCO DE DADOS GOOGLE v2.3-CLOUD: GUIE - SISTEMA ESCOLAR
 // Arquitetura Apps Script + Google Drive + Google Sheets (Multi-Dispositivo)
 // =========================================================================
-// Estrutura de Pastas no Google Drive:
+// Estrutura de Pastas Separadas no Google Drive:
 //   SistemaEscolar_DB/
-//     ├── AppDatabase_Data/   -> database_root.json + guie_sign_store.json + auth_credentials.json + Planilha Mestre
-//     ├── Backups/            -> Backups automaticos noturnos (JSON + Copia da Planilha)
+//     ├── AppDatabase_Data/   -> Somente JSONs internos (database_root.json, auth_credentials.json, guie_sign_store.json)
+//     ├── Planilhas/          -> Planilha Mestre do Google Sheets (GUIE_ESCOLAR_DATABASE_SHEETS)
+//     ├── Checkpoints/        -> Checkpoints manuais (checkpoint_YYYY-MM-DD_HH-mm-ss.json)
+//     ├── Backups/            -> Backups automaticos noturnos (JSON + Copia da Planilha) e pre-restauracao
 //     └── Arquivos/
 //         ├── Imagens/        -> Fotos da equipe, alunos e logo da escola
 //         ├── Documentos/     -> Declarações, atestados e históricos (privado)
@@ -18,6 +20,8 @@
 
 var ROOT_FOLDER_NAME = "SistemaEscolar_DB";
 var DATA_FOLDER_NAME = "AppDatabase_Data";
+var PLANILHAS_FOLDER_NAME = "Planilhas";
+var CHECKPOINTS_FOLDER_NAME = "Checkpoints";
 var BACKUP_FOLDER_NAME = "Backups";
 var ARQUIVOS_FOLDER_NAME = "Arquivos";
 var CATEGORY_FOLDER_NAMES = {
@@ -38,12 +42,14 @@ var STORAGE_PREFIX = "sistema_escolar_v2_";
 var MAX_SHEET_CELL_CHARS = 45000;
 
 // CacheService chunking (80 KB por bloco para contornar limite de 100 KB/chave)
-var CACHE_KEY_PREFIX = "SE_DB_ROOT_V22";
+var CACHE_KEY_PREFIX = "SE_DB_ROOT_V23";
 var CACHE_CHUNK_SIZE = 80000;
 var CACHE_TTL_SECONDS = 21600; // 6 horas
 
 var PROP_ROOT_FOLDER_ID = "SE_ROOT_FOLDER_ID";
 var PROP_DATA_FOLDER_ID = "SE_DATA_FOLDER_ID";
+var PROP_PLANILHAS_FOLDER_ID = "SE_PLANILHAS_FOLDER_ID";
+var PROP_CHECKPOINTS_FOLDER_ID = "SE_CHECKPOINTS_FOLDER_ID";
 var PROP_BACKUP_FOLDER_ID = "SE_BACKUP_FOLDER_ID";
 var PROP_ARQUIVOS_FOLDER_ID = "SE_ARQUIVOS_FOLDER_ID";
 var PROP_IMAGENS_FOLDER_ID = "SE_IMAGENS_FOLDER_ID";
@@ -128,7 +134,8 @@ function doGet(e) {
 
     // A) PING / TESTE DE CONEXÃO
     if (action === "ping" || action === "test") {
-      var ss = getOrCreateSpreadsheet(dataFolder);
+      var ss = getOrCreateSpreadsheet(folders);
+      migrateLegacyCheckpointsToFolder(folders);
       setupDailyBackupTrigger();
       var rootFile = findRootJsonFile(dataFolder);
       var scriptSecret = PropertiesService.getScriptProperties().getProperty("API_SECRET") || "";
@@ -142,42 +149,39 @@ function doGet(e) {
         securedWithToken: Boolean(scriptSecret),
         rootFolder: ROOT_FOLDER_NAME,
         folder: ROOT_FOLDER_NAME + "/" + DATA_FOLDER_NAME,
-        folders: {
-          root: ROOT_FOLDER_NAME,
-          rootUrl: folders.root.getUrl(),
-          dataUrl: folders.data.getUrl(),
-          backupUrl: folders.backup.getUrl(),
-          arquivosUrl: folders.arquivos.getUrl(),
-          imagensUrl: folders.imagens.getUrl(),
-          documentosUrl: folders.documentos.getUrl(),
-          contratosUrl: folders.contratos.getUrl(),
-          boletosUrl: folders.boletos.getUrl(),
-          apostilasUrl: folders.apostilas.getUrl(),
-          exerciciosUrl: folders.exercicios.getUrl(),
-          correcoesUrl: folders.correcoes.getUrl(),
-          mediaUrl: folders.imagens.getUrl()
-        },
+        folders: buildFoldersUrlMap(folders),
         spreadsheetName: ss.getName(),
         spreadsheetUrl: ss.getUrl(),
         spreadsheetId: ss.getId(),
         exportXlsxUrl: exportUrl,
         cacheEnabled: true,
         lockEnabled: true,
-        version: "2.2-Cloud",
+        supportsFullReset: true,
+        version: "2.3-Cloud",
         timestamp: new Date().getTime(),
-        message: "Conexao ativa! Motor GUIE v2.2-Cloud pronto (" + ss.getName() + ")."
+        message: "Conexao ativa! Motor GUIE v2.3-Cloud pronto (" + ss.getName() + ")."
       });
     }
 
-    // B) LISTAR ARQUIVOS, CHECKPOINTS, BACKUPS E PASTAS CATEGORIZADAS NO DRIVE
+    // B) LISTAR ARQUIVOS, PLANILHAS, CHECKPOINTS, BACKUPS E PASTAS CATEGORIZADAS NO DRIVE
     if (action === "list_files") {
       var list = [];
       var requestedCategory = String(params.folder || params.category || "").toLowerCase();
 
-      if (requestedCategory && folders[requestedCategory]) {
+      if (requestedCategory === "database") {
+        collectFolderFiles(dataFolder, "AppDatabase_Data", "database", list);
+      } else if (requestedCategory === "planilhas") {
+        collectFolderFiles(folders.planilhas, "Planilhas", "planilhas", list);
+      } else if (requestedCategory === "checkpoints") {
+        collectFolderFiles(folders.checkpoints, "Checkpoints", "checkpoints", list);
+      } else if (requestedCategory === "backups" || requestedCategory === "backup") {
+        collectFolderFiles(folders.backup, "Backups", "backups", list);
+      } else if (requestedCategory && folders[requestedCategory]) {
         collectFolderFiles(folders[requestedCategory], CATEGORY_FOLDER_NAMES[requestedCategory] || requestedCategory, requestedCategory, list);
       } else {
         collectFolderFiles(dataFolder, "AppDatabase_Data", "database", list);
+        collectFolderFiles(folders.planilhas, "Planilhas", "planilhas", list);
+        collectFolderFiles(folders.checkpoints, "Checkpoints", "checkpoints", list);
         collectFolderFiles(folders.backup, "Backups", "backups", list);
         collectFolderFiles(folders.imagens, "Imagens", "imagens", list);
         collectFolderFiles(folders.documentos, "Documentos", "documentos", list);
@@ -197,17 +201,7 @@ function doGet(e) {
       return jsonResponse({
         status: "success",
         files: list,
-        folders: {
-          rootUrl: folders.root.getUrl(),
-          arquivosUrl: folders.arquivos.getUrl(),
-          imagensUrl: folders.imagens.getUrl(),
-          documentosUrl: folders.documentos.getUrl(),
-          contratosUrl: folders.contratos.getUrl(),
-          boletosUrl: folders.boletos.getUrl(),
-          apostilasUrl: folders.apostilas.getUrl(),
-          exerciciosUrl: folders.exercicios.getUrl(),
-          correcoesUrl: folders.correcoes.getUrl()
-        }
+        folders: buildFoldersUrlMap(folders)
       });
     }
 
@@ -217,7 +211,10 @@ function doGet(e) {
       if (targetFileName === AUTH_CREDENTIALS_FILE || targetFileName === GUIE_SIGN_CLOUD_FILE) {
         return jsonResponse({ status: "unauthorized", statusCode: 403, message: "Arquivo restrito ao servidor." });
       }
-      var targetFile = findJsonFileByName(dataFolder, targetFileName) || findJsonFileByName(folders.backup, targetFileName);
+      var targetFile =
+        findJsonFileByName(folders.checkpoints, targetFileName) ||
+        findJsonFileByName(folders.backup, targetFileName) ||
+        findJsonFileByName(dataFolder, targetFileName);
       if (!targetFile) {
         return jsonResponse({
           status: "error",
@@ -265,7 +262,7 @@ function doGet(e) {
     // D) LEITURA COMPLETA DO BANCO (GET / GET_DATABASE)
     if (action === "get" || action === "GET_DATABASE") {
       var bypassCache = params.nocache === "1" || params.nocache === "true";
-      var ssGet = getOrCreateSpreadsheet(dataFolder);
+      var ssGet = getOrCreateSpreadsheet(folders);
       var exportUrlGet = "https://docs.google.com/spreadsheets/d/" + ssGet.getId() + "/export?format=xlsx";
 
       if (!bypassCache) {
@@ -410,7 +407,7 @@ function doPost(e) {
 
     var folders = getSchoolFolders();
     var dataFolder = folders.data;
-    var ss = getOrCreateSpreadsheet(dataFolder);
+    var ss = getOrCreateSpreadsheet(folders);
     var exportUrl = "https://docs.google.com/spreadsheets/d/" + ss.getId() + "/export?format=xlsx";
 
     // A) SAVE COMPLETO (NO-SQL JSON + CONTROLE DE REVISÃO + CACHE + ESPELHAMENTO SEGURO NO SHEETS)
@@ -424,7 +421,7 @@ function doPost(e) {
       normalized._meta = {
         rev: nextRev,
         updatedAt: updatedAtIso,
-        engine: "GUIE-v2.2-Cloud"
+        engine: "GUIE-v2.3-Cloud"
       };
 
       var jsonString = JSON.stringify(normalized);
@@ -458,7 +455,7 @@ function doPost(e) {
       });
     }
 
-    // B) CRIAR CHECKPOINT IMUTÁVEL NO DRIVE
+    // B) CRIAR CHECKPOINT IMUTÁVEL NA PASTA SEPARADA Checkpoints/
     if (action === "create_checkpoint") {
       var chkData = payload.data ? normalizeDatabasePayload(payload.data) : null;
       if (!chkData) {
@@ -473,15 +470,15 @@ function doPost(e) {
       var chkName = "checkpoint_" + stamp + customLabel + ".json";
       var chkContent = JSON.stringify(chkData, null, 2);
 
-      var createdFile = dataFolder.createFile(chkName, chkContent, MimeType.PLAIN_TEXT);
-      folders.backup.createFile(chkName, chkContent, MimeType.PLAIN_TEXT);
+      var createdFile = folders.checkpoints.createFile(chkName, chkContent, MimeType.PLAIN_TEXT);
 
       return jsonResponse({
         status: "success",
         fileId: createdFile.getId(),
         fileName: chkName,
+        folder: CHECKPOINTS_FOLDER_NAME,
         url: createdFile.getUrl(),
-        message: "Checkpoint criado no Drive: " + chkName
+        message: "Checkpoint criado em " + CHECKPOINTS_FOLDER_NAME + "/: " + chkName
       });
     }
 
@@ -491,12 +488,22 @@ function doPost(e) {
       if (!restoreName) {
         return jsonResponse({ status: "error", message: "Nome do checkpoint ausente." });
       }
-      var srcFile = findJsonFileByName(dataFolder, restoreName) || findJsonFileByName(folders.backup, restoreName);
+      var srcFile =
+        findJsonFileByName(folders.checkpoints, restoreName) ||
+        findJsonFileByName(folders.backup, restoreName) ||
+        findJsonFileByName(dataFolder, restoreName);
       if (!srcFile) {
         return jsonResponse({ status: "error", message: "Checkpoint nao encontrado: " + restoreName });
       }
 
       var restoredData = normalizeDatabasePayload(JSON.parse(srcFile.getBlob().getDataAsString("UTF-8") || "{}"));
+      var restoredProps = PropertiesService.getScriptProperties();
+      var nextRestoredRev = Number(restoredProps.getProperty("SE_DB_REV") || "0") + 1;
+      restoredData._meta = {
+        rev: nextRestoredRev,
+        updatedAt: new Date().toISOString(),
+        engine: "GUIE-v2.3-Cloud"
+      };
       var restoredStr = JSON.stringify(restoredData);
 
       // Salva backup de segurança antes de sobrescrever root
@@ -507,14 +514,133 @@ function doPost(e) {
       }
 
       upsertRootJsonFile(dataFolder, restoredStr);
+      restoredProps.setProperty("SE_DB_REV", String(nextRestoredRev));
       writeChunkedCache(restoredStr);
       mirrorDatabaseToSheets(ss, restoredData);
 
       return jsonResponse({
         status: "success",
         fileName: restoreName,
+        rev: nextRestoredRev,
         data: restoredData,
         message: "Checkpoint restaurado como Banco Mestre (database_root.json)!"
+      });
+    }
+
+    // C2) RESET TOTAL DE FÁBRICA (APAGA TODAS AS ABAS DO SHEETS, ARQUIVOS DO DRIVE, CHECKPOINTS, BACKUPS E CACHE)
+    if (action === "reset_all" || action === "wipe_all") {
+      var confirmText = String(payload.confirm || "").trim().toUpperCase();
+      if (confirmText !== "ZERAR TUDO") {
+        return jsonResponse({
+          status: "error",
+          statusCode: 400,
+          message: "Confirmacao invalida. Envie confirm='ZERAR TUDO' para executar o reset completo."
+        });
+      }
+
+      var wipeFiles = payload.wipeFiles !== false;
+      var wipeCheckpoints = payload.wipeCheckpoints !== false;
+      var wipeBackups = payload.wipeBackups !== false;
+      var wipeUsers = payload.wipeUsers === true;
+
+      var filesTrashed = 0;
+      var checkpointsTrashed = 0;
+      var backupsTrashed = 0;
+
+      if (wipeFiles) {
+        filesTrashed += trashAllFilesInFolder(folders.imagens);
+        filesTrashed += trashAllFilesInFolder(folders.documentos);
+        filesTrashed += trashAllFilesInFolder(folders.contratos);
+        filesTrashed += trashAllFilesInFolder(folders.boletos);
+        filesTrashed += trashAllFilesInFolder(folders.apostilas);
+        filesTrashed += trashAllFilesInFolder(folders.exercicios);
+        filesTrashed += trashAllFilesInFolder(folders.correcoes);
+        filesTrashed += trashAllFilesInFolder(folders.arquivos);
+      }
+
+      if (wipeCheckpoints) {
+        checkpointsTrashed += trashAllFilesInFolder(folders.checkpoints);
+        // Remove também checkpoints legados dentro de AppDatabase_Data
+        var legacyFiles = dataFolder.getFiles();
+        while (legacyFiles.hasNext()) {
+          var lf = legacyFiles.next();
+          var lname = lf.getName();
+          if (lname.indexOf("checkpoint_") === 0 || lname.indexOf("pre_restore_") === 0) {
+            try {
+              lf.setTrashed(true);
+              checkpointsTrashed++;
+            } catch (eTrashLegacy) {}
+          }
+        }
+      }
+
+      if (wipeBackups) {
+        backupsTrashed += trashAllFilesInFolder(folders.backup);
+      }
+
+      // Limpa sessões e verificações GUIE SIGN na nuvem
+      var existingGs = findJsonFileByName(dataFolder, GUIE_SIGN_CLOUD_FILE);
+      var emptyGsJson = JSON.stringify({ sessions: {}, verifications: {}, audits: [] });
+      if (existingGs) {
+        existingGs.setContent(emptyGsJson);
+      }
+
+      // Opcional: limpa credenciais de usuários para voltar ao login inicial admin/admin
+      var credentialsCleared = false;
+      if (wipeUsers) {
+        var existingCred = findJsonFileByName(dataFolder, AUTH_CREDENTIALS_FILE);
+        if (existingCred) {
+          existingCred.setContent("{}");
+          credentialsCleared = true;
+        }
+      }
+
+      // Incrementa revisão global para que todos os PCs e celulares adotem o banco zerado
+      var resetProps = PropertiesService.getScriptProperties();
+      var nextResetRev = Number(resetProps.getProperty("SE_DB_REV") || "0") + 1;
+      var resetIso = new Date().toISOString();
+
+      var cleanSnapshot = payload.data && typeof payload.data === "object"
+        ? normalizeDatabasePayload(payload.data)
+        : {};
+      if (wipeUsers) {
+        cleanSnapshot.userAccounts = [];
+        cleanSnapshot.inviteLinks = [];
+      }
+      cleanSnapshot._meta = {
+        rev: nextResetRev,
+        updatedAt: resetIso,
+        resetAt: resetIso,
+        engine: "GUIE-v2.3-Cloud"
+      };
+
+      clearChunkedCache();
+      var cleanJsonStr = JSON.stringify(cleanSnapshot);
+      upsertRootJsonFile(dataFolder, cleanJsonStr);
+      resetProps.setProperty("SE_DB_REV", String(nextResetRev));
+      writeChunkedCache(cleanJsonStr);
+
+      var sheetsCleared = clearSpreadsheetAllTabs(ss, cleanSnapshot);
+
+      return jsonResponse({
+        status: "success",
+        success: true,
+        rev: nextResetRev,
+        resetAt: resetIso,
+        stats: {
+          sheetsCleared: sheetsCleared,
+          filesTrashed: filesTrashed,
+          checkpointsTrashed: checkpointsTrashed,
+          backupsTrashed: backupsTrashed,
+          guieSignCleared: true,
+          credentialsCleared: credentialsCleared
+        },
+        spreadsheetName: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        spreadsheetId: ss.getId(),
+        exportXlsxUrl: exportUrl,
+        folders: buildFoldersUrlMap(folders),
+        message: "Sistema zerado! " + sheetsCleared + " abas limpas no Sheets, " + filesTrashed + " arquivos, " + checkpointsTrashed + " checkpoints e " + backupsTrashed + " backups enviados para a lixeira do Drive."
       });
     }
 
@@ -620,7 +746,7 @@ function runDailyBackup() {
     }
   }
 
-  var ss = getOrCreateSpreadsheet(dataFolder);
+  var ss = getOrCreateSpreadsheet(folders);
   var sheetBackupName = "SHEETS_BACKUP_" + stamp;
   var existingSheetBackups = backupFolder.getFilesByName(sheetBackupName);
   if (!existingSheetBackups.hasNext()) {
@@ -648,7 +774,8 @@ function setupDailyBackupTrigger() {
 
 function inicializarPlanilha() {
   var folders = getSchoolFolders();
-  var ss = getOrCreateSpreadsheet(folders.data);
+  var ss = getOrCreateSpreadsheet(folders);
+  migrateLegacyCheckpointsToFolder(folders);
   setupDailyBackupTrigger();
   Logger.log("Planilha pronta: " + ss.getUrl());
   return ss.getUrl();
@@ -656,7 +783,7 @@ function inicializarPlanilha() {
 
 function testConnection() {
   var folders = getSchoolFolders();
-  var ss = getOrCreateSpreadsheet(folders.data);
+  var ss = getOrCreateSpreadsheet(folders);
   Logger.log("Pasta raiz: " + folders.root.getUrl());
   Logger.log("Planilha: " + ss.getUrl());
   return { root: folders.root.getUrl(), spreadsheet: ss.getUrl() };
@@ -688,6 +815,8 @@ function validateSecurityToken(params, payload) {
 function getSchoolFolders() {
   var root = getOrCreateFolderCached(PROP_ROOT_FOLDER_ID, null, ROOT_FOLDER_NAME);
   var data = getOrCreateFolderCached(PROP_DATA_FOLDER_ID, root, DATA_FOLDER_NAME);
+  var planilhas = getOrCreateFolderCached(PROP_PLANILHAS_FOLDER_ID, root, PLANILHAS_FOLDER_NAME);
+  var checkpoints = getOrCreateFolderCached(PROP_CHECKPOINTS_FOLDER_ID, root, CHECKPOINTS_FOLDER_NAME);
   var backup = getOrCreateFolderCached(PROP_BACKUP_FOLDER_ID, root, BACKUP_FOLDER_NAME);
   var arquivos = getOrCreateFolderCached(PROP_ARQUIVOS_FOLDER_ID, root, ARQUIVOS_FOLDER_NAME);
 
@@ -702,6 +831,8 @@ function getSchoolFolders() {
   return {
     root: root,
     data: data,
+    planilhas: planilhas,
+    checkpoints: checkpoints,
     backup: backup,
     arquivos: arquivos,
     media: arquivos,
@@ -713,6 +844,58 @@ function getSchoolFolders() {
     exercicios: exercicios,
     correcoes: correcoes
   };
+}
+
+function buildFoldersUrlMap(folders) {
+  return {
+    root: ROOT_FOLDER_NAME,
+    rootUrl: folders.root.getUrl(),
+    dataUrl: folders.data.getUrl(),
+    planilhasUrl: folders.planilhas.getUrl(),
+    checkpointsUrl: folders.checkpoints.getUrl(),
+    backupUrl: folders.backup.getUrl(),
+    arquivosUrl: folders.arquivos.getUrl(),
+    imagensUrl: folders.imagens.getUrl(),
+    documentosUrl: folders.documentos.getUrl(),
+    contratosUrl: folders.contratos.getUrl(),
+    boletosUrl: folders.boletos.getUrl(),
+    apostilasUrl: folders.apostilas.getUrl(),
+    exerciciosUrl: folders.exercicios.getUrl(),
+    correcoesUrl: folders.correcoes.getUrl(),
+    mediaUrl: folders.imagens.getUrl()
+  };
+}
+
+function moveFileSafelyToFolder(file, destFolder) {
+  try {
+    if (typeof file.moveTo === "function") {
+      file.moveTo(destFolder);
+      return;
+    }
+  } catch (eMove) {}
+  try {
+    destFolder.addFile(file);
+    var parents = file.getParents();
+    while (parents.hasNext()) {
+      var p = parents.next();
+      if (p.getId() !== destFolder.getId()) {
+        try { p.removeFile(file); } catch (eRem) {}
+      }
+    }
+  } catch (eLegacy) {}
+}
+
+function migrateLegacyCheckpointsToFolder(folders) {
+  try {
+    var files = folders.data.getFiles();
+    while (files.hasNext()) {
+      var f = files.next();
+      var name = f.getName();
+      if (name.indexOf("checkpoint_") === 0 && name.indexOf(".json") > 0) {
+        moveFileSafelyToFolder(f, folders.checkpoints);
+      }
+    }
+  } catch (eMig) {}
 }
 
 function getOrCreateFolderCached(propKey, parentFolder, folderName) {
@@ -739,33 +922,93 @@ function getOrCreateFolderCached(propKey, parentFolder, folderName) {
   return folder;
 }
 
-function getOrCreateSpreadsheet(dataFolder) {
+function getOrCreateSpreadsheet(folders) {
+  var planilhasFolder = folders.planilhas || folders;
+  var dataFolder = folders.data || null;
   var props = PropertiesService.getScriptProperties();
   var cachedId = props.getProperty(PROP_SPREADSHEET_ID);
   if (cachedId) {
     try {
       var fileCheck = DriveApp.getFileById(cachedId);
       if (fileCheck && !fileCheck.isTrashed()) {
+        // Garante que a planilha esteja organizada dentro da pasta Planilhas/
+        if (folders.planilhas) {
+          var alreadyInPlanilhas = false;
+          var ps = fileCheck.getParents();
+          while (ps.hasNext()) {
+            if (ps.next().getId() === planilhasFolder.getId()) {
+              alreadyInPlanilhas = true;
+              break;
+            }
+          }
+          if (!alreadyInPlanilhas) {
+            moveFileSafelyToFolder(fileCheck, planilhasFolder);
+          }
+        }
         return SpreadsheetApp.openById(cachedId);
       }
     } catch (e) {}
   }
 
-  var files = dataFolder.getFilesByName(SPREADSHEET_BASE_NAME);
-  if (files.hasNext()) {
-    var existingFile = files.next();
+  var filesInPlanilhas = planilhasFolder.getFilesByName(SPREADSHEET_BASE_NAME);
+  if (filesInPlanilhas.hasNext()) {
+    var existingFile = filesInPlanilhas.next();
     props.setProperty(PROP_SPREADSHEET_ID, existingFile.getId());
     return SpreadsheetApp.openById(existingFile.getId());
   }
 
+  // Migração automática caso a planilha exista na pasta legada AppDatabase_Data/
+  if (dataFolder) {
+    var legacyFiles = dataFolder.getFilesByName(SPREADSHEET_BASE_NAME);
+    if (legacyFiles.hasNext()) {
+      var legacyFile = legacyFiles.next();
+      moveFileSafelyToFolder(legacyFile, planilhasFolder);
+      props.setProperty(PROP_SPREADSHEET_ID, legacyFile.getId());
+      return SpreadsheetApp.openById(legacyFile.getId());
+    }
+  }
+
   var ss = SpreadsheetApp.create(SPREADSHEET_BASE_NAME);
   var ssFile = DriveApp.getFileById(ss.getId());
-  dataFolder.addFile(ssFile);
-  try {
-    DriveApp.getRootFolder().removeFile(ssFile);
-  } catch (eRoot) {}
+  moveFileSafelyToFolder(ssFile, planilhasFolder);
   props.setProperty(PROP_SPREADSHEET_ID, ss.getId());
   return ss;
+}
+
+function trashAllFilesInFolder(folder) {
+  var count = 0;
+  try {
+    var files = folder.getFiles();
+    while (files.hasNext()) {
+      var f = files.next();
+      try {
+        f.setTrashed(true);
+        count++;
+      } catch (eItem) {}
+    }
+  } catch (eFolder) {}
+  return count;
+}
+
+function clearSpreadsheetAllTabs(ss, cleanDbObj) {
+  var sheets = ss.getSheets();
+  var cleared = 0;
+  for (var i = 0; i < sheets.length; i++) {
+    var sh = sheets[i];
+    try {
+      sh.clearContents();
+      sh.clearFormats();
+      sh.getRange(1, 1, 1, 1).setValues([["Sem registros"]]);
+      formatHeaderRow(sh, 1);
+      cleared++;
+    } catch (eSh) {}
+  }
+  if (cleanDbObj && typeof cleanDbObj === "object") {
+    try {
+      mirrorDatabaseToSheets(ss, cleanDbObj);
+    } catch (eMir) {}
+  }
+  return cleared;
 }
 
 function findRootJsonFile(dataFolder) {
@@ -848,6 +1091,23 @@ function readChunkedCache() {
   } catch (e) {
     return null;
   }
+}
+
+function clearChunkedCache() {
+  try {
+    var cache = CacheService.getScriptCache();
+    var metaStr = cache.get(CACHE_KEY_PREFIX + "_META");
+    var keysToRemove = [CACHE_KEY_PREFIX + "_META", "SE_DB_ROOT_V22_META"];
+    if (metaStr) {
+      var meta = JSON.parse(metaStr);
+      if (meta && meta.chunks) {
+        for (var i = 0; i < meta.chunks; i++) {
+          keysToRemove.push(CACHE_KEY_PREFIX + "_P" + i);
+        }
+      }
+    }
+    cache.removeAll(keysToRemove);
+  } catch (e) {}
 }
 
 function writeChunkedCache(rawString) {

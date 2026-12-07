@@ -15,6 +15,8 @@ export interface DriveFoldersMap {
   root?: string;
   rootUrl?: string;
   dataUrl?: string;
+  planilhasUrl?: string;
+  checkpointsUrl?: string;
   backupUrl?: string;
   arquivosUrl?: string;
   imagensUrl?: string;
@@ -442,7 +444,7 @@ export const fetchFromGoogleDrive = async (
 export const listDriveFiles = async (
   url?: string,
   token?: string,
-  folderFilter?: DriveFolderCategory | 'database' | 'backups' | 'all'
+  folderFilter?: DriveFolderCategory | 'database' | 'planilhas' | 'checkpoints' | 'backups' | 'all'
 ): Promise<{ files: DriveFileEntry[]; folders?: DriveFoldersMap }> => {
   const res = await executeDriveRequest({
     targetUrl: url,
@@ -454,6 +456,84 @@ export const listDriveFiles = async (
     saveDriveConfig({ folders: { ...getDriveConfig().folders, ...res.folders } });
   }
   return res;
+};
+
+// 4B. Reset total de fábrica na nuvem (Planilha Sheets + database_root.json + Pastas do Drive + Checkpoints + Backups)
+export interface CloudResetOptions {
+  confirm: string;
+  emptySnapshot: Record<string, any>;
+  wipeFiles?: boolean;
+  wipeCheckpoints?: boolean;
+  wipeBackups?: boolean;
+  wipeUsers?: boolean;
+}
+
+export interface CloudResetResult {
+  status: string;
+  cloudWiped?: boolean;
+  legacyScriptFallback?: boolean;
+  rev?: number;
+  resetAt?: string;
+  stats?: {
+    sheetsCleared?: number;
+    filesTrashed?: number;
+    checkpointsTrashed?: number;
+    backupsTrashed?: number;
+    guieSignCleared?: boolean;
+    credentialsCleared?: boolean;
+  };
+  folders?: DriveFoldersMap;
+  message?: string;
+}
+
+export const resetGoogleDriveDatabase = async (
+  options: CloudResetOptions
+): Promise<CloudResetResult> => {
+  const cfg = getDriveConfig();
+  const effectiveUrl = getEffectiveDriveUrl();
+  const res = await fetch('/api/drive-proxy', {
+    method: 'POST',
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+    credentials: 'include',
+    body: JSON.stringify({
+      action: 'reset_all',
+      confirm: options.confirm,
+      targetUrl: effectiveUrl || undefined,
+      apiToken: cfg.apiToken || undefined,
+      data: options.emptySnapshot,
+      wipeFiles: options.wipeFiles !== false,
+      wipeCheckpoints: options.wipeCheckpoints !== false,
+      wipeBackups: options.wipeBackups !== false,
+      wipeUsers: options.wipeUsers === true,
+    }),
+  });
+
+  const text = await res.text();
+  let json: any;
+  try {
+    json = JSON.parse(text || '{}');
+  } catch {
+    throw new Error(`Resposta inválida do servidor ao zerar o banco (${res.status}).`);
+  }
+
+  if (!res.ok || json.status === 'error') {
+    throw new Error(json.message || `Falha ao zerar banco de dados (HTTP ${res.status}).`);
+  }
+
+  if (json.folders) {
+    saveDriveConfig({
+      folders: { ...cfg.folders, ...json.folders },
+      lastSyncTimestamp: Date.now(),
+      lastMessage: json.message || 'Banco de dados zerado.',
+    });
+  } else if (effectiveUrl) {
+    saveDriveConfig({
+      lastSyncTimestamp: Date.now(),
+      lastMessage: json.message || 'Banco de dados zerado.',
+    });
+  }
+
+  return json as CloudResetResult;
 };
 
 // 5. Baixar conteúdo de arquivo / checkpoint específico

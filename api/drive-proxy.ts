@@ -1,5 +1,12 @@
+import fs from 'fs';
+import path from 'path';
 import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from './_driveUtils.js';
-import { applySameOriginCors, verifyRequestSession } from './_sessionUtils.js';
+import {
+  applySameOriginCors,
+  checkRateLimit,
+  getClientIpAddress,
+  verifyRequestSession,
+} from './_sessionUtils.js';
 
 const SERVER_ONLY_ACTIONS = new Set([
   'get_credentials',
@@ -12,7 +19,58 @@ const ADMIN_ONLY_ACTIONS = new Set([
   'SET_API_SECRET',
   'set_as_root',
   'create_checkpoint',
+  'reset_all',
+  'wipe_all',
 ]);
+
+const LOCAL_AUTH_FILE = path.resolve(process.cwd(), 'auth-store.json');
+const LOCAL_GUIE_SIGN_PATHS = [
+  path.resolve(process.cwd(), '.data', 'guie_sign_store.json'),
+  path.resolve('/tmp', '.guie_data', 'guie_sign_store.json'),
+];
+
+function wipeLocalServerStores(wipeUsers: boolean): {
+  guieSignCleared: boolean;
+  usersCleared: boolean;
+} {
+  const g = globalThis as any;
+  let guieSignCleared = false;
+  let usersCleared = false;
+
+  try {
+    const emptyGs = JSON.stringify({ sessions: {}, verifications: {}, audits: [] }, null, 2);
+    g.__guieSignStore = { sessions: {}, verifications: {}, audits: [] };
+    for (const filePath of LOCAL_GUIE_SIGN_PATHS) {
+      if (fs.existsSync(filePath)) {
+        fs.writeFileSync(filePath, emptyGs, 'utf-8');
+      }
+    }
+    guieSignCleared = true;
+  } catch {
+    // Serverless read-only filesystem: ignore
+  }
+
+  if (wipeUsers) {
+    try {
+      const emptyAuth = {
+        userAccounts: [],
+        inviteLinks: [],
+        credentials: {},
+        deviceTokens: [],
+        passkeys: [],
+      };
+      g.__learnupAuthStore = emptyAuth;
+      if (fs.existsSync(LOCAL_AUTH_FILE)) {
+        fs.writeFileSync(LOCAL_AUTH_FILE, JSON.stringify(emptyAuth, null, 2), 'utf-8');
+      }
+      usersCleared = true;
+    } catch {
+      // Serverless read-only filesystem: ignore
+    }
+  }
+
+  return { guieSignCleared, usersCleared };
+}
 
 export default async function handler(req: any, res: any) {
   const originAllowed = applySameOriginCors(req, res, 'GET, POST, OPTIONS');
@@ -61,6 +119,105 @@ export default async function handler(req: any, res: any) {
       session.role === 'master'
         ? merged.targetUrl || effectiveServer.webappUrl
         : effectiveServer.webappUrl || merged.targetUrl;
+
+    // Reset completo (local + nuvem) — protegido por sessão master, rate limit e confirmação explícita
+    if (requestedAction === 'reset_all' || requestedAction === 'wipe_all') {
+      if (req.method !== 'POST') {
+        return res.status(405).json({ status: 'error', message: 'Use POST para zerar o banco.' });
+      }
+      const ip = getClientIpAddress(req);
+      const rl = checkRateLimit(`reset-all:${session.sub}:${ip}`, 5, 10 * 60 * 1000);
+      if (!rl.allowed) {
+        return res.status(429).json({
+          status: 'error',
+          message: `Muitas tentativas de reset. Aguarde ${rl.retryAfterSec}s.`,
+        });
+      }
+      const confirmStr = String(merged.confirm || '').trim().toUpperCase();
+      if (confirmStr !== 'ZERAR TUDO') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Confirmação obrigatória inválida. Digite ZERAR TUDO para prosseguir.',
+        });
+      }
+
+      const wipeUsers = merged.wipeUsers === true;
+      const localCleared = wipeLocalServerStores(wipeUsers);
+
+      if (!resolvedTargetUrl) {
+        return res.status(200).json({
+          status: 'success',
+          success: true,
+          cloudWiped: false,
+          localServerCleared: localCleared,
+          message: 'Base local e servidor zerados (nenhum Google Drive conectado).',
+        });
+      }
+
+      const cloudResult = await forwardToGoogleAppsScript({
+        targetUrl: resolvedTargetUrl,
+        action: 'reset_all',
+        data: merged.data,
+        apiToken: merged.apiToken,
+        token: merged.token,
+        extraBody: {
+          ...body,
+          action: 'reset_all',
+          confirm: 'ZERAR TUDO',
+          wipeFiles: merged.wipeFiles !== false,
+          wipeCheckpoints: merged.wipeCheckpoints !== false,
+          wipeBackups: merged.wipeBackups !== false,
+          wipeUsers,
+        },
+      });
+
+      // Fallback automático se o Apps Script implantado ainda estiver na v2.2-Cloud (sem action reset_all)
+      const cloudErrMsg = String(cloudResult.body?.message || '');
+      if (
+        cloudResult.body?.status === 'error' &&
+        /desconhecida.*reset_all|unknown.*reset_all/i.test(cloudErrMsg)
+      ) {
+        const emptySaveRes = await forwardToGoogleAppsScript({
+          targetUrl: resolvedTargetUrl,
+          action: 'save',
+          data: merged.data || {},
+          apiToken: merged.apiToken,
+          token: merged.token,
+        });
+        if (wipeUsers) {
+          await forwardToGoogleAppsScript({
+            targetUrl: resolvedTargetUrl,
+            action: 'save_credentials',
+            data: {},
+            apiToken: merged.apiToken,
+            token: merged.token,
+          }).catch(() => {});
+        }
+        await forwardToGoogleAppsScript({
+          targetUrl: resolvedTargetUrl,
+          action: 'save_guie_sign',
+          data: { sessions: {}, verifications: {}, audits: [] },
+          apiToken: merged.apiToken,
+          token: merged.token,
+        }).catch(() => {});
+
+        return res.status(emptySaveRes.status).json({
+          ...(emptySaveRes.body || {}),
+          status: emptySaveRes.status < 400 ? 'success' : 'error',
+          cloudWiped: emptySaveRes.status < 400,
+          legacyScriptFallback: true,
+          localServerCleared: localCleared,
+          message:
+            'Planilha Google Sheets, banco JSON e GUIE SIGN foram zerados! Atualize o Code.gs para v2.3-Cloud para apagar também arquivos antigos nas pastas do Drive e separar Planilhas/ e Checkpoints/.',
+        });
+      }
+
+      return res.status(cloudResult.status).json({
+        ...(cloudResult.body || {}),
+        cloudWiped: cloudResult.status < 400 && cloudResult.body?.status !== 'error',
+        localServerCleared: localCleared,
+      });
+    }
 
     const result = await forwardToGoogleAppsScript({
       targetUrl: resolvedTargetUrl,

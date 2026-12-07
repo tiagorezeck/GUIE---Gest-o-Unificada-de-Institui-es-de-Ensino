@@ -1139,3 +1139,25 @@ export function initOfflineConnectivityWatcher() {
     }
   });
 }
+
+export async function clearAllOfflineStorage(): Promise<void> {
+  try {
+    const db = await openOfflineDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_MEDIA, STORE_QUEUE], 'readwrite');
+      tx.objectStore(STORE_MEDIA).clear();
+      tx.objectStore(STORE_QUEUE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore if IndexedDB is unavailable
+  }
+  try {
+    markDatabaseSyncDirty(false);
+  } catch {
+    // ignore
+  }
+  await refreshOfflineStorageStatus().catch(() => {});
+}
+

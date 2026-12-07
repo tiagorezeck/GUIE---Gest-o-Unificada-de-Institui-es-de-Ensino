@@ -91,13 +91,16 @@ import {
   INITIAL_DEFAULT_WITNESSES,
 } from './mockData';
 import {
+  CloudResetResult,
   fetchFromGoogleDrive,
   hydrateRuntimeConfig,
   isCloudActive,
   pushToGoogleDrive,
+  resetGoogleDriveDatabase,
   saveDriveConfig,
 } from './driveDatabase';
 import {
+  clearAllOfflineStorage,
   initOfflineConnectivityWatcher,
   markDatabaseSyncDirty,
   PatchRecordTarget,
@@ -471,19 +474,115 @@ function hydrateSeedContractsIfNeeded(
   return { contracts: hydrated, changed };
 }
 
+export const EMPTY_SCHOOL_INFO: SchoolInfo = {
+  name: 'Minha Escola',
+  cnpj: '',
+  razaoSocial: '',
+  phone: '',
+  email: '',
+  address: '',
+  city: '',
+  state: '',
+  directorName: '',
+  pedagogicalCoordinator: '',
+  logoUrl: '',
+};
+
+const RESET_AT_STORAGE_KEY = PREFIX + '_last_reset_at';
+
+function getStoredLastResetAt(): string {
+  try {
+    return localStorage.getItem(RESET_AT_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function setStoredLastResetAt(iso: string) {
+  try {
+    if (iso) localStorage.setItem(RESET_AT_STORAGE_KEY, iso);
+    else localStorage.removeItem(RESET_AT_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function buildEmptyDatabaseState(options?: {
+  keepSchoolInfo?: SchoolInfo;
+  keepUsers?: UserAccount[];
+  keepInvites?: InviteLinkRecord[];
+  keepCurrentUser?: UserProfile;
+}) {
+  const defaultTemplate = INITIAL_CONTRACT_TEMPLATES[0] ? [INITIAL_CONTRACT_TEMPLATES[0]] : [];
+  const defaultVersion = INITIAL_CONTRACT_TEMPLATE_VERSIONS[0]
+    ? [INITIAL_CONTRACT_TEMPLATE_VERSIONS[0]]
+    : [];
+  return {
+    schoolInfo: options?.keepSchoolInfo ? { ...options.keepSchoolInfo } : { ...EMPTY_SCHOOL_INFO },
+    courses: [] as Course[],
+    teachers: [] as Teacher[],
+    rooms: [] as Room[],
+    classes: [] as ClassItem[],
+    students: [] as Student[],
+    preEnrollments: [] as PreEnrollment[],
+    billets: [] as Billet[],
+    transactions: [] as Transaction[],
+    contracts: [] as Contract[],
+    attendance: [] as AttendanceRecord[],
+    grades: [] as GradeRecord[],
+    lessonLogs: [] as LessonLog[],
+    studyMaterials: [] as StudyMaterial[],
+    announcements: [] as SchoolAnnouncement[],
+    notifications: [] as NotificationItem[],
+    documentRequests: [] as DocumentRequest[],
+    notificationLogs: [] as NotificationLog[],
+    leads: [] as Lead[],
+    campaigns: [] as MarketingCampaign[],
+    occurrences: [] as PedagogicalOccurrence[],
+    subjects: [] as CourseSubject[],
+    assignments: [] as CourseAssignment[],
+    submissions: [] as StudentSubmission[],
+    contractDocs: [] as ContractDocument[],
+    currentUser: options?.keepCurrentUser || INITIAL_PROFILES[0],
+    financialAccounts: [] as FinancialAccount[],
+    planoContas: [] as PlanoContaItem[],
+    metasFinanceiras: [] as MetaFinanceira[],
+    contractTemplates: defaultTemplate,
+    contractTemplateVersions: defaultVersion,
+    schoolRepresentatives: [] as SchoolRepresentative[],
+    defaultWitnesses: [] as DefaultWitness[],
+    guieSignAudits: [] as GuieSignAuditEntry[],
+    events: [] as SchoolCalendarEvent[],
+    colaboradores: [] as Colaborador[],
+    cargosRH: [] as CargoRH[],
+    pontos: [] as PontoRecord[],
+    pontoAdjustments: [] as PontoAdjustmentRequest[],
+    ocorrenciasRH: [] as OcorrenciaRH[],
+    userAccounts: options?.keepUsers ? [...options.keepUsers] : ([] as UserAccount[]),
+    inviteLinks: options?.keepInvites ? [...options.keepInvites] : ([] as InviteLinkRecord[]),
+    rbacConfig: getDefaultRbacConfig(),
+  };
+}
+
 const initialTemplatesMigration = migrateContractTemplatesIfNeeded(
-  getStored<import('../types').ContractTemplate[]>('contractTemplates', INITIAL_CONTRACT_TEMPLATES),
-  getStored<import('../types').ContractTemplateVersion[]>('contractTemplateVersions', INITIAL_CONTRACT_TEMPLATE_VERSIONS)
+  getStored<import('../types').ContractTemplate[]>(
+    'contractTemplates',
+    INITIAL_CONTRACT_TEMPLATES[0] ? [INITIAL_CONTRACT_TEMPLATES[0]] : []
+  ),
+  getStored<import('../types').ContractTemplateVersion[]>(
+    'contractTemplateVersions',
+    INITIAL_CONTRACT_TEMPLATE_VERSIONS[0] ? [INITIAL_CONTRACT_TEMPLATE_VERSIONS[0]] : []
+  )
 );
 
-const initialSchoolInfo = getStored<SchoolInfo>('schoolInfo', INITIAL_SCHOOL_INFO);
-const initialCourses = getStored<Course[]>('courses', INITIAL_COURSES);
-const initialClasses = getStored<ClassItem[]>('classes', INITIAL_CLASSES);
-const initialStudents = getStored<Student[]>('students', INITIAL_STUDENTS);
-const initialReps = getStored<import('../types').SchoolRepresentative[]>('schoolRepresentatives', INITIAL_REPRESENTATIVES);
-const initialWitnesses = getStored<DefaultWitness[]>('defaultWitnesses', INITIAL_DEFAULT_WITNESSES);
+const initialSchoolInfo = getStored<SchoolInfo>('schoolInfo', EMPTY_SCHOOL_INFO);
+const initialCourses = getStored<Course[]>('courses', []);
+const initialClasses = getStored<ClassItem[]>('classes', []);
+const initialStudents = getStored<Student[]>('students', []);
+const initialReps = getStored<import('../types').SchoolRepresentative[]>('schoolRepresentatives', []);
+const initialWitnesses = getStored<DefaultWitness[]>('defaultWitnesses', []);
 const initialContractsHydration = hydrateSeedContractsIfNeeded(
-  getStored<Contract[]>('contracts', INITIAL_CONTRACTS),
+  getStored<Contract[]>('contracts', []),
   {
     templates: initialTemplatesMigration.templates,
     students: initialStudents,
@@ -498,48 +597,49 @@ const initialContractsHydration = hydrateSeedContractsIfNeeded(
 let state = {
   schoolInfo: initialSchoolInfo,
   courses: initialCourses,
-  teachers: getStored<Teacher[]>('teachers', INITIAL_TEACHERS),
-  rooms: getStored<Room[]>('rooms', INITIAL_ROOMS),
+  teachers: getStored<Teacher[]>('teachers', []),
+  rooms: getStored<Room[]>('rooms', []),
   classes: initialClasses,
   students: initialStudents,
-  preEnrollments: getStored<PreEnrollment[]>('preEnrollments', INITIAL_PRE_ENROLLMENTS),
-  billets: getStored<Billet[]>('billets', INITIAL_BILLETS),
-  transactions: getStored<Transaction[]>('transactions', INITIAL_TRANSACTIONS),
+  preEnrollments: getStored<PreEnrollment[]>('preEnrollments', []),
+  billets: getStored<Billet[]>('billets', []),
+  transactions: getStored<Transaction[]>('transactions', []),
   contracts: initialContractsHydration.contracts,
-  attendance: getStored<AttendanceRecord[]>('attendance', INITIAL_ATTENDANCE),
-  grades: getStored<GradeRecord[]>('grades', INITIAL_GRADES),
-  lessonLogs: getStored<LessonLog[]>('lessonLogs', INITIAL_LESSON_LOGS),
-  studyMaterials: getStored<StudyMaterial[]>('studyMaterials', INITIAL_STUDY_MATERIALS),
-  announcements: getStored<SchoolAnnouncement[]>('announcements', INITIAL_ANNOUNCEMENTS),
-  notifications: getStored<NotificationItem[]>('notifications', INITIAL_NOTIFICATIONS),
-  documentRequests: getStored<DocumentRequest[]>('documentRequests', INITIAL_DOCUMENT_REQUESTS),
-  notificationLogs: getStored<NotificationLog[]>('notificationLogs', INITIAL_NOTIFICATION_LOGS),
-  leads: getStored<Lead[]>('leads', INITIAL_LEADS),
-  campaigns: getStored<MarketingCampaign[]>('campaigns', INITIAL_CAMPAIGNS),
-  occurrences: getStored<PedagogicalOccurrence[]>('occurrences', INITIAL_OCCURRENCES),
-  subjects: getStored<CourseSubject[]>('subjects', INITIAL_SUBJECTS),
-  assignments: getStored<CourseAssignment[]>('assignments', INITIAL_ASSIGNMENTS),
-  submissions: getStored<StudentSubmission[]>('submissions', INITIAL_SUBMISSIONS),
-  contractDocs: getStored<ContractDocument[]>('contractDocs', INITIAL_CONTRACT_DOCS),
+  attendance: getStored<AttendanceRecord[]>('attendance', []),
+  grades: getStored<GradeRecord[]>('grades', []),
+  lessonLogs: getStored<LessonLog[]>('lessonLogs', []),
+  studyMaterials: getStored<StudyMaterial[]>('studyMaterials', []),
+  announcements: getStored<SchoolAnnouncement[]>('announcements', []),
+  notifications: getStored<NotificationItem[]>('notifications', []),
+  documentRequests: getStored<DocumentRequest[]>('documentRequests', []),
+  notificationLogs: getStored<NotificationLog[]>('notificationLogs', []),
+  leads: getStored<Lead[]>('leads', []),
+  campaigns: getStored<MarketingCampaign[]>('campaigns', []),
+  occurrences: getStored<PedagogicalOccurrence[]>('occurrences', []),
+  subjects: getStored<CourseSubject[]>('subjects', []),
+  assignments: getStored<CourseAssignment[]>('assignments', []),
+  submissions: getStored<StudentSubmission[]>('submissions', []),
+  contractDocs: getStored<ContractDocument[]>('contractDocs', []),
   currentUser: getStored<UserProfile>('currentUser', INITIAL_PROFILES[0]),
-  financialAccounts: getStored<FinancialAccount[]>('financialAccounts', INITIAL_FINANCIAL_ACCOUNTS),
-  planoContas: getStored<PlanoContaItem[]>('planoContas', INITIAL_PLANO_CONTAS),
-  metasFinanceiras: getStored<MetaFinanceira[]>('metasFinanceiras', INITIAL_METAS_FINANCEIRAS),
+  financialAccounts: getStored<FinancialAccount[]>('financialAccounts', []),
+  planoContas: getStored<PlanoContaItem[]>('planoContas', []),
+  metasFinanceiras: getStored<MetaFinanceira[]>('metasFinanceiras', []),
   contractTemplates: initialTemplatesMigration.templates,
   contractTemplateVersions: initialTemplatesMigration.versions,
   schoolRepresentatives: initialReps,
   defaultWitnesses: initialWitnesses,
   guieSignAudits: getStored<GuieSignAuditEntry[]>('guieSignAudits', []),
-  events: getStored<SchoolCalendarEvent[]>('events', INITIAL_CALENDAR_EVENTS),
-  colaboradores: getStored<Colaborador[]>('colaboradores', INITIAL_COLABORADORES),
-  cargosRH: getStored<CargoRH[]>('cargosRH', INITIAL_CARGOS_RH),
-  pontos: getStored<PontoRecord[]>('pontos', INITIAL_PONTOS),
+  events: getStored<SchoolCalendarEvent[]>('events', []),
+  colaboradores: getStored<Colaborador[]>('colaboradores', []),
+  cargosRH: getStored<CargoRH[]>('cargosRH', []),
+  pontos: getStored<PontoRecord[]>('pontos', []),
   pontoAdjustments: getStored<PontoAdjustmentRequest[]>('pontoAdjustments', []),
-  ocorrenciasRH: getStored<OcorrenciaRH[]>('ocorrenciasRH', INITIAL_OCORRENCIAS_RH),
+  ocorrenciasRH: getStored<OcorrenciaRH[]>('ocorrenciasRH', []),
   userAccounts: getStored<UserAccount[]>('userAccounts', []),
   inviteLinks: getStored<InviteLinkRecord[]>('inviteLinks', []),
-  rbacConfig: getStored<RbacConfig>('rbacConfig', getDefaultRbacConfig()),
+  rbacConfig: getDefaultRbacConfig(),
 };
+state.rbacConfig = getStored<RbacConfig>('rbacConfig', getDefaultRbacConfig());
 
 function reconcileOverdueBilletsInMemory(billets: Billet[]): { billets: Billet[]; changed: boolean } {
   if (!Array.isArray(billets) || billets.length === 0) return { billets: billets || [], changed: false };
@@ -631,9 +731,20 @@ export const SchoolStore = {
     };
   },
 
-  resetDefaults() {
+  async seedDemoData(options?: { syncCloud?: boolean }): Promise<{
+    cloudSynced: boolean;
+    warning?: string;
+  }> {
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+    const preservedUser = state.currentUser;
+    const preservedAccounts = state.userAccounts || [];
+    const preservedInvites = state.inviteLinks || [];
+
     state = {
-      schoolInfo: INITIAL_SCHOOL_INFO,
+      schoolInfo: { ...INITIAL_SCHOOL_INFO },
       courses: INITIAL_COURSES,
       teachers: INITIAL_TEACHERS,
       rooms: INITIAL_ROOMS,
@@ -658,7 +769,7 @@ export const SchoolStore = {
       assignments: INITIAL_ASSIGNMENTS,
       submissions: INITIAL_SUBMISSIONS,
       contractDocs: INITIAL_CONTRACT_DOCS,
-      currentUser: INITIAL_PROFILES[0],
+      currentUser: preservedUser || INITIAL_PROFILES[0],
       financialAccounts: INITIAL_FINANCIAL_ACCOUNTS,
       planoContas: INITIAL_PLANO_CONTAS,
       metasFinanceiras: INITIAL_METAS_FINANCEIRAS,
@@ -673,8 +784,8 @@ export const SchoolStore = {
       pontos: INITIAL_PONTOS,
       pontoAdjustments: [],
       ocorrenciasRH: INITIAL_OCORRENCIAS_RH,
-      userAccounts: state.userAccounts || [],
-      inviteLinks: state.inviteLinks || [],
+      userAccounts: preservedAccounts,
+      inviteLinks: preservedInvites,
       rbacConfig: getDefaultRbacConfig(),
     };
     const rehydrated = hydrateSeedContractsIfNeeded(state.contracts, {
@@ -688,15 +799,133 @@ export const SchoolStore = {
     });
     state.contracts = rehydrated.contracts;
 
-    Object.keys(state).forEach((k) => {
-      setStored(k, (state as any)[k], true);
-    });
-    this.addNotification({
-      title: 'Sistema Restaurado',
-      message: 'Os dados foram redefinidos para os valores padrão.',
-      type: 'info',
-    });
+    isApplyingCloudSnapshot = true;
+    try {
+      Object.keys(state).forEach((k) => {
+        setStored(k, (state as any)[k], true);
+      });
+    } finally {
+      isApplyingCloudSnapshot = false;
+    }
+
+    dirtyCollections.clear();
+    deletedIdsByCollection.clear();
+    scheduleDatabaseSnapshotMirror(this.getFullDatabaseSnapshot());
     notify();
+
+    let cloudSynced = false;
+    let warning: string | undefined;
+    if (options?.syncCloud !== false && isCloudActive()) {
+      try {
+        await this.pushToCloud({ silent: false });
+        cloudSynced = true;
+      } catch (err: any) {
+        warning = err?.message || 'Dados fictícios salvos localmente, mas houve falha ao enviar para a nuvem.';
+      }
+    }
+
+    return { cloudSynced, warning };
+  },
+
+  async clearAllData(options: {
+    confirm: string;
+    keepSchoolInfo?: boolean;
+    wipeFiles?: boolean;
+    wipeCheckpoints?: boolean;
+    wipeBackups?: boolean;
+    wipeUsers?: boolean;
+  }): Promise<CloudResetResult & { localCleared: boolean }> {
+    if (String(options.confirm || '').trim().toUpperCase() !== 'ZERAR TUDO') {
+      throw new Error('Digite ZERAR TUDO para confirmar a limpeza completa.');
+    }
+
+    // Cancela qualquer auto-sync pendente para não sobrescrever o reset
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+
+    const cleanState = buildEmptyDatabaseState({
+      keepSchoolInfo: options.keepSchoolInfo ? state.schoolInfo : undefined,
+      keepUsers: options.wipeUsers ? [] : state.userAccounts || [],
+      keepInvites: options.wipeUsers ? [] : state.inviteLinks || [],
+      keepCurrentUser: options.wipeUsers ? INITIAL_PROFILES[0] : state.currentUser,
+    });
+
+    const emptySnapshot: Record<string, any> = {};
+    for (const key of PERSISTED_COLLECTIONS) {
+      emptySnapshot[key] = (cleanState as any)[key];
+    }
+
+    // 1. Executa o reset no servidor + Google Drive + Google Sheets enquanto a sessão master ainda é válida
+    const cloudRes = await resetGoogleDriveDatabase({
+      confirm: 'ZERAR TUDO',
+      emptySnapshot,
+      wipeFiles: options.wipeFiles !== false,
+      wipeCheckpoints: options.wipeCheckpoints !== false,
+      wipeBackups: options.wipeBackups !== false,
+      wipeUsers: options.wipeUsers === true,
+    });
+
+    // 2. Zera estado em memória e localStorage (gravando [] explícito para nunca recarregar mock no reload)
+    isApplyingCloudSnapshot = true;
+    try {
+      state = cleanState;
+      try {
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k) continue;
+          if (k.startsWith(PREFIX) || k.startsWith('guie_sign_')) {
+            keysToRemove.push(k);
+          }
+        }
+        keysToRemove.forEach((k) => localStorage.removeItem(k));
+      } catch {
+        // ignore
+      }
+
+      for (const key of PERSISTED_COLLECTIONS) {
+        setStored(key, (state as any)[key], true);
+      }
+      if (!options.wipeUsers) {
+        setStored('currentUser', state.currentUser, true);
+      }
+
+      const resetIso = cloudRes.resetAt || new Date().toISOString();
+      setStoredLastResetAt(resetIso);
+      if (typeof cloudRes.rev === 'number' && cloudRes.rev > 0) {
+        lastKnownCloudRev = cloudRes.rev;
+      }
+    } finally {
+      isApplyingCloudSnapshot = false;
+    }
+
+    dirtyCollections.clear();
+    deletedIdsByCollection.clear();
+
+    // 3. Limpa cache de mídias offline (IndexedDB) e fila de uploads pendentes
+    await clearAllOfflineStorage();
+    scheduleDatabaseSnapshotMirror(this.getFullDatabaseSnapshot());
+
+    cloudState = {
+      ...cloudState,
+      syncing: false,
+      lastSyncTimestamp: Date.now(),
+      lastError: null,
+      cloudRev: lastKnownCloudRev,
+      source: cloudRes.cloudWiped ? 'cloud-reset' : 'local-reset',
+    };
+    notify();
+
+    return {
+      ...cloudRes,
+      localCleared: true,
+    };
+  },
+
+  resetDefaults() {
+    void this.seedDemoData({ syncCloud: true });
   },
 
   getCloudState(): CloudSyncState {
@@ -985,7 +1214,16 @@ export const SchoolStore = {
         const remoteRev = extractCloudRev(res);
         const cloudData = res?.data;
         if (cloudData && typeof cloudData === 'object' && Object.keys(cloudData).length > 0) {
-          if (remoteRev === 0 || remoteRev > lastKnownCloudRev) {
+          const remoteResetAt = String(cloudData?._meta?.resetAt || '');
+          const localResetAt = getStoredLastResetAt();
+          const isNewRemoteReset = Boolean(remoteResetAt && remoteResetAt !== localResetAt);
+          if (isNewRemoteReset) {
+            dirtyCollections.clear();
+            deletedIdsByCollection.clear();
+            this.applyDatabaseSnapshot(cloudData);
+            setStoredLastResetAt(remoteResetAt);
+            if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
+          } else if (remoteRev === 0 || remoteRev > lastKnownCloudRev) {
             if (dirtyCollections.size > 0) {
               this.mergeRemoteSnapshot(cloudData);
             } else {
@@ -1058,7 +1296,15 @@ export const SchoolStore = {
         const cloudData = res?.data;
         const remoteRev = extractCloudRev(res);
         if (cloudData && typeof cloudData === 'object' && Object.keys(cloudData).length > 0) {
-          if (dirtyCollections.size > 0) {
+          const remoteResetAt = String(cloudData?._meta?.resetAt || '');
+          const localResetAt = getStoredLastResetAt();
+          const isNewRemoteReset = Boolean(remoteResetAt && remoteResetAt !== localResetAt);
+          if (isNewRemoteReset) {
+            dirtyCollections.clear();
+            deletedIdsByCollection.clear();
+            this.applyDatabaseSnapshot(cloudData);
+            setStoredLastResetAt(remoteResetAt);
+          } else if (dirtyCollections.size > 0) {
             this.mergeRemoteSnapshot(cloudData);
           } else {
             this.applyDatabaseSnapshot(cloudData);
@@ -3412,6 +3658,15 @@ export function useSchoolStore() {
   return {
     ...SchoolStore.state,
     resetDefaults: () => SchoolStore.resetDefaults(),
+    seedDemoData: (opts?: { syncCloud?: boolean }) => SchoolStore.seedDemoData(opts),
+    clearAllData: (opts: {
+      confirm: string;
+      keepSchoolInfo?: boolean;
+      wipeFiles?: boolean;
+      wipeCheckpoints?: boolean;
+      wipeBackups?: boolean;
+      wipeUsers?: boolean;
+    }) => SchoolStore.clearAllData(opts),
     setCurrentUser: (u: UserProfile) => SchoolStore.setCurrentUser(u),
     updateSchoolInfo: (i: Partial<SchoolInfo>) => SchoolStore.updateSchoolInfo(i),
     addStudent: (

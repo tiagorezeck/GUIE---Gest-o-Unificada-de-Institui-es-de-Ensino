@@ -87,6 +87,7 @@ interface ConfiguracoesProps {
   initialTab?: ConfigTabId | 'bd';
   sessionRole?: import('../../types').UserProfile['role'];
   onOpenInstallPopup?: () => void;
+  onLogout?: () => Promise<void> | void;
 }
 
 interface ModuleToggle {
@@ -115,18 +116,29 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
   initialTab,
   sessionRole,
   onOpenInstallPopup,
+  onLogout,
 }) => {
   const store = useSchoolStore();
   const [activeTab, setActiveTab] = useState<ConfigTabId>(() => normalizeConfigTab(initialTab));
   const [searchTerm, setSearchTerm] = useState('');
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
+  const [isSeedConfirmOpen, setIsSeedConfirmOpen] = useState(false);
+  const [isSeedingDemo, setIsSeedingDemo] = useState(false);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const [resetConfirmInput, setResetConfirmInput] = useState('');
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetWipeFiles, setResetWipeFiles] = useState(true);
+  const [resetWipeCheckpoints, setResetWipeCheckpoints] = useState(true);
+  const [resetWipeBackups, setResetWipeBackups] = useState(true);
+  const [resetKeepSchoolInfo, setResetKeepSchoolInfo] = useState(false);
+  const [resetWipeUsers, setResetWipeUsers] = useState(false);
 
   React.useEffect(() => {
     if (initialTab) setActiveTab(normalizeConfigTab(initialTab));
   }, [initialTab]);
 
-  // Google Workspace Engine v2.1-Fast State
+  // Google Workspace Engine v2.3-Cloud State
   const [driveConfig, setDriveConfig] = useState<DriveEngineConfig>(() => getDriveConfig());
   const [runtimeInfo, setRuntimeInfo] = useState(() => getRuntimeServerConfig());
   const [appsScriptUrl, setAppsScriptUrl] = useState(() => getDriveConfig().webappUrl);
@@ -668,10 +680,104 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
     }
   };
 
-  const handleResetDatabase = () => {
-    store.resetDefaults();
-    setIsResetConfirmOpen(false);
-    showNotification('Banco de Dados resetado para o estado inicial demonstrativo.');
+  const handleSeedDemoData = async () => {
+    setIsSeedingDemo(true);
+    try {
+      const res = await store.seedDemoData({ syncCloud: true });
+      setIsSeedConfirmOpen(false);
+      if (res.cloudSynced) {
+        await handleRefreshFiles().catch(() => {});
+        showNotification(
+          'Dados fictícios carregados com sucesso e sincronizados com o Google Drive & Sheets!',
+          'success'
+        );
+      } else if (res.warning) {
+        showNotification(
+          `Dados fictícios carregados localmente. Aviso da nuvem: ${res.warning}`,
+          'info'
+        );
+      } else {
+        showNotification('Dados fictícios carregados com sucesso no banco local!', 'success');
+      }
+    } catch (err: any) {
+      showNotification(err?.message || 'Erro ao carregar dados fictícios.', 'error');
+    } finally {
+      setIsSeedingDemo(false);
+    }
+  };
+
+  const openResetModal = () => {
+    setResetConfirmInput('');
+    setResetError(null);
+    setResetWipeFiles(true);
+    setResetWipeCheckpoints(true);
+    setResetWipeBackups(true);
+    setResetKeepSchoolInfo(false);
+    setResetWipeUsers(false);
+    setIsResetConfirmOpen(true);
+  };
+
+  const handleResetDatabase = async () => {
+    if (resetConfirmInput.trim().toUpperCase() !== 'ZERAR TUDO') {
+      setResetError('Digite exatamente ZERAR TUDO para confirmar.');
+      return;
+    }
+    setIsResetting(true);
+    setResetError(null);
+    try {
+      const shouldLogout = resetWipeUsers;
+      const res = await store.clearAllData({
+        confirm: 'ZERAR TUDO',
+        keepSchoolInfo: resetKeepSchoolInfo,
+        wipeFiles: resetWipeFiles,
+        wipeCheckpoints: resetWipeCheckpoints,
+        wipeBackups: resetWipeBackups,
+        wipeUsers: resetWipeUsers,
+      });
+
+      setIsResetConfirmOpen(false);
+      setResetConfirmInput('');
+      setDriveFiles([]);
+
+      if (shouldLogout) {
+        showNotification(
+          'Sistema, banco de dados e contas zerados! Redirecionando para o login inicial (admin / admin)...',
+          'success'
+        );
+        await onLogout?.();
+        return;
+      }
+
+      if (urlCheck?.valid) {
+        await handleRefreshFiles().catch(() => {});
+      }
+
+      if (res.legacyScriptFallback) {
+        showNotification(
+          'Dados locais, Google Sheets e banco JSON zerados! Atenção: seu Apps Script ainda está na versão antiga — atualize para o Code.gs v2.3-Cloud para também enviar arquivos/checkpoints/backups do Drive para a lixeira e separar as pastas.',
+          'info'
+        );
+      } else if (res.cloudWiped && res.stats) {
+        const parts: string[] = [];
+        if (typeof res.stats.sheetsCleared === 'number') parts.push(`${res.stats.sheetsCleared} abas limpas no Sheets`);
+        if (typeof res.stats.filesTrashed === 'number') parts.push(`${res.stats.filesTrashed} arquivo(s) na lixeira`);
+        if (typeof res.stats.checkpointsTrashed === 'number') parts.push(`${res.stats.checkpointsTrashed} checkpoint(s)`);
+        if (typeof res.stats.backupsTrashed === 'number') parts.push(`${res.stats.backupsTrashed} backup(s)`);
+        showNotification(
+          `Sistema zerado por completo (Local + Sheets + Drive)${parts.length ? `: ${parts.join(', ')}.` : '!'}`,
+          'success'
+        );
+      } else {
+        showNotification(
+          'Sistema e armazenamento local (navegador, fila offline e servidor) zerados por completo!',
+          'success'
+        );
+      }
+    } catch (err: any) {
+      setResetError(err?.message || 'Erro ao zerar o banco de dados.');
+    } finally {
+      setIsResetting(false);
+    }
   };
 
   const filteredModules = modules.filter(
@@ -1053,7 +1159,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
             </div>
           </div>
 
-          {/* MOTOR GOOGLE DRIVE + SHEETS v2.1-FAST (Padrão Agenda-Ativa) */}
+          {/* MOTOR GOOGLE DRIVE + SHEETS v2.3-CLOUD */}
           <div className="p-6 bg-slate-900 text-white rounded-2xl shadow-lg border border-slate-800 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
               <div className="flex items-start gap-3">
@@ -1063,7 +1169,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-bold text-base text-white tracking-tight">
-                      Motor Google Drive & Sheets v2.1-Fast
+                      Motor Google Drive & Sheets v2.3-Cloud
                     </h3>
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                       Híbrido em Tempo Real
@@ -1467,15 +1573,120 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
               </div>
             </div>
 
-            {/* 7 Categorized Drive & Local Folders */}
+            {/* 4 Separated Root Structure Folders (v2.3-Cloud) */}
             <div className="pt-2 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 className="font-bold text-slate-900 text-sm">
-                    Pastas Separadas no Google Drive &amp; Disco Local (7 Categorias)
+                    Estrutura Organizada no Google Drive (Raiz <code className="font-mono">SistemaEscolar_DB/</code>)
                   </h4>
                   <p className="text-xs text-slate-500">
-                    Cada tipo de arquivo vai para sua subpasta própria em <code className="font-mono">SistemaEscolar_DB/Arquivos/</code> e no disco offline.
+                    Dados JSON, Planilha Sheets, Checkpoints manuais e Backups automáticos ficam em pastas totalmente separadas (v2.3-Cloud).
+                  </p>
+                </div>
+                {driveConfig.folders?.rootUrl && (
+                  <a
+                    href={driveConfig.folders.rootUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    <span>Abrir Raiz no Drive</span>
+                  </a>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                {[
+                  {
+                    id: 'planilhas',
+                    label: 'Planilhas Sheets',
+                    path: '/Planilhas',
+                    description: 'Planilha mestre GUIE_ESCOLAR_DATABASE_SHEETS (todas as abas espelhadas).',
+                    url: driveConfig.folders?.planilhasUrl,
+                    count: driveFiles.filter(
+                      (f) => f.category === 'planilhas' || f.folder?.toLowerCase() === 'planilhas'
+                    ).length,
+                    accent: 'border-emerald-200 bg-emerald-50/50',
+                  },
+                  {
+                    id: 'checkpoints',
+                    label: 'Checkpoints',
+                    path: '/Checkpoints',
+                    description: 'Snapshots manuais (checkpoint_*.json) criados antes de grandes alterações.',
+                    url: driveConfig.folders?.checkpointsUrl,
+                    count: driveFiles.filter(
+                      (f) => f.category === 'checkpoints' || f.folder?.toLowerCase() === 'checkpoints'
+                    ).length,
+                    accent: 'border-indigo-200 bg-indigo-50/50',
+                  },
+                  {
+                    id: 'backups',
+                    label: 'Backups Automáticos',
+                    path: '/Backups',
+                    description: 'Cópias noturnas automáticas, cópias de planilha e pré-restaurações.',
+                    url: driveConfig.folders?.backupUrl,
+                    count: driveFiles.filter(
+                      (f) => f.category === 'backups' || f.folder?.toLowerCase() === 'backups'
+                    ).length,
+                    accent: 'border-amber-200 bg-amber-50/50',
+                  },
+                  {
+                    id: 'data',
+                    label: 'Banco Interno (JSON)',
+                    path: '/AppDatabase_Data',
+                    description: 'Somente database_root.json, auth_credentials.json e guie_sign_store.json.',
+                    url: driveConfig.folders?.dataUrl,
+                    count: driveFiles.filter(
+                      (f) => f.category === 'data' || f.folder?.toLowerCase() === 'appdatabase_data'
+                    ).length,
+                    accent: 'border-slate-200 bg-slate-50/80',
+                  },
+                ].map((rootDir) => (
+                  <div
+                    key={rootDir.id}
+                    className={`p-3.5 rounded-xl border ${rootDir.accent} flex flex-col justify-between gap-2.5`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-900">{rootDir.label}</span>
+                        <span className="text-[10px] font-mono text-slate-500">{rootDir.path}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 mt-1 line-clamp-2">{rootDir.description}</p>
+                    </div>
+                    <div className="pt-2 border-t border-slate-200/70 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono tabular-nums text-slate-600">
+                        Drive: {rootDir.count} item(ns)
+                      </span>
+                      {rootDir.url ? (
+                        <a
+                          href={rootDir.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-indigo-600 hover:text-indigo-800 font-semibold text-[11px] flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <span>Abrir</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      ) : (
+                        <span className="text-[10px] text-slate-400">Conecte / v2.3</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* 7 Categorized Drive & Local Folders */}
+            <div className="pt-3 border-t border-slate-100 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-bold text-slate-900 text-sm">
+                    Pastas de Arquivos &amp; Mídia (7 Categorias em <code className="font-mono">/Arquivos</code>)
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Imagens, documentos, contratos, boletos, apostilas, exercícios e correções separados em <code className="font-mono">SistemaEscolar_DB/Arquivos/</code> e no disco offline.
                   </p>
                 </div>
                 {driveConfig.folders?.arquivosUrl && (
@@ -1782,31 +1993,33 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
 
             <div className="p-5 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-4">
               <div className="flex items-center gap-2 text-slate-900 font-bold text-sm">
-                <RefreshCw className="w-5 h-5 text-amber-600" />
-                <span>Resetar ou Semear Dados Demonstrativos</span>
+                <Database className="w-5 h-5 text-amber-600" />
+                <span>Dados Fictícios &amp; Reset Total de Fábrica</span>
               </div>
               <p className="text-xs text-slate-500 leading-relaxed">
-                Restaure o banco de dados local com os dados de demonstração prontos para testes e apresentações.
+                <strong>Carregar Dados Fictícios</strong> popula alunos, turmas, boletos e contratos de demonstração.{' '}
+                <strong>Zerar Tudo</strong> apaga de verdade o banco local, Google Sheets, arquivos do Drive, checkpoints e backups.
               </p>
 
               <div className="flex flex-col sm:flex-row gap-2 pt-2">
                 <button
-                  onClick={() => {
-                    store.resetDefaults();
-                    showNotification('Banco de Dados semeado com sucesso!');
-                  }}
-                  className="flex-1 px-4 py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2"
+                  type="button"
+                  disabled={isSeedingDemo || isResetting}
+                  onClick={() => setIsSeedConfirmOpen(true)}
+                  className="flex-1 px-4 py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 disabled:opacity-50"
                 >
-                  <RefreshCw className="w-4 h-4 text-amber-600" />
-                  <span>Semear Dados Fictícios</span>
+                  <Sparkles className="w-4 h-4 text-amber-600" />
+                  <span>{isSeedingDemo ? 'Carregando...' : 'Carregar Dados Fictícios'}</span>
                 </button>
 
                 <button
-                  onClick={() => setIsResetConfirmOpen(true)}
-                  className="px-4 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2"
+                  type="button"
+                  disabled={isSeedingDemo || isResetting}
+                  onClick={openResetModal}
+                  className="flex-1 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 shadow-2xs disabled:opacity-50"
                 >
-                  <Trash2 className="w-4 h-4 text-rose-600" />
-                  <span>Resetar BD</span>
+                  <Trash2 className="w-4 h-4" />
+                  <span>Zerar Tudo (BD + Drive)</span>
                 </button>
               </div>
             </div>
@@ -1834,36 +2047,192 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
         <SchoolSettingsTab onNotify={(text, type) => showNotification(text, type || 'info')} />
       )}
 
-      {/* Reset Confirmation Modal */}
-      {isResetConfirmOpen && (
+      {/* Seed Demo Data Confirmation Modal */}
+      {isSeedConfirmOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95">
-            <div className="flex items-center gap-3 text-rose-600">
-              <div className="w-10 h-10 rounded-xl bg-rose-100 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-6 h-6 text-rose-600" />
+            <div className="flex items-center gap-3 text-amber-700">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 flex items-center justify-center shrink-0">
+                <Sparkles className="w-5 h-5 text-amber-600" />
               </div>
               <div>
-                <h3 className="font-bold text-base text-slate-900">Confirmar Reset do Banco de Dados?</h3>
-                <p className="text-xs text-rose-600 font-medium">Ação de restauração do estado inicial</p>
+                <h3 className="font-bold text-base text-slate-900">Carregar Dados Fictícios?</h3>
+                <p className="text-xs text-amber-700 font-medium">Ambiente de demonstração e testes</p>
               </div>
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Você está prestes a apagar os lançamentos locais atuais e restaurar os dados demonstrativos originais. Deseja prosseguir?
+              Esta ação substitui os registros atuais por alunos, cursos, turmas, boletos, leads e contratos de exemplo. Se o Google Drive &amp; Sheets estiver conectado, os dados de exemplo também serão sincronizados na nuvem. Suas contas de usuário permanecem preservadas.
             </p>
 
             <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
               <button
-                onClick={() => setIsResetConfirmOpen(false)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-semibold text-xs transition"
+                type="button"
+                disabled={isSeedingDemo}
+                onClick={() => setIsSeedConfirmOpen(false)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-semibold text-xs transition disabled:opacity-50"
               >
                 Cancelar
               </button>
               <button
-                onClick={handleResetDatabase}
-                className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs transition shadow-xs"
+                type="button"
+                disabled={isSeedingDemo}
+                onClick={handleSeedDemoData}
+                className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs transition shadow-xs flex items-center gap-2 disabled:opacity-60"
               >
-                Sim, Resetar Banco de Dados
+                {isSeedingDemo && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isSeedingDemo ? 'Carregando e Sincronizando...' : 'Sim, Carregar Fictícios'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full Factory Reset Confirmation Modal */}
+      {isResetConfirmOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-rose-200 space-y-4 animate-in fade-in zoom-in-95 my-8">
+            <div className="flex items-center gap-3 text-rose-600">
+              <div className="w-11 h-11 rounded-xl bg-rose-100 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-6 h-6 text-rose-600" />
+              </div>
+              <div>
+                <h3 className="font-bold text-base text-slate-900">Zerar Tudo (Sistema + Sheets + Drive)</h3>
+                <p className="text-xs text-rose-600 font-semibold">
+                  Limpeza real de fábrica — os registros não serão preenchidos com dados fictícios
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Esta ação apaga todas as 36 coleções neste navegador, limpa o cofre offline (IndexedDB), limpa os registros de assinaturas GUIE SIGN e — quando conectado — limpa todas as abas do <strong>Google Sheets</strong> e zera o <code className="font-mono">database_root.json</code>. Outros PCs e celulares abertos também serão zerados na próxima sincronização.
+            </p>
+
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                Escolha o que também será limpo:
+              </span>
+
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={resetWipeFiles}
+                  onChange={(e) => setResetWipeFiles(e.target.checked)}
+                  disabled={isResetting}
+                  className="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+                />
+                <span className="text-slate-700">
+                  <strong>Enviar arquivos do Google Drive para a lixeira</strong> (todas as 7 pastas em{' '}
+                  <code className="font-mono">/Arquivos</code>: Imagens, Documentos, Contratos, Boletos, Apostilas, Exercícios e Correções)
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={resetWipeCheckpoints}
+                  onChange={(e) => setResetWipeCheckpoints(e.target.checked)}
+                  disabled={isResetting}
+                  className="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+                />
+                <span className="text-slate-700">
+                  <strong>Apagar checkpoints manuais</strong> (<code className="font-mono">/Checkpoints</code>)
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={resetWipeBackups}
+                  onChange={(e) => setResetWipeBackups(e.target.checked)}
+                  disabled={isResetting}
+                  className="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+                />
+                <span className="text-slate-700">
+                  <strong>Apagar backups automáticos</strong> (<code className="font-mono">/Backups</code>)
+                </span>
+              </label>
+
+              <div className="pt-1.5 border-t border-slate-200/80 space-y-2">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={resetKeepSchoolInfo}
+                    onChange={(e) => setResetKeepSchoolInfo(e.target.checked)}
+                    disabled={isResetting}
+                    className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span className="text-slate-700">
+                    Manter dados cadastrais da escola (nome, CNPJ, endereço e logo)
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={resetWipeUsers}
+                    onChange={(e) => setResetWipeUsers(e.target.checked)}
+                    disabled={isResetting}
+                    className="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+                  />
+                  <span className="text-rose-800">
+                    <strong>Também apagar contas de usuários/admin</strong> e voltar o primeiro login para{' '}
+                    <code className="font-mono">admin / admin</code>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-800 block">
+                Para confirmar, digite <span className="font-mono text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded">ZERAR TUDO</span> abaixo:
+              </label>
+              <input
+                type="text"
+                value={resetConfirmInput}
+                onChange={(e) => {
+                  setResetConfirmInput(e.target.value);
+                  if (resetError) setResetError(null);
+                }}
+                disabled={isResetting}
+                placeholder="ZERAR TUDO"
+                className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-bold tracking-wider uppercase focus:outline-none focus:ring-2 focus:ring-rose-500 focus:border-rose-500"
+              />
+            </div>
+
+            {resetError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-medium flex items-center gap-2">
+                <XCircle className="w-4 h-4 shrink-0" />
+                <span>{resetError}</span>
+              </div>
+            )}
+
+            <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={isResetting}
+                onClick={() => setIsResetConfirmOpen(false)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-semibold text-xs transition disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isResetting || resetConfirmInput.trim().toUpperCase() !== 'ZERAR TUDO'}
+                onClick={handleResetDatabase}
+                className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs transition shadow-xs flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {isResetting ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Zerando Sistema e Nuvem...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Confirmar e Zerar Tudo</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -1881,10 +2250,10 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                 </div>
                 <div>
                   <h3 className="font-bold text-base text-slate-900">
-                    Código Completo do Google Apps Script (v2.2-Cloud)
+                    Código Completo do Google Apps Script (v2.3-Cloud)
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Cache em blocos, LockService, Checkpoints, Backup Noturno e Espelhamento Completo no Sheets
+                    Pastas separadas (/Planilhas, /Checkpoints, /Backups, /Arquivos), Cache em blocos, Reset Total e Espelhamento no Sheets
                   </p>
                 </div>
               </div>
@@ -1917,7 +2286,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                   type="button"
                   onClick={() => {
                     navigator.clipboard.writeText(APPS_SCRIPT_SOURCE_CODE);
-                    showNotification('Código completo Code.gs (v2.2-Cloud) copiado para a área de transferência!', 'success');
+                    showNotification('Código completo Code.gs (v2.3-Cloud) copiado para a área de transferência!', 'success');
                   }}
                   className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs flex items-center gap-1.5"
                 >

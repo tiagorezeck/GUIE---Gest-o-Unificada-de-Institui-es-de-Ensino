@@ -469,7 +469,7 @@ export default function App() {
         }}
         onResetData={() => {
           if (sessionUser.role !== 'master') return;
-          store.resetDefaults();
+          void store.seedDemoData({ syncCloud: true });
         }}
         onLogout={handleLogout}
         onOpenAccessManagement={handleOpenAccessManagement}
@@ -858,6 +858,7 @@ export default function App() {
             initialTab={configInitialTab}
             sessionRole={sessionUser.role}
             onOpenInstallPopup={() => setIsInstallModalOpen(true)}
+            onLogout={handleLogout}
           />
         )}
       </main>

@@ -405,7 +405,7 @@ export const Navbar: React.FC<Props> = ({
                         className="w-full text-left px-3 py-2 text-amber-700 hover:bg-amber-50 rounded-lg flex items-center space-x-2 transition"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
-                        <span>Restaurar Dados de Exemplo</span>
+                        <span>Carregar Dados Fictícios</span>
                       </button>
                     )}
 
