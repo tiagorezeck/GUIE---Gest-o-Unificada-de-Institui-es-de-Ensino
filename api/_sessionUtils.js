@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 
 export const SESSION_COOKIE_NAME = 'learnup_session';
+export const SESSION_HEADER_NAME = 'x-guie-session';
 
 const SECRET_FILE_CANDIDATES = [
   path.resolve(process.cwd(), '.data', '.session_secret'),
@@ -80,17 +81,48 @@ export function parseCookieHeader(cookieHeader) {
   return out;
 }
 
-export function extractSessionToken(req) {
+export function extractAllSessionTokens(req) {
+  const candidates = [];
+  const seen = new Set();
+  const push = (token, viaCookie) => {
+    const clean = String(token || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    candidates.push({ token: clean, viaCookie });
+  };
+
+  // 1. Dedicated header (never intercepted or overwritten by Cloud Run / reverse proxies)
+  const customHeader = req?.headers?.[SESSION_HEADER_NAME];
+  if (typeof customHeader === 'string' && customHeader.trim()) {
+    push(customHeader, false);
+  } else if (Array.isArray(customHeader) && customHeader[0]) {
+    push(customHeader[0], false);
+  }
+
+  // 2. Standard Authorization: Bearer header
   const authHeader = String(req?.headers?.authorization || '');
   if (/^Bearer\s+/i.test(authHeader)) {
-    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-    if (token) return { token, viaCookie: false };
+    push(authHeader.replace(/^Bearer\s+/i, ''), false);
   }
+
+  // 3. HttpOnly session cookie
   const cookies = parseCookieHeader(req?.headers?.cookie);
   if (cookies[SESSION_COOKIE_NAME]) {
-    return { token: cookies[SESSION_COOKIE_NAME], viaCookie: true };
+    push(cookies[SESSION_COOKIE_NAME], true);
   }
-  return { token: '', viaCookie: false };
+
+  return candidates;
+}
+
+export function extractSessionToken(req) {
+  const candidates = extractAllSessionTokens(req);
+  if (candidates.length === 0) return { token: '', viaCookie: false };
+  for (const c of candidates) {
+    if (verifySignedSessionToken(c.token)) {
+      return c;
+    }
+  }
+  return candidates[0];
 }
 
 export function verifySignedSessionToken(token) {
@@ -113,9 +145,12 @@ export function verifySignedSessionToken(token) {
 }
 
 export function verifyRequestSession(req) {
-  const { token } = extractSessionToken(req);
-  if (!token) return null;
-  return verifySignedSessionToken(token);
+  const candidates = extractAllSessionTokens(req);
+  for (const c of candidates) {
+    const claims = verifySignedSessionToken(c.token);
+    if (claims) return claims;
+  }
+  return null;
 }
 
 export function getRequestHost(req) {
@@ -142,7 +177,7 @@ export function applySameOriginCors(req, res, methods = 'GET, POST, OPTIONS') {
   const allowed = isSameOriginRequest(req);
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', methods);
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Guie-Session');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   if (origin && allowed) {
     res.setHeader('Access-Control-Allow-Origin', origin);

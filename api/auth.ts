@@ -12,7 +12,7 @@ import {
   resolveEffectiveServerConfig,
   validateGasUrl,
 } from './_driveUtils.js';
-import { getSessionSigningKey } from './_sessionUtils.js';
+import { extractSessionToken, getSessionSigningKey } from './_sessionUtils.js';
 
 type UserRole =
   | 'master'
@@ -319,15 +319,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 }
 
 function extractRequestToken(req: any): { token: string; viaCookie: boolean } {
-  const authHeader = String(req.headers?.authorization || '');
-  if (/^Bearer\s+/i.test(authHeader)) {
-    return { token: authHeader.replace(/^Bearer\s+/i, '').trim(), viaCookie: false };
-  }
-  const cookies = parseCookies(req.headers?.cookie);
-  if (cookies[SESSION_COOKIE_NAME]) {
-    return { token: cookies[SESSION_COOKIE_NAME], viaCookie: true };
-  }
-  return { token: '', viaCookie: false };
+  return extractSessionToken(req);
 }
 
 function isHttpsRequest(req: any): boolean {
@@ -1463,6 +1455,9 @@ export default async function handler(req: any, res: any) {
             };
             writeLocalAuthFile(responseStore);
           }
+
+          responseStore = issueTrustedDeviceToken(req, res, responseStore, defaultAccount.id);
+          writeLocalAuthFile(responseStore);
 
           const token = signSessionToken(defaultAccount);
           setSessionCookie(req, res, token);

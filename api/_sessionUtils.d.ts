@@ -15,9 +15,11 @@ export interface VerifiedSessionClaims {
 }
 
 export const SESSION_COOKIE_NAME: string;
+export const SESSION_HEADER_NAME: string;
 export function getSessionSigningKey(): string;
 export function timingSafeEqualStr(a: string, b: string): boolean;
 export function parseCookieHeader(cookieHeader?: string): Record<string, string>;
+export function extractAllSessionTokens(req: any): Array<{ token: string; viaCookie: boolean }>;
 export function extractSessionToken(req: any): { token: string; viaCookie: boolean };
 export function verifySignedSessionToken(token: string): VerifiedSessionClaims | null;
 export function verifyRequestSession(req: any): VerifiedSessionClaims | null;

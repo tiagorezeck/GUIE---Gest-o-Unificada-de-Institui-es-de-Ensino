@@ -2201,9 +2201,23 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
             </div>
 
             {resetError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-medium flex items-center gap-2">
-                <XCircle className="w-4 h-4 shrink-0" />
-                <span>{resetError}</span>
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-medium flex flex-col gap-2">
+                <div className="flex items-center gap-2">
+                  <XCircle className="w-4 h-4 shrink-0" />
+                  <span>{resetError}</span>
+                </div>
+                {onLogout && /sess[aã]o|login|autentica/i.test(resetError) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsResetConfirmOpen(false);
+                      void onLogout();
+                    }}
+                    className="self-start px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold transition"
+                  >
+                    Sair e entrar novamente
+                  </button>
+                )}
               </div>
             )}
 

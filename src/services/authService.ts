@@ -3,6 +3,7 @@ import { InviteLinkRecord, UserAccount, UserProfile } from '../types';
 import { getEffectiveDriveUrl, saveDriveConfig, validateGasUrlClient } from './driveDatabase';
 
 import {
+  buildAuthHeaders,
   clearAuthBearerToken,
   getAuthBearerToken,
   notifySessionExpired,
@@ -82,13 +83,9 @@ async function authFetch(
   queryOrBody: Record<string, any>
 ): Promise<any> {
   const effectiveUrl = getEffectiveDriveUrl();
-  const headers: Record<string, string> = {
+  const headers: Record<string, string> = buildAuthHeaders({
     Accept: 'application/json',
-  };
-  const bearer = getAuthBearerToken();
-  if (bearer) {
-    headers.Authorization = `Bearer ${bearer}`;
-  }
+  });
 
   let url = '/api/auth';
   const init: RequestInit = {
@@ -134,13 +131,14 @@ async function authFetch(
     reqAction !== 'me' &&
     reqAction !== 'login'
   ) {
-    const renewed = await tryRenewSessionToken();
+    const renewed = await tryRenewSessionToken(effectiveUrl);
     if (renewed) {
-      const nextBearer = getAuthBearerToken();
-      if (nextBearer) {
-        headers.Authorization = `Bearer ${nextBearer}`;
-      }
-      const retryRes = await fetch(url, { ...init, headers });
+      const retryHeaders = buildAuthHeaders(
+        method === 'POST'
+          ? { Accept: 'application/json', 'Content-Type': 'application/json' }
+          : { Accept: 'application/json' }
+      );
+      const retryRes = await fetch(url, { ...init, headers: retryHeaders });
       const retryText = await retryRes.text();
       let retryJson: any;
       try {
@@ -149,6 +147,11 @@ async function authFetch(
         throw new Error(`Resposta inválida do servidor de autenticação (${retryRes.status}).`);
       }
       if (retryRes.ok) return retryJson;
+      if (retryRes.status === 401 && retryJson?.code === 'SESSION_EXPIRED') {
+        notifySessionExpired(
+          'Sua sessão expirou (o servidor foi atualizado ou reiniciado). Entre novamente para continuar.'
+        );
+      }
       const retryErr: any = new Error(retryJson.message || 'Erro de autenticação.');
       retryErr.code = retryJson.code;
       retryErr.status = retryRes.status;

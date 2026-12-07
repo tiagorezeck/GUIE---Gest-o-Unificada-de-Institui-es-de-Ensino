@@ -21,16 +21,22 @@ async function fetchJsonWithSessionRetry(
     return { res, rawText, json };
   };
 
-  let attempt = await exec();
-  const isSessionExpired =
-    attempt.res.status === 401 &&
-    (attempt.json?.code === 'SESSION_EXPIRED' ||
-      String(attempt.json?.message || '').toLowerCase().includes('faça login'));
+  const checkExpired = (a: { res: Response; json: any | null }) =>
+    a.res.status === 401 &&
+    (a.json?.code === 'SESSION_EXPIRED' ||
+      String(a.json?.message || '').toLowerCase().includes('faça login'));
 
-  if (isSessionExpired) {
-    const renewed = await tryRenewSessionToken();
+  let attempt = await exec();
+
+  if (checkExpired(attempt)) {
+    const renewed = await tryRenewSessionToken(getEffectiveDriveUrl());
     if (renewed) {
       attempt = await exec();
+      if (checkExpired(attempt)) {
+        notifySessionExpired(
+          'Sua sessão expirou (o servidor foi atualizado ou reiniciado). Entre novamente para continuar.'
+        );
+      }
     } else {
       notifySessionExpired(
         'Sua sessão expirou (o servidor foi atualizado ou reiniciado). Entre novamente para continuar.'

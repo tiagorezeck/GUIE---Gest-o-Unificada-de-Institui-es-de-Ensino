@@ -20,6 +20,8 @@ export function buildAuthHeaders(extra?: Record<string, string>): Record<string,
   };
   if (memoryBearerToken) {
     headers.Authorization = `Bearer ${memoryBearerToken}`;
+    // Dedicated header that reverse proxies (e.g. Cloud Run / IAP) never overwrite or strip
+    headers['X-Guie-Session'] = memoryBearerToken;
   }
   return headers;
 }
@@ -44,19 +46,23 @@ export function notifySessionExpired(reason?: string): void {
 
 /**
  * Tenta renovar a sessão silenciosamente usando o cookie HttpOnly de dispositivo confiável
- * (ex.: quando o servidor reiniciou e girou um token antigo).
+ * ou o token de sessão válido (incluindo targetUrl do Google Drive quando configurado).
  */
-export async function tryRenewSessionToken(): Promise<boolean> {
+export async function tryRenewSessionToken(targetUrl?: string): Promise<boolean> {
   if (typeof fetch === 'undefined') return false;
   if (pendingRenewPromise) return pendingRenewPromise;
 
   pendingRenewPromise = (async () => {
     try {
-      const res = await fetch('/api/auth?action=me', {
+      const qs = new URLSearchParams({ action: 'me' });
+      const cleanTarget = String(targetUrl || '').trim();
+      if (cleanTarget) qs.set('targetUrl', cleanTarget);
+
+      const res = await fetch(`/api/auth?${qs.toString()}`, {
         method: 'GET',
         credentials: 'include',
         cache: 'no-store',
-        headers: { Accept: 'application/json' },
+        headers: buildAuthHeaders({ Accept: 'application/json' }),
       });
       if (!res.ok) return false;
       const json = await res.json().catch(() => null);
