@@ -30,10 +30,13 @@ import {
   loginWithPassword,
   quickLoginDevice,
   registerFirstAccess,
+  requestFirstAccessPassword,
 } from '../../services/authService';
 import { PortalAppKey, getPortalAppMeta } from '../../utils/portalApps';
+import { UserAvatar, ROLE_DISPLAY_LABELS } from '../shared/UserAvatar';
 import { PortalAppsInstallerSection } from '../pwa/PortalAppsInstallerSection';
 import { getEffectiveDriveUrl } from '../../services/driveDatabase';
+import { ColaboradorPublicOnboarding } from './ColaboradorPublicOnboarding';
 
 interface AuthPortalProps {
   schoolInfo: SchoolInfo;
@@ -58,9 +61,12 @@ const PUBLIC_ROLE_OPTIONS: { value: UserProfile['role']; label: string; desc: st
   { value: 'aluno', label: 'Aluno(a)', desc: 'Boletim, apostilas, exercícios e boletos' },
   { value: 'familia', label: 'Família / Responsável', desc: 'Acompanhamento dos filhos e financeiro' },
   { value: 'professor', label: 'Professor(a)', desc: 'Diário de classe, notas, chamadas e materiais' },
+  { value: 'instrutor', label: 'Instrutor(a)', desc: 'Aulas práticas, oficinas, monitoria e ponto' },
   { value: 'secretaria', label: 'Secretaria Escolar', desc: 'Matrículas, turmas, contratos e documentos' },
   { value: 'comercial', label: 'Comercial / CRM', desc: 'Funil de matrículas, leads e atendimentos' },
   { value: 'marketing', label: 'Marketing', desc: 'Campanhas, captação e disparos' },
+  { value: 'limpeza', label: 'Limpeza / Serviços Gerais', desc: 'Ponto eletrônico e rotina operacional' },
+  { value: 'freelancer', label: 'Freelancer', desc: 'Atuação sob demanda e registro de ponto' },
 ];
 
 export const AuthPortal: React.FC<AuthPortalProps> = ({
@@ -80,10 +86,13 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   );
   const portalMeta = getPortalAppMeta(activePortalApp);
 
-  const [mode, setMode] = useState<'login' | 'register' | 'pending_sent'>(() => {
+  const [mode, setMode] = useState<'login' | 'register' | 'first_access_password' | 'pending_sent'>(() => {
     if (initialInviteCode || initialMode === 'register') return 'register';
     return 'login';
   });
+  const [bypassColabOnboarding, setBypassColabOnboarding] = useState(false);
+  const [pendingKind, setPendingKind] = useState<'register' | 'password'>('register');
+  const [showJumpToFirstAccess, setShowJumpToFirstAccess] = useState(false);
 
   // Form states
   const [name, setName] = useState('');
@@ -136,6 +145,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+    setShowJumpToFirstAccess(false);
     setSubmitting(true);
     try {
       const res = await loginWithPassword(loginIdentifier, password, rememberDevice);
@@ -147,10 +157,53 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         inviteLinks: res.inviteLinks,
       });
     } catch (err: any) {
-      const isPending = err?.code === 'PENDING_APPROVAL';
+      const isPending =
+        err?.code === 'PENDING_APPROVAL' ||
+        err?.code === 'PENDING_PASSWORD_APPROVAL' ||
+        err?.code === 'FIRST_ACCESS_PASSWORD_REQUIRED';
+      if (err?.code === 'FIRST_ACCESS_PASSWORD_REQUIRED') {
+        setShowJumpToFirstAccess(true);
+      }
       setFeedback({
         type: isPending ? 'warning' : 'error',
-        text: err?.message || 'Falha ao autenticar. Verifique nome/e-mail e senha.',
+        text: err?.message || 'Falha ao autenticar. Verifique nome e senha.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleFirstAccessPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    if (loginIdentifier.trim().length < 2) {
+      setFeedback({ type: 'error', text: 'Informe seu nome completo cadastrado.' });
+      return;
+    }
+    if (password.length < 6) {
+      setFeedback({ type: 'error', text: 'A senha deve possuir no mínimo 6 caracteres.' });
+      return;
+    }
+    if (password !== confirmPassword) {
+      setFeedback({ type: 'error', text: 'As senhas informadas não conferem.' });
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await requestFirstAccessPassword({
+        identifier: loginIdentifier.trim(),
+        password,
+      });
+      setName(loginIdentifier.trim());
+      setPendingKind('password');
+      setFeedback({ type: 'success', text: res.message });
+      setPassword('');
+      setConfirmPassword('');
+      setMode('pending_sent');
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || 'Não foi possível enviar a solicitação de senha.',
       });
     } finally {
       setSubmitting(false);
@@ -240,6 +293,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         inviteCode: inviteCode.trim() || undefined,
         accessNotes: accessNotes.trim() || undefined,
       });
+      setPendingKind('register');
       setFeedback({
         type: 'success',
         text: res.message,
@@ -249,8 +303,15 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       setMode('pending_sent');
       await onRefreshStatus(inviteCode);
     } catch (err: any) {
+      if (err?.code === 'USE_FIRST_ACCESS_PASSWORD') {
+        setLoginIdentifier(name.trim());
+        setShowJumpToFirstAccess(true);
+      }
       setFeedback({
-        type: err?.code === 'PENDING_APPROVAL' ? 'warning' : 'error',
+        type:
+          err?.code === 'PENDING_APPROVAL' || err?.code === 'USE_FIRST_ACCESS_PASSWORD'
+            ? 'warning'
+            : 'error',
         text: err?.message || 'Erro ao enviar solicitação de cadastro.',
       });
     } finally {
@@ -263,6 +324,25 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     setPassword('admin');
     setFeedback(null);
   };
+
+  if (
+    !loadingStatus &&
+    !bypassColabOnboarding &&
+    authStatus?.invite?.inviteType === 'colaborador_completo'
+  ) {
+    return (
+      <ColaboradorPublicOnboarding
+        schoolInfo={schoolInfo}
+        invite={authStatus.invite}
+        onBackToLogin={(prefillName) => {
+          if (prefillName) setLoginIdentifier(prefillName);
+          setBypassColabOnboarding(true);
+          setMode('login');
+          setFeedback(null);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col justify-between p-3 sm:p-6 lg:p-8 text-slate-800">
@@ -412,7 +492,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
 
               {feedback && mode !== 'pending_sent' && (
                 <div
-                  className={`p-3.5 rounded-xl border text-xs font-medium flex items-start gap-2 ${
+                  className={`p-3.5 rounded-xl border text-xs font-medium space-y-2 ${
                     feedback.type === 'error'
                       ? 'bg-rose-50 border-rose-200 text-rose-800'
                       : feedback.type === 'warning'
@@ -420,12 +500,30 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                       : 'bg-emerald-50 border-emerald-200 text-emerald-800'
                   }`}
                 >
-                  {feedback.type === 'warning' ? (
-                    <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="flex items-start gap-2">
+                    {feedback.type === 'warning' ? (
+                      <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span>{feedback.text}</span>
+                  </div>
+                  {showJumpToFirstAccess && mode !== 'first_access_password' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPassword('');
+                        setConfirmPassword('');
+                        setFeedback(null);
+                        setShowJumpToFirstAccess(false);
+                        setMode('first_access_password');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Definir minha senha agora (1º acesso)</span>
+                    </button>
                   )}
-                  <span>{feedback.text}</span>
                 </div>
               )}
 
@@ -468,11 +566,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
-                          <img
-                            src={authStatus.quickLoginAccount.avatar}
-                            alt={authStatus.quickLoginAccount.name}
-                            referrerPolicy="no-referrer"
-                            className="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0"
+                          <UserAvatar
+                            name={authStatus.quickLoginAccount.name}
+                            role={authStatus.quickLoginAccount.role}
+                            avatar={authStatus.quickLoginAccount.avatar}
+                            className="w-10 h-10 rounded-xl border border-slate-200 shrink-0"
+                            textClassName="text-sm"
                           />
                           <div className="min-w-0">
                             <p className="text-sm font-bold text-slate-900 truncate">
@@ -482,7 +581,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                               {authStatus.quickLoginAccount.email
                                 ? `${authStatus.quickLoginAccount.email} · `
                                 : ''}
-                              {authStatus.quickLoginAccount.role}
+                              {ROLE_DISPLAY_LABELS[authStatus.quickLoginAccount.role] ||
+                                authStatus.quickLoginAccount.role}
                             </p>
                           </div>
                         </div>
@@ -511,7 +611,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   <form onSubmit={handleLoginSubmit} className="space-y-4">
                     <div>
                       <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block mb-1">
-                        Usuário (Nome ou E-mail)
+                        Usuário (seu Nome)
                       </label>
                       <div className="relative">
                         <User className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -521,16 +621,33 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                           autoComplete="username"
                           value={loginIdentifier}
                           onChange={(e) => setLoginIdentifier(e.target.value)}
-                          placeholder={defaultAdminActive ? 'admin' : 'Seu nome ou e-mail'}
+                          placeholder={defaultAdminActive ? 'admin' : 'Digite seu nome completo (ou e-mail)'}
                           className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
                     </div>
 
                     <div>
-                      <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block mb-1">
-                        Senha
-                      </label>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                          Senha
+                        </label>
+                        {!defaultAdminActive && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPassword('');
+                              setConfirmPassword('');
+                              setFeedback(null);
+                              setShowJumpToFirstAccess(false);
+                              setMode('first_access_password');
+                            }}
+                            className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 hover:underline"
+                          >
+                            1º acesso / definir senha
+                          </button>
+                        )}
+                      </div>
                       <div className="relative">
                         <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                         <input
@@ -591,6 +708,102 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     </div>
                   </form>
                 </div>
+              )}
+
+              {mode === 'first_access_password' && (
+                <form onSubmit={handleFirstAccessPasswordSubmit} className="space-y-4">
+                  <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-950 flex items-start gap-2.5">
+                    <KeyRound className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-bold">Definir senha no 1º acesso (ou redefinir)</p>
+                      <p className="text-[11px] text-indigo-800 mt-0.5 leading-relaxed">
+                        Informe seu <strong>nome cadastrado</strong> e escolha sua senha. Por segurança, ela só será liberada depois que o <strong>Administrador aceitar</strong>.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block mb-1">
+                      Seu Nome Cadastrado (Usuário)
+                    </label>
+                    <div className="relative">
+                      <User className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                      <input
+                        type="text"
+                        required
+                        value={loginIdentifier}
+                        onChange={(e) => setLoginIdentifier(e.target.value)}
+                        placeholder="Digite seu nome completo"
+                        className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block mb-1">
+                        Nova Senha (mín. 6)
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="••••••••"
+                          className="w-full pl-9 pr-9 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((v) => !v)}
+                          className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700"
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block mb-1">
+                        Confirmar Senha
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          placeholder="••••••••"
+                          className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="flex-1 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-sm transition flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-50"
+                    >
+                      <KeyRound className="w-4 h-4" />
+                      <span>{submitting ? 'Enviando...' : 'Enviar senha para aprovação'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('login');
+                        setFeedback(null);
+                      }}
+                      className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl text-xs transition"
+                    >
+                      Voltar
+                    </button>
+                  </div>
+                </form>
               )}
 
               {mode === 'register' && (
@@ -753,11 +966,22 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   </div>
                   <div className="space-y-1.5">
                     <h3 className="text-lg font-bold text-slate-900">
-                      Cadastro Recebido — Aguardando Aprovação
+                      {pendingKind === 'password'
+                        ? 'Senha Enviada — Aguardando Aprovação'
+                        : 'Cadastro Recebido — Aguardando Aprovação'}
                     </h3>
                     <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-                      Sua conta para <strong>{name || email}</strong> foi criada com status{' '}
-                      <span className="font-semibold text-amber-700">Pendente</span>. Assim que um Administrador autorizar seu acesso, você poderá entrar com seu nome e senha.
+                      {pendingKind === 'password' ? (
+                        <>
+                          Sua solicitação de senha para <strong>{name || loginIdentifier}</strong> foi enviada. Assim que o{' '}
+                          <span className="font-semibold text-amber-700">Administrador aceitar</span>, você poderá entrar usando seu nome e a senha escolhida.
+                        </>
+                      ) : (
+                        <>
+                          Sua conta para <strong>{name || email}</strong> foi criada com status{' '}
+                          <span className="font-semibold text-amber-700">Pendente</span>. Assim que um Administrador autorizar seu acesso, você poderá entrar com seu nome e senha.
+                        </>
+                      )}
                     </p>
                   </div>
 
@@ -765,7 +989,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setLoginIdentifier(name || email);
+                        setLoginIdentifier(name || email || loginIdentifier);
                         setMode('login');
                         setFeedback(null);
                       }}

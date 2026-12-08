@@ -244,7 +244,7 @@ function getDefaultRbacConfig(): RbacConfig {
 }
 
 function isProfessorLike(colab: Partial<Colaborador>): boolean {
-  if (colab.role === 'professor') return true;
+  if (colab.role === 'professor' || colab.role === 'instrutor') return true;
   if (colab.jobTitle && /prof|docent|instrut|tutor/i.test(colab.jobTitle)) return true;
   return false;
 }
@@ -427,7 +427,7 @@ function hydrateSeedContractsIfNeeded(
       dueDay: c.dueDay || student.dueDay || 10,
       startDate: c.startDate,
       endDate: c.endDate,
-      sellerName: c.sellerName || 'Fabiana Mendes (Comercial)',
+      sellerName: c.sellerName || '',
       representative: defaultRep,
       studentProfession: c.studentProfession || student.profession || 'Estudante',
       paymentMethod: c.paymentMethod || 'PIX / Boleto',
@@ -488,6 +488,119 @@ export const EMPTY_SCHOOL_INFO: SchoolInfo = {
   logoUrl: '',
 };
 
+const NEUTRAL_ADMIN_PROFILE: UserProfile = {
+  id: 'usr-default-admin',
+  name: 'Administrador',
+  email: '',
+  role: 'master',
+  avatar: '/icon.svg',
+};
+
+export const DEFAULT_BASIC_CARGOS_RH: CargoRH[] = [
+  {
+    id: 'cargo-basic-socio',
+    title: 'Sócio',
+    department: 'Direção',
+    contractModels: ['PJ'],
+    suggestedSalaryOrRate: 0,
+    rateType: 'mensal',
+    defaultRole: 'socio',
+    pontoExemptByDefault: true,
+    description:
+      'Proprietário / sócio da escola. Acesso total (como Diretor, exceto Motor BD), dispensado de bater ponto e pode acumular funções (ex: Diretor, Professor).',
+    active: true,
+  },
+  {
+    id: 'cargo-basic-diretor',
+    title: 'Diretor',
+    department: 'Direção',
+    contractModels: ['PJ', 'CLT'],
+    suggestedSalaryOrRate: 0,
+    rateType: 'mensal',
+    defaultRole: 'diretor',
+    description:
+      'Gestão completa da escola com acesso a todas as áreas, exceto o motor de banco de dados (exclusivo do Admin). Registro de ponto opcional.',
+    active: true,
+  },
+  {
+    id: 'cargo-basic-secretaria',
+    title: 'Secretaria',
+    department: 'Secretaria',
+    contractModels: ['CLT', 'Estágio'],
+    suggestedSalaryOrRate: 0,
+    rateType: 'mensal',
+    description: 'Atendimento, matrículas, turmas, emissão de declarações, contratos e suporte escolar.',
+    active: true,
+  },
+  {
+    id: 'cargo-basic-comercial',
+    title: 'Comercial',
+    department: 'Comercial',
+    contractModels: ['CLT', 'PJ'],
+    suggestedSalaryOrRate: 0,
+    rateType: 'mensal',
+    description: 'Atendimento de leads, CRM, agendamentos, visitas e fechamento de matrículas.',
+    active: true,
+  },
+  {
+    id: 'cargo-basic-marketing',
+    title: 'Marketing',
+    department: 'Marketing',
+    contractModels: ['PJ', 'CLT', 'Freelancer'],
+    suggestedSalaryOrRate: 0,
+    rateType: 'mensal',
+    description: 'Campanhas, redes sociais, tráfego pago, captação de alunos e eventos escolares.',
+    active: true,
+  },
+  {
+    id: 'cargo-basic-limpeza',
+    title: 'Limpeza',
+    department: 'Operacional & Manutenção',
+    contractModels: ['CLT', 'Freelancer'],
+    suggestedSalaryOrRate: 0,
+    rateType: 'mensal',
+    description: 'Higienização, organização das salas, áreas comuns e serviços gerais da escola.',
+    active: true,
+  },
+  {
+    id: 'cargo-basic-professor',
+    title: 'Professor',
+    department: 'Pedagógico',
+    contractModels: ['Horista', 'CLT', 'PJ'],
+    suggestedSalaryOrRate: 0,
+    rateType: 'hora',
+    description: 'Planejamento e ministração de aulas, diário de classe, notas, chamadas e acompanhamento.',
+    active: true,
+  },
+  {
+    id: 'cargo-basic-instrutor',
+    title: 'Instrutor',
+    department: 'Pedagógico',
+    contractModels: ['Horista', 'CLT', 'PJ'],
+    suggestedSalaryOrRate: 0,
+    rateType: 'hora',
+    description: 'Instrução prática, oficinas, monitoria, laboratórios e apoio pedagógico às turmas.',
+    active: true,
+  },
+  {
+    id: 'cargo-basic-freelancer',
+    title: 'Freelancer',
+    department: 'Geral',
+    contractModels: ['Freelancer', 'Horista'],
+    suggestedSalaryOrRate: 0,
+    rateType: 'diaria',
+    description: 'Profissional autônomo contratado sob demanda para substituições, reforço, projetos ou eventos.',
+    active: true,
+  },
+];
+
+function cloneBasicCargosRH(): CargoRH[] {
+  return DEFAULT_BASIC_CARGOS_RH.map((c) => ({
+    ...c,
+    contractModels: [...c.contractModels],
+  }));
+}
+
 const RESET_AT_STORAGE_KEY = PREFIX + '_last_reset_at';
 
 function getStoredLastResetAt(): string {
@@ -543,7 +656,7 @@ function buildEmptyDatabaseState(options?: {
     assignments: [] as CourseAssignment[],
     submissions: [] as StudentSubmission[],
     contractDocs: [] as ContractDocument[],
-    currentUser: options?.keepCurrentUser || INITIAL_PROFILES[0],
+    currentUser: options?.keepCurrentUser || NEUTRAL_ADMIN_PROFILE,
     financialAccounts: [] as FinancialAccount[],
     planoContas: [] as PlanoContaItem[],
     metasFinanceiras: [] as MetaFinanceira[],
@@ -554,7 +667,7 @@ function buildEmptyDatabaseState(options?: {
     guieSignAudits: [] as GuieSignAuditEntry[],
     events: [] as SchoolCalendarEvent[],
     colaboradores: [] as Colaborador[],
-    cargosRH: [] as CargoRH[],
+    cargosRH: cloneBasicCargosRH(),
     pontos: [] as PontoRecord[],
     pontoAdjustments: [] as PontoAdjustmentRequest[],
     ocorrenciasRH: [] as OcorrenciaRH[],
@@ -620,7 +733,7 @@ let state = {
   assignments: getStored<CourseAssignment[]>('assignments', []),
   submissions: getStored<StudentSubmission[]>('submissions', []),
   contractDocs: getStored<ContractDocument[]>('contractDocs', []),
-  currentUser: getStored<UserProfile>('currentUser', INITIAL_PROFILES[0]),
+  currentUser: getStored<UserProfile>('currentUser', NEUTRAL_ADMIN_PROFILE),
   financialAccounts: getStored<FinancialAccount[]>('financialAccounts', []),
   planoContas: getStored<PlanoContaItem[]>('planoContas', []),
   metasFinanceiras: getStored<MetaFinanceira[]>('metasFinanceiras', []),
@@ -631,7 +744,7 @@ let state = {
   guieSignAudits: getStored<GuieSignAuditEntry[]>('guieSignAudits', []),
   events: getStored<SchoolCalendarEvent[]>('events', []),
   colaboradores: getStored<Colaborador[]>('colaboradores', []),
-  cargosRH: getStored<CargoRH[]>('cargosRH', []),
+  cargosRH: getStored<CargoRH[]>('cargosRH', cloneBasicCargosRH()),
   pontos: getStored<PontoRecord[]>('pontos', []),
   pontoAdjustments: getStored<PontoAdjustmentRequest[]>('pontoAdjustments', []),
   ocorrenciasRH: getStored<OcorrenciaRH[]>('ocorrenciasRH', []),
@@ -640,6 +753,29 @@ let state = {
   rbacConfig: getDefaultRbacConfig(),
 };
 state.rbacConfig = getStored<RbacConfig>('rbacConfig', getDefaultRbacConfig());
+
+// One-time migration: ensure the basic "Sócio" role exists once for existing workspaces (still editable/deletable)
+try {
+  const socioMigKey = `${PREFIX}_migrated_cargo_socio_v1`;
+  if (!localStorage.getItem(socioMigKey)) {
+    const hasSocio = (state.cargosRH || []).some(
+      (c) =>
+        c.id === 'cargo-basic-socio' ||
+        c.defaultRole === 'socio' ||
+        (c.title || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') === 'socio'
+    );
+    if (!hasSocio) {
+      const socioCargo = DEFAULT_BASIC_CARGOS_RH.find((c) => c.id === 'cargo-basic-socio');
+      if (socioCargo) {
+        state.cargosRH = [{ ...socioCargo, contractModels: [...socioCargo.contractModels] }, ...(state.cargosRH || [])];
+        setStored('cargosRH', state.cargosRH);
+      }
+    }
+    localStorage.setItem(socioMigKey, '1');
+  }
+} catch {
+  // ignore storage errors
+}
 
 function reconcileOverdueBilletsInMemory(billets: Billet[]): { billets: Billet[]; changed: boolean } {
   if (!Array.isArray(billets) || billets.length === 0) return { billets: billets || [], changed: false };
@@ -769,7 +905,7 @@ export const SchoolStore = {
       assignments: INITIAL_ASSIGNMENTS,
       submissions: INITIAL_SUBMISSIONS,
       contractDocs: INITIAL_CONTRACT_DOCS,
-      currentUser: preservedUser || INITIAL_PROFILES[0],
+      currentUser: preservedUser || NEUTRAL_ADMIN_PROFILE,
       financialAccounts: INITIAL_FINANCIAL_ACCOUNTS,
       planoContas: INITIAL_PLANO_CONTAS,
       metasFinanceiras: INITIAL_METAS_FINANCEIRAS,
@@ -849,7 +985,7 @@ export const SchoolStore = {
       keepSchoolInfo: options.keepSchoolInfo ? state.schoolInfo : undefined,
       keepUsers: options.wipeUsers ? [] : state.userAccounts || [],
       keepInvites: options.wipeUsers ? [] : state.inviteLinks || [],
-      keepCurrentUser: options.wipeUsers ? INITIAL_PROFILES[0] : state.currentUser,
+      keepCurrentUser: options.wipeUsers ? NEUTRAL_ADMIN_PROFILE : state.currentUser,
     });
 
     const emptySnapshot: Record<string, any> = {};
@@ -876,7 +1012,12 @@ export const SchoolStore = {
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i);
           if (!k) continue;
-          if (k.startsWith(PREFIX) || k.startsWith('guie_sign_')) {
+          if (
+            k.startsWith(PREFIX) ||
+            k.startsWith('sistema_escolar_') ||
+            k.startsWith('learnup_') ||
+            k.startsWith('guie_sign_')
+          ) {
             keysToRemove.push(k);
           }
         }
@@ -3420,6 +3561,19 @@ export const SchoolStore = {
     notify();
   },
 
+  restoreBasicCargosRH() {
+    const current = state.cargosRH || [];
+    const existingTitles = new Set(current.map((c) => c.title.trim().toLowerCase()));
+    const missing = cloneBasicCargosRH().filter(
+      (basic) => !existingTitles.has(basic.title.trim().toLowerCase()) && !current.some((c) => c.id === basic.id)
+    );
+    if (missing.length === 0) return 0;
+    state.cargosRH = [...current, ...missing];
+    setStored('cargosRH', state.cargosRH);
+    notify();
+    return missing.length;
+  },
+
   // Pausas e Encerramento de Ponto do Colaborador
   iniciarPausaPonto(pontoId: string, tipo: PontoPausa['tipo'], motivo?: string): PontoPausa | undefined {
     const existing = [...(state.pontos || [])];
@@ -3829,6 +3983,7 @@ export function useSchoolStore() {
     addCargoRH: (c: Omit<CargoRH, 'id'>) => SchoolStore.addCargoRH(c),
     updateCargoRH: (id: string, u: Partial<CargoRH>) => SchoolStore.updateCargoRH(id, u),
     deleteCargoRH: (id: string) => SchoolStore.deleteCargoRH(id),
+    restoreBasicCargosRH: () => SchoolStore.restoreBasicCargosRH(),
     iniciarPausaPonto: (pontoId: string, tipo: PontoPausa['tipo'], motivo?: string) => SchoolStore.iniciarPausaPonto(pontoId, tipo, motivo),
     finalizarPausaPonto: (pontoId: string, pausaId: string) => SchoolStore.finalizarPausaPonto(pontoId, pausaId),
     fecharPontoColaborador: (pontoId: string, realEndTime?: string, notes?: string) => SchoolStore.fecharPontoColaborador(pontoId, realEndTime, notes),

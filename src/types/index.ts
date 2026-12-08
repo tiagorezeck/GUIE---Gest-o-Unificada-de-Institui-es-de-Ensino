@@ -586,7 +586,20 @@ export interface UserProfile {
   name: string;
   email: string;
   phone?: string;
-  role: 'master' | 'secretaria' | 'comercial' | 'marketing' | 'professor' | 'aluno' | 'familia';
+  role:
+    | 'master'
+    | 'socio'
+    | 'diretor'
+    | 'secretaria'
+    | 'comercial'
+    | 'marketing'
+    | 'professor'
+    | 'instrutor'
+    | 'limpeza'
+    | 'freelancer'
+    | 'aluno'
+    | 'familia';
+  secondaryRoles?: UserProfile['role'][];
   avatar: string;
   teacherId?: string;
   studentId?: string;
@@ -595,12 +608,35 @@ export interface UserProfile {
   needsSetup?: boolean;
 }
 
+export interface PendingColaboradorData {
+  cpf?: string;
+  rg?: string;
+  birthDate?: string;
+  jobTitle?: string;
+  department?:
+    | 'Pedagógico'
+    | 'Comercial'
+    | 'Secretaria'
+    | 'Financeiro'
+    | 'Direção'
+    | 'Marketing'
+    | 'Operacional & Manutenção'
+    | 'Geral';
+  contractType?: 'CLT' | 'PJ' | 'Horista' | 'Freelancer' | 'Estágio';
+  pixKey?: string;
+  bankInfo?: string;
+  signatureDataUrl?: string;
+  notes?: string;
+  secondaryRoles?: UserProfile['role'][];
+}
+
 export interface UserAccount {
   id: string;
   name: string;
   email: string;
   phone?: string;
   role: UserProfile['role'];
+  secondaryRoles?: UserProfile['role'][];
   requestedRole?: UserProfile['role'];
   status: AccountStatus;
   avatar?: string;
@@ -613,13 +649,31 @@ export interface UserAccount {
   createdAt: string;
   approvedAt?: string;
   approvedBy?: string;
+  needsSetup?: boolean;
+  hasPassword?: boolean;
+  allowFirstAccessPassword?: boolean;
+  passwordPendingApproval?: boolean;
+  passwordRequestedAt?: string;
+  pendingColaboradorData?: PendingColaboradorData;
 }
 
 export interface InviteLinkRecord {
   id: string;
   code: string;
   label: string;
+  inviteType?: 'acesso_simples' | 'colaborador_completo';
   defaultRole: UserProfile['role'];
+  defaultJobTitle?: string;
+  defaultDepartment?:
+    | 'Pedagógico'
+    | 'Comercial'
+    | 'Secretaria'
+    | 'Financeiro'
+    | 'Direção'
+    | 'Marketing'
+    | 'Operacional & Manutenção'
+    | 'Geral';
+  targetColaboradorId?: string;
   allowRoleSelection: boolean;
   requiresApproval: boolean;
   createdBy: string;
@@ -828,6 +882,8 @@ export interface CargoRH {
   contractModels: ('CLT' | 'PJ' | 'Horista' | 'Freelancer' | 'Estágio')[];
   suggestedSalaryOrRate?: number;
   rateType?: 'mensal' | 'hora' | 'diaria';
+  defaultRole?: Colaborador['role'];
+  pontoExemptByDefault?: boolean;
   description?: string;
   active: boolean;
 }
@@ -841,6 +897,20 @@ export interface PontoPausa {
   motivo?: string;
 }
 
+export type RemuneracaoTipo = 'mensal' | 'pro_labore' | 'hora' | 'diaria' | 'comissao';
+
+export interface ColaboradorFuncao {
+  id: string;
+  role: Colaborador['role'];
+  title: string;
+  department: 'Pedagógico' | 'Comercial' | 'Secretaria' | 'Financeiro' | 'Direção' | 'Marketing' | 'Operacional & Manutenção' | 'Geral';
+  contractType: 'CLT' | 'PJ' | 'Horista' | 'Freelancer' | 'Estágio';
+  remunerationType: RemuneracaoTipo;
+  amount: number;
+  expectedUnits?: number;
+  notes?: string;
+}
+
 export interface Colaborador {
   id: string;
   name: string;
@@ -849,7 +919,23 @@ export interface Colaborador {
   cpf: string;
   rg?: string;
   birthDate?: string;
-  role: 'master' | 'secretaria' | 'comercial' | 'marketing' | 'professor' | 'coordenador' | 'financeiro' | 'operacional';
+  role:
+    | 'master'
+    | 'socio'
+    | 'diretor'
+    | 'secretaria'
+    | 'comercial'
+    | 'marketing'
+    | 'professor'
+    | 'instrutor'
+    | 'limpeza'
+    | 'freelancer'
+    | 'coordenador'
+    | 'financeiro'
+    | 'operacional';
+  secondaryRoles?: Colaborador['role'][];
+  funcoes?: ColaboradorFuncao[];
+  pontoEnabled?: boolean;
   jobTitle: string;
   department: 'Pedagógico' | 'Comercial' | 'Secretaria' | 'Financeiro' | 'Direção' | 'Marketing' | 'Operacional & Manutenção' | 'Geral';
   contractType: 'CLT' | 'PJ' | 'Horista' | 'Freelancer' | 'Estágio';
@@ -891,6 +977,8 @@ export interface PontoRecord {
   locationName?: string;
   locationStatus?: 'Escola Confirmada' | 'GPS Registrado' | 'Local Externo' | 'Sem Localização';
   pausas?: PontoPausa[];
+  funcaoId?: string;
+  funcaoTitle?: string;
   notes?: string;
 }
 

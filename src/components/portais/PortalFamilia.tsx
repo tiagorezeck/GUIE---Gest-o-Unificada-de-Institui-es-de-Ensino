@@ -278,7 +278,7 @@ export const PortalFamilia: React.FC<Props> = ({
 
               <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
                 <span className="text-xs text-slate-500 uppercase font-semibold">Professor Responsável</span>
-                <p className="text-lg font-bold text-slate-900 mt-2">{childClass?.teacherName || 'Prof. Carlos'}</p>
+                <p className="text-lg font-bold text-slate-900 mt-2">{childClass?.teacherName || 'A definir'}</p>
                 <p className="text-xs text-indigo-600 mt-1">{childClass?.room}</p>
               </div>
 

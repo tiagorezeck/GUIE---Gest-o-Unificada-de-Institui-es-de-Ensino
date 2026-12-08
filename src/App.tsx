@@ -42,6 +42,7 @@ import {
 } from './services/authService';
 import { getEffectiveDriveUrl } from './services/driveDatabase';
 import { subscribeSessionExpired } from './services/sessionToken';
+import { isSchoolManagerRole, ROLE_DISPLAY_LABELS } from './components/shared/UserAvatar';
 import {
   applyDynamicPortalManifest,
   getPortalAppMeta,
@@ -63,33 +64,45 @@ function userRequiresAdminSetup(user: UserProfile | null | undefined): boolean {
 
 const ROLE_DEFAULT_ROUTE: Record<UserProfile['role'], string> = {
   master: '/',
+  socio: '/',
+  diretor: '/',
   secretaria: '/secretaria',
   comercial: '/comercial',
   marketing: '/marketing',
   professor: '/professores',
+  instrutor: '/professores',
+  limpeza: '/ponto',
+  freelancer: '/ponto',
   aluno: '/aluno',
   familia: '/familia',
 };
 
+const ALL_SCHOOL_ROUTES: string[] = [
+  '/',
+  '/secretaria',
+  '/comercial',
+  '/marketing',
+  '/professores',
+  '/adm',
+  '/financeiro',
+  '/rh',
+  '/ponto',
+  '/aluno',
+  '/familia',
+  '/configuracoes',
+];
+
 const ROLE_ALLOWED_ROUTES: Record<UserProfile['role'], string[]> = {
-  master: [
-    '/',
-    '/secretaria',
-    '/comercial',
-    '/marketing',
-    '/professores',
-    '/adm',
-    '/financeiro',
-    '/rh',
-    '/ponto',
-    '/aluno',
-    '/familia',
-    '/configuracoes',
-  ],
+  master: ALL_SCHOOL_ROUTES,
+  socio: ALL_SCHOOL_ROUTES,
+  diretor: ALL_SCHOOL_ROUTES,
   secretaria: ['/', '/secretaria', '/rh', '/ponto', '/configuracoes'],
   comercial: ['/', '/comercial', '/ponto', '/configuracoes'],
   marketing: ['/', '/marketing', '/ponto', '/configuracoes'],
   professor: ['/', '/professores', '/ponto'],
+  instrutor: ['/', '/professores', '/ponto'],
+  limpeza: ['/', '/ponto'],
+  freelancer: ['/', '/ponto'],
   aluno: ['/', '/aluno'],
   familia: ['/', '/aluno', '/familia'],
 };
@@ -186,11 +199,18 @@ export default function App() {
     }
   };
 
-  const getEffectiveAllowedRoutes = (role: UserProfile['role']): string[] => {
-    if (role === 'master') return ROLE_ALLOWED_ROUTES.master;
-    const base = new Set(ROLE_ALLOWED_ROUTES[role] || ['/']);
-    const rbacPerms = store.rbacConfig?.permissions?.[role];
-    const routeToModule: Record<string, keyof NonNullable<typeof rbacPerms>> = {
+  const getEffectiveAllowedRoutes = (
+    role: UserProfile['role'],
+    secondaryRoles?: UserProfile['role'][]
+  ): string[] => {
+    const roles: UserProfile['role'][] = Array.from(
+      new Set([role, ...(Array.isArray(secondaryRoles) ? secondaryRoles : [])])
+    );
+    if (roles.some((r) => r === 'master' || r === 'socio' || r === 'diretor')) {
+      return ALL_SCHOOL_ROUTES;
+    }
+    const base = new Set<string>(['/']);
+    const routeToModule: Record<string, string> = {
       '/secretaria': 'secretaria',
       '/comercial': 'comercial',
       '/marketing': 'marketing',
@@ -200,17 +220,22 @@ export default function App() {
       '/aluno': 'aluno',
       '/familia': 'familia',
     };
-    if (rbacPerms && typeof rbacPerms === 'object') {
-      Object.entries(routeToModule).forEach(([route, modKey]) => {
-        const val = (rbacPerms as any)[modKey];
-        if (val === true) base.add(route);
-        else if (val === false) base.delete(route);
-      });
+    for (const r of roles) {
+      const roleSet = new Set(ROLE_ALLOWED_ROUTES[r] || ['/']);
+      const rbacPerms = store.rbacConfig?.permissions?.[r];
+      if (rbacPerms && typeof rbacPerms === 'object') {
+        Object.entries(routeToModule).forEach(([route, modKey]) => {
+          const val = (rbacPerms as any)[modKey];
+          if (val === true) roleSet.add(route);
+          else if (val === false) roleSet.delete(route);
+        });
+      }
+      roleSet.forEach((rt) => base.add(rt));
     }
     const enabledMods = store.rbacConfig?.enabledModules;
     if (enabledMods && typeof enabledMods === 'object') {
       Object.entries(routeToModule).forEach(([route, modKey]) => {
-        if (enabledMods[modKey] === false) base.delete(route);
+        if ((enabledMods as any)[modKey] === false) base.delete(route);
       });
     }
     base.add('/');
@@ -308,12 +333,15 @@ export default function App() {
 
   useEffect(() => {
     if (!sessionUser) return;
-    const allowed = getEffectiveAllowedRoutes(store.currentUser.role);
+    const allowed = getEffectiveAllowedRoutes(
+      store.currentUser.role,
+      store.currentUser.secondaryRoles
+    );
     if (currentRoute !== '/estudante/matricula' && !allowed.includes(currentRoute)) {
       const fallback = ROLE_DEFAULT_ROUTE[store.currentUser.role] || '/';
       setCurrentRoute(allowed.includes(fallback) ? fallback : '/');
     }
-  }, [sessionUser, store.currentUser.role, store.rbacConfig, currentRoute]);
+  }, [sessionUser, store.currentUser.role, store.currentUser.secondaryRoles, store.rbacConfig, currentRoute]);
 
   const handleOpenNewStudentFromHome = () => {
     setSecretariaInitialTab(3);
@@ -455,7 +483,15 @@ export default function App() {
 
   const pendingUsersCount = (store.userAccounts || []).filter((u) => u.status === 'pendente').length;
 
-  const isAdminPreview = sessionUser.role === 'master';
+  const isAdminPreview = isSchoolManagerRole(sessionUser.role);
+  const isSimulatingOtherRole =
+    isSchoolManagerRole(sessionUser.role) && store.currentUser.role !== sessionUser.role;
+  const defaultConfigTabForSession: 'dados' | 'acessos' | 'escola' =
+    sessionUser.role === 'master'
+      ? 'dados'
+      : isSchoolManagerRole(sessionUser.role)
+      ? 'escola'
+      : ('modulos' as any);
 
   const currentStudent =
     store.currentUser.role === 'aluno'
@@ -484,14 +520,16 @@ export default function App() {
         notifications={store.notifications}
         onOpenDrawer={() => setIsDrawerOpen((prev) => !prev)}
         onSwitchUser={(user) => {
-          if (sessionUser.role !== 'master') return;
+          if (!isSchoolManagerRole(sessionUser.role)) return;
+          if (sessionUser.role !== 'master' && user.role === 'master') return;
           store.setCurrentUser(user);
           if (user.role === 'aluno') navigate('/aluno');
           else if (user.role === 'familia') navigate('/familia');
           else if (user.role === 'secretaria') navigate('/secretaria');
           else if (user.role === 'comercial') navigate('/comercial');
           else if (user.role === 'marketing') navigate('/marketing');
-          else if (user.role === 'professor') navigate('/professores');
+          else if (user.role === 'professor' || user.role === 'instrutor') navigate('/professores');
+          else if (user.role === 'limpeza' || user.role === 'freelancer') navigate('/ponto');
           else navigate('/');
         }}
         onResetData={() => {
@@ -504,7 +542,7 @@ export default function App() {
         onMarkNotificationRead={(id) => store.markNotificationRead(id)}
         onClearNotifications={() => store.clearNotifications()}
         onNavigate={(r) => {
-          if (r === '/configuracoes') setConfigInitialTab('dados');
+          if (r === '/configuracoes') setConfigInitialTab(defaultConfigTabForSession);
           navigate(r);
         }}
       />
@@ -515,16 +553,36 @@ export default function App() {
         onClose={() => setIsDrawerOpen(false)}
         currentRoute={currentRoute}
         onNavigate={(r) => {
-          if (r === '/configuracoes') setConfigInitialTab('dados');
+          if (r === '/configuracoes') setConfigInitialTab(defaultConfigTabForSession);
           navigate(r);
         }}
         currentUser={store.currentUser}
         schoolInfo={store.schoolInfo}
+        rbacConfig={store.rbacConfig}
         pendingUsersCount={pendingUsersCount}
       />
 
       <div className="flex-1 flex flex-col pl-14 md:pl-16 min-w-0 overflow-x-hidden">
         <OfflineIndicator />
+
+        {isSimulatingOtherRole && (
+          <div className="no-print bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+            <span className="font-medium">
+              Modo visualização ativo: vendo o sistema como{' '}
+              <strong>{ROLE_DISPLAY_LABELS[store.currentUser.role] || store.currentUser.role}</strong>. Algumas áreas do menu ficam ocultas nesta simulação.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                store.setCurrentUser(sessionUser);
+                navigate('/');
+              }}
+              className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold transition whitespace-nowrap"
+            >
+              Voltar para {ROLE_DISPLAY_LABELS[sessionUser.role]}
+            </button>
+          </div>
+        )}
 
         {sessionUser.role === 'master' &&
           !onboardingOpen &&
@@ -825,6 +883,7 @@ export default function App() {
             onAddCargoRH={(c) => store.addCargoRH(c)}
             onUpdateCargoRH={(id, u) => store.updateCargoRH(id, u)}
             onDeleteCargoRH={(id) => store.deleteCargoRH(id)}
+            onRestoreBasicCargosRH={() => store.restoreBasicCargosRH()}
             onIniciarPausaPonto={(pId, tipo, mot) => store.iniciarPausaPonto(pId, tipo, mot)}
             onFinalizarPausaPonto={(pId, pausaId) => store.finalizarPausaPonto(pId, pausaId)}
             onFecharPontoColaborador={(pId, end, notes) => store.fecharPontoColaborador(pId, end, notes)}
@@ -837,6 +896,10 @@ export default function App() {
             onPostPayrollToFinance={(monthRef, totalAmount, description, contaId) =>
               store.postMonthlyPayrollToFinance(monthRef, totalAmount, description, contaId)
             }
+            currentUserId={sessionUser?.id || store.currentUser.id}
+            userAccounts={store.userAccounts || []}
+            inviteLinks={store.inviteLinks || []}
+            onUpdateAuthCollections={(payload) => store.setAuthCollections(payload, true)}
           />
         )}
 
@@ -854,7 +917,10 @@ export default function App() {
             onSubmitPontoAdjustment={(req) => store.submitPontoAdjustment(req)}
             onOpenInstallModal={() => setIsInstallModalOpen(true)}
             onOpenAdminRH={
-              ['master', 'secretaria'].includes(store.currentUser.role)
+              ['master', 'socio', 'diretor', 'secretaria'].includes(store.currentUser.role) ||
+              (store.currentUser.secondaryRoles || []).some((r) =>
+                ['socio', 'diretor', 'secretaria'].includes(r)
+              )
                 ? () => navigate('/rh')
                 : undefined
             }
@@ -883,8 +949,13 @@ export default function App() {
           <Configuracoes
             onNavigate={navigate}
             initialTab={configInitialTab}
+            currentUserId={sessionUser.id}
             sessionRole={sessionUser.role}
             onOpenInstallPopup={() => setIsInstallModalOpen(true)}
+            onCurrentUserUpdated={(updated) => {
+              setSessionUser(updated);
+              store.setCurrentUser(updated);
+            }}
             onLogout={handleLogout}
           />
         )}

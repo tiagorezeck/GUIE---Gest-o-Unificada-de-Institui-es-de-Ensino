@@ -18,6 +18,8 @@ import {
   Navigation,
   FileEdit,
   UserCheck,
+  ShieldOff,
+  Layers,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -42,6 +44,14 @@ import {
   registerDeviceBiometrics,
 } from '../../services/authService';
 import { buildPortalInstallUrl } from '../../utils/portalApps';
+import { isSchoolManagerRole } from '../shared/UserAvatar';
+import {
+  getColaboradorFunctions,
+  isColaboradorPontoEnabled,
+  isColaboradorPureSocio,
+  isColaboradorSocio,
+  REMUNERACAO_TIPO_LABELS,
+} from '../../utils/colaboradorRoles';
 
 interface Props {
   currentUser: UserProfile;
@@ -82,6 +92,7 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
 }) => {
   const [now, setNow] = useState<Date>(() => new Date());
   const [selectedColabId, setSelectedColabId] = useState<string>('');
+  const [selectedFuncaoId, setSelectedFuncaoId] = useState<string>('');
 
   // GPS live status
   const [coords, setCoords] = useState<GeoCoordinates | null>(null);
@@ -128,8 +139,52 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
     );
   }, [colaboradores, currentUser]);
 
+  const isManager = useMemo(
+    () =>
+      isSchoolManagerRole(currentUser.role) ||
+      (currentUser.secondaryRoles || []).some((r) => isSchoolManagerRole(r)),
+    [currentUser.role, currentUser.secondaryRoles]
+  );
+
+  const activeColaboradorRecord = useMemo(() => {
+    if (isManager && selectedColabId) {
+      return colaboradores.find((c) => c.id === selectedColabId) || null;
+    }
+    return matchedCollaborator;
+  }, [isManager, selectedColabId, colaboradores, matchedCollaborator]);
+
+  const subjectIsPureSocio = useMemo(() => {
+    if (activeColaboradorRecord) return isColaboradorPureSocio(activeColaboradorRecord);
+    return (
+      currentUser.role === 'socio' &&
+      !(currentUser.secondaryRoles && currentUser.secondaryRoles.length > 0)
+    );
+  }, [activeColaboradorRecord, currentUser.role, currentUser.secondaryRoles]);
+
+  const subjectIsSocio = useMemo(() => {
+    if (activeColaboradorRecord) return isColaboradorSocio(activeColaboradorRecord);
+    return currentUser.role === 'socio' || Boolean(currentUser.secondaryRoles?.includes('socio'));
+  }, [activeColaboradorRecord, currentUser.role, currentUser.secondaryRoles]);
+
+  const subjectPontoEnabled = useMemo(() => {
+    if (activeColaboradorRecord) return isColaboradorPontoEnabled(activeColaboradorRecord);
+    if (subjectIsPureSocio || subjectIsSocio) return false;
+    return true;
+  }, [activeColaboradorRecord, subjectIsPureSocio, subjectIsSocio]);
+
+  const variableFunctions = useMemo(() => {
+    if (!activeColaboradorRecord) return [];
+    return getColaboradorFunctions(activeColaboradorRecord).filter(
+      (f) => f.remunerationType === 'hora' || f.remunerationType === 'diaria'
+    );
+  }, [activeColaboradorRecord]);
+
+  useEffect(() => {
+    setSelectedFuncaoId(variableFunctions[0]?.id || '');
+  }, [activeColaboradorRecord?.id, variableFunctions]);
+
   const effectiveSubject = useMemo(() => {
-    if (currentUser.role === 'master' && selectedColabId) {
+    if (isManager && selectedColabId) {
       const picked = colaboradores.find((c) => c.id === selectedColabId);
       if (picked) {
         return {
@@ -155,18 +210,26 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
       name: currentUser.name,
       jobTitle:
         currentUser.role === 'master'
-          ? 'Administrador Geral'
+          ? 'Administrador do Sistema'
+          : currentUser.role === 'socio'
+          ? 'Sócio(a)'
+          : currentUser.role === 'diretor'
+          ? 'Diretor(a)'
           : currentUser.role === 'secretaria'
           ? 'Secretaria Escolar'
           : currentUser.role === 'professor'
           ? 'Professor(a)'
+          : currentUser.role === 'instrutor'
+          ? 'Instrutor(a)'
+          : currentUser.role === 'freelancer'
+          ? 'Freelancer'
           : currentUser.role === 'comercial'
           ? 'Consultor Comercial'
           : 'Equipe Escolar',
       department: 'Escola',
       avatar: currentUser.avatar,
     };
-  }, [currentUser, selectedColabId, colaboradores, matchedCollaborator]);
+  }, [currentUser, isManager, selectedColabId, colaboradores, matchedCollaborator]);
 
   const geofence = schoolInfo.pontoGeofence;
   const distanceMeters = useMemo(() => {
@@ -358,12 +421,21 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
   };
 
   const handleAbrirPonto = async () => {
+    if (!subjectPontoEnabled) {
+      toast.warning(`${effectiveSubject.name} está dispensado(a) de registro de ponto.`);
+      return;
+    }
     if (openPonto) {
       toast.warning('Você já possui um ponto em aberto hoje.');
       return;
     }
     const check = await verifyGeofenceOrPromptAdjustment('abertura');
     if (!check.allowed) return;
+
+    const chosenFn =
+      variableFunctions.length > 0
+        ? variableFunctions.find((f) => f.id === selectedFuncaoId) || variableFunctions[0]
+        : null;
 
     onRegistrarPonto({
       colaboradorId: effectiveSubject.id,
@@ -379,9 +451,14 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
       longitude: check.pos?.longitude,
       locationName: check.locName,
       locationStatus: check.locStatus,
-      notes: `Ponto aberto pelo Portal do Time às ${currentHHMM}.`,
+      ...(chosenFn ? { funcaoId: chosenFn.id, funcaoTitle: chosenFn.title } : {}),
+      notes: `Ponto aberto pelo Portal do Time às ${currentHHMM}${
+        chosenFn ? ` • Função: ${chosenFn.title}` : ''
+      }.`,
     });
-    toast.success(`Ponto aberto às ${currentHHMM}! (${check.locName})`);
+    toast.success(
+      `Ponto aberto às ${currentHHMM}${chosenFn ? ` (${chosenFn.title})` : ''}! (${check.locName})`
+    );
   };
 
   const handleFecharPonto = async () => {
@@ -473,19 +550,22 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {currentUser.role === 'master' && colaboradores.length > 0 && (
+          {isManager && colaboradores.length > 0 && (
             <select
               value={selectedColabId}
               onChange={(e) => setSelectedColabId(e.target.value)}
-              className="px-3 py-2 bg-slate-800 border border-slate-700 text-white rounded-xl text-xs font-semibold max-w-full sm:max-w-56"
+              className="px-3 py-2 bg-slate-800 border border-slate-700 text-white rounded-xl text-xs font-semibold max-w-full sm:max-w-60"
               aria-label="Selecionar colaborador"
             >
               <option value="">Meu Usuário ({currentUser.name})</option>
-              {colaboradores.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.jobTitle})
-                </option>
-              ))}
+              {colaboradores.map((c) => {
+                const exempt = !isColaboradorPontoEnabled(c);
+                return (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.jobTitle}){exempt ? ' • Sem ponto' : ''}
+                  </option>
+                );
+              })}
             </select>
           )}
 
@@ -510,7 +590,7 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
             <span>Abrir Separado</span>
           </a>
 
-          {currentUser.role === 'master' && onOpenAdminRH && (
+          {isManager && onOpenAdminRH && (
             <button
               type="button"
               onClick={onOpenAdminRH}
@@ -551,6 +631,11 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
                   <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                   <span>Jornada Aberta às {openPonto.startTime}</span>
                 </span>
+              ) : !subjectPontoEnabled ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-violet-100 text-violet-800 text-xs font-bold">
+                  <ShieldOff className="w-3.5 h-3.5" />
+                  <span>Dispensado de Ponto</span>
+                </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-bold">
                   <span>Ponto Aguardando Abertura</span>
@@ -568,22 +653,85 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
 
           {/* Primary Punch Actions */}
           {!openPonto ? (
-            <div className="space-y-3">
-              <button
-                type="button"
-                disabled={gpsLoading}
-                onClick={handleAbrirPonto}
-                className="w-full py-4 px-5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-2xl font-black text-sm sm:text-base shadow-md flex items-center justify-center gap-2.5 transition"
-              >
-                <Play className="w-5 h-5" />
-                <span>{gpsLoading ? 'Validando GPS...' : 'Bater Entrada / Abrir Ponto'}</span>
-              </button>
-            </div>
+            !subjectPontoEnabled ? (
+              <div className="p-4 sm:p-5 rounded-2xl bg-violet-50/80 border border-violet-200 space-y-2.5">
+                <div className="flex items-start gap-3">
+                  <div className="p-2 rounded-xl bg-violet-100 text-violet-700 shrink-0">
+                    <ShieldOff className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1 text-xs text-violet-950">
+                    <p className="font-bold text-sm">
+                      {effectiveSubject.name} está dispensado(a) de registro de ponto
+                    </p>
+                    <p className="text-violet-800 leading-relaxed">
+                      {subjectIsPureSocio
+                        ? 'A função Sócio(a) é isenta de bater ponto automaticamente.'
+                        : subjectIsSocio
+                        ? 'Sócio(a) com acúmulo de função fica dispensado(a) de ponto por padrão. Se quiser registrar horas ou diárias extras, ative o botão de ponto no cadastro em Time / RH.'
+                        : 'O registro de ponto está desabilitado no cadastro deste colaborador (ex.: Diretor/Proprietário). Para ativar, ajuste a chave de ponto no cadastro em Time / RH.'}
+                    </p>
+                  </div>
+                </div>
+                {isManager && onOpenAdminRH && (
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      onClick={onOpenAdminRH}
+                      className="px-3.5 py-1.5 bg-violet-700 hover:bg-violet-800 text-white rounded-xl text-xs font-semibold transition"
+                    >
+                      Gerenciar no Time / RH
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {variableFunctions.length >= 2 && (
+                  <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-2xl space-y-1.5 text-xs">
+                    <label className="font-bold text-indigo-950 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>Função referente a este ponto</span>
+                    </label>
+                    <select
+                      value={selectedFuncaoId}
+                      onChange={(e) => setSelectedFuncaoId(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl font-semibold text-slate-800"
+                    >
+                      {variableFunctions.map((fn) => {
+                        const meta = REMUNERACAO_TIPO_LABELS[fn.remunerationType];
+                        return (
+                          <option key={fn.id} value={fn.id}>
+                            {fn.title} — {meta.short} (R$ {fn.amount.toFixed(2)}
+                            {meta.unit})
+                          </option>
+                        );
+                      })}
+                    </select>
+                    <p className="text-[11px] text-indigo-700">
+                      Assim a remuneração desta função é somada separadamente no fechamento mensal.
+                    </p>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={gpsLoading}
+                  onClick={handleAbrirPonto}
+                  className="w-full py-4 px-5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-2xl font-black text-sm sm:text-base shadow-md flex items-center justify-center gap-2.5 transition"
+                >
+                  <Play className="w-5 h-5" />
+                  <span>{gpsLoading ? 'Validando GPS...' : 'Bater Entrada / Abrir Ponto'}</span>
+                </button>
+              </div>
+            )
           ) : (
             <div className="space-y-3">
               <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-2xl text-xs text-emerald-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <p className="font-bold">Entrada registrada em {openPonto.locationName || 'Escola'}</p>
+                  <p className="font-bold">
+                    Entrada registrada em {openPonto.locationName || 'Escola'}
+                    {openPonto.funcaoTitle ? ` • ${openPonto.funcaoTitle}` : ''}
+                  </p>
                   <p className="text-[11px] text-emerald-800">
                     Início: <strong className="font-mono">{openPonto.startTime}</strong>
                     {openPonto.pausas && openPonto.pausas.length > 0
@@ -676,27 +824,29 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Always available: Request Admin Adjustment */}
-          <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <p className="text-[11px] text-slate-500">
-              Esqueceu de bater, ficou sem GPS ou está fora da escola a trabalho?
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setAdjType(openPonto ? 'fechamento' : 'abertura');
-                setAdjDate(openPonto?.date || todayStr);
-                setAdjStartTime(openPonto?.startTime || '08:00');
-                setAdjEndTime(currentHHMM);
-                setAdjTargetPontoId(openPonto?.id);
-                setShowAdjustmentForm((prev) => !prev);
-              }}
-              className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition shrink-0"
-            >
-              <FileEdit className="w-3.5 h-3.5" />
-              <span>Solicitar Ajuste ao Administrador</span>
-            </button>
-          </div>
+          {/* Request Admin Adjustment (only when ponto is enabled or there is an open ponto) */}
+          {(subjectPontoEnabled || openPonto) && (
+            <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <p className="text-[11px] text-slate-500">
+                Esqueceu de bater, ficou sem GPS ou está fora da escola a trabalho?
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdjType(openPonto ? 'fechamento' : 'abertura');
+                  setAdjDate(openPonto?.date || todayStr);
+                  setAdjStartTime(openPonto?.startTime || '08:00');
+                  setAdjEndTime(currentHHMM);
+                  setAdjTargetPontoId(openPonto?.id);
+                  setShowAdjustmentForm((prev) => !prev);
+                }}
+                className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition shrink-0"
+              >
+                <FileEdit className="w-3.5 h-3.5" />
+                <span>Solicitar Ajuste ao Administrador</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Right: GPS Perimeter Status & Biometrics Enrollment */}
@@ -1066,9 +1216,16 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
                         : `${Math.floor(p.durationMinutes / 60)}h ${p.durationMinutes % 60}m`}
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-500 flex items-center gap-1">
-                    <MapPin className="w-3 h-3 text-cyan-600 shrink-0" />
-                    <span className="truncate">{p.locationName || 'Sede da Escola'}</span>
+                  <p className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 min-w-0">
+                      <MapPin className="w-3 h-3 text-cyan-600 shrink-0" />
+                      <span className="truncate">{p.locationName || 'Sede da Escola'}</span>
+                    </span>
+                    {p.funcaoTitle && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                        {p.funcaoTitle}
+                      </span>
+                    )}
                   </p>
                 </div>
               ))}
@@ -1091,7 +1248,12 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
                   {myPontos.slice(0, 30).map((p) => (
                     <tr key={p.id} className="hover:bg-slate-50/70">
                       <td className="py-3 px-4 font-bold text-slate-900 whitespace-nowrap">
-                        {new Date(p.date + 'T00:00:00').toLocaleDateString('pt-BR')}
+                        <span>{new Date(p.date + 'T00:00:00').toLocaleDateString('pt-BR')}</span>
+                        {p.funcaoTitle && (
+                          <span className="block mt-0.5 text-[10px] font-semibold text-indigo-700">
+                            {p.funcaoTitle}
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
                         {p.startTime} → {p.realEndTime || p.expectedEndTime || 'Em aberto...'}

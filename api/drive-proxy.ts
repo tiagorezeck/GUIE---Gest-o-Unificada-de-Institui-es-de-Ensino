@@ -60,9 +60,7 @@ function wipeLocalServerStores(wipeUsers: boolean): {
         passkeys: [],
       };
       g.__learnupAuthStore = emptyAuth;
-      if (fs.existsSync(LOCAL_AUTH_FILE)) {
-        fs.writeFileSync(LOCAL_AUTH_FILE, JSON.stringify(emptyAuth, null, 2), 'utf-8');
-      }
+      fs.writeFileSync(LOCAL_AUTH_FILE, JSON.stringify(emptyAuth, null, 2), 'utf-8');
       usersCleared = true;
     } catch {
       // Serverless read-only filesystem: ignore
@@ -70,6 +68,33 @@ function wipeLocalServerStores(wipeUsers: boolean): {
   }
 
   return { guieSignCleared, usersCleared };
+}
+
+function clearAuthCookiesOnResponse(req: any, res: any) {
+  const xfProto = String(req?.headers?.['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const isHttps =
+    Boolean(req?.secure) ||
+    xfProto === 'https' ||
+    String(req?.headers?.origin || '').startsWith('https://') ||
+    String(req?.headers?.referer || '').startsWith('https://');
+  const suffix = isHttps
+    ? 'HttpOnly; Path=/; Max-Age=0; SameSite=None; Secure; Partitioned'
+    : 'HttpOnly; Path=/; Max-Age=0; SameSite=Lax';
+  const toSet = [
+    `learnup_session=; ${suffix}`,
+    `learnup_device=; ${suffix}`,
+  ];
+  const existing = res.getHeader('Set-Cookie');
+  if (!existing) {
+    res.setHeader('Set-Cookie', toSet);
+  } else if (Array.isArray(existing)) {
+    res.setHeader('Set-Cookie', [...existing, ...toSet]);
+  } else {
+    res.setHeader('Set-Cookie', [String(existing), ...toSet]);
+  }
 }
 
 export default async function handler(req: any, res: any) {
@@ -144,12 +169,16 @@ export default async function handler(req: any, res: any) {
 
       const wipeUsers = merged.wipeUsers === true;
       const localCleared = wipeLocalServerStores(wipeUsers);
+      if (wipeUsers) {
+        clearAuthCookiesOnResponse(req, res);
+      }
 
       if (!resolvedTargetUrl) {
         return res.status(200).json({
           status: 'success',
           success: true,
           cloudWiped: false,
+          resetAt: new Date().toISOString(),
           localServerCleared: localCleared,
           message: 'Base local e servidor zerados (nenhum Google Drive conectado).',
         });
@@ -178,10 +207,19 @@ export default async function handler(req: any, res: any) {
         cloudResult.body?.status === 'error' &&
         /desconhecida.*reset_all|unknown.*reset_all/i.test(cloudErrMsg)
       ) {
+        const fallbackResetIso = new Date().toISOString();
+        const fallbackPayload = {
+          ...(merged.data && typeof merged.data === 'object' ? merged.data : {}),
+          ...(wipeUsers ? { userAccounts: [], inviteLinks: [] } : {}),
+          _meta: {
+            updatedAt: fallbackResetIso,
+            resetAt: fallbackResetIso,
+          },
+        };
         const emptySaveRes = await forwardToGoogleAppsScript({
           targetUrl: resolvedTargetUrl,
           action: 'save',
-          data: merged.data || {},
+          data: fallbackPayload,
           apiToken: merged.apiToken,
           token: merged.token,
         });
@@ -206,6 +244,7 @@ export default async function handler(req: any, res: any) {
           ...(emptySaveRes.body || {}),
           status: emptySaveRes.status < 400 ? 'success' : 'error',
           cloudWiped: emptySaveRes.status < 400,
+          resetAt: fallbackResetIso,
           legacyScriptFallback: true,
           localServerCleared: localCleared,
           message:

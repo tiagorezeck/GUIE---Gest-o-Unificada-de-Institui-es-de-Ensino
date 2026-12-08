@@ -188,8 +188,8 @@ export const Comercial: React.FC<Props> = ({
     .reduce((acc, curr) => acc + (curr.estimatedValue || 0), 0);
 
   const goalTarget = 40;
-  const goalCurrent = enrolledLeads + 12; // previous cohorts + new
-  const goalPercent = Math.min(100, Math.round((goalCurrent / goalTarget) * 100));
+  const goalCurrent = enrolledLeads;
+  const goalPercent = goalTarget > 0 ? Math.min(100, Math.round((goalCurrent / goalTarget) * 100)) : 0;
 
   const handleCreateLead = (e: React.FormEvent) => {
     e.preventDefault();
@@ -210,7 +210,7 @@ export const Comercial: React.FC<Props> = ({
         stage: 'novo',
         source: 'Ação Macro Escolar',
         estimatedValue: 3360,
-        assignedTo: 'Fabiana Mendes',
+        assignedTo: currentUser?.name || '',
         isMacro: true,
         classificacao: macroClassificacao,
         notes: `[LEAD MACRO - AÇÃO EM MASSA] Repick pós-vendas prioritário. Aluno(a): ${macroChildName.trim()} (${macroChildAge || 'idade ñ inf.'} anos). Responsável: ${macroResponsibleName.trim()}.`,
@@ -240,7 +240,7 @@ export const Comercial: React.FC<Props> = ({
       stage: 'novo',
       source: newSource,
       estimatedValue: estVal,
-      assignedTo: 'Fabiana Mendes',
+      assignedTo: currentUser?.name || '',
       notes: newNotes,
       classificacao: 'Morno',
       nextFollowUpDate: newNextDate || undefined,
@@ -262,7 +262,7 @@ export const Comercial: React.FC<Props> = ({
       date: new Date().toISOString().replace('T', ' ').slice(0, 16),
       type: interType,
       notes: interNotes,
-      user: 'Fabiana Mendes',
+      user: currentUser?.name || 'Usuário',
     });
 
     setInterNotes('');

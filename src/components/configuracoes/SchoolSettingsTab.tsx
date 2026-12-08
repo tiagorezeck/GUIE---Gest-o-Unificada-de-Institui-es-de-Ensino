@@ -145,9 +145,20 @@ export const SchoolSettingsTab: React.FC<SchoolSettingsTabProps> = ({ onNotify }
     );
   };
 
-  const signableStaff = (store.colaboradores || []).filter(
-    (c) => c.role === 'comercial' || c.role === 'master' || c.role === 'secretaria'
-  );
+  const signableStaff = (store.colaboradores || []).filter((c) => {
+    const roles = new Set([
+      c.role,
+      ...(c.secondaryRoles || []),
+      ...((c.funcoes || []).map((f) => f.role)),
+    ]);
+    return (
+      roles.has('comercial') ||
+      roles.has('master') ||
+      roles.has('socio') ||
+      roles.has('diretor') ||
+      roles.has('secretaria')
+    );
+  });
 
   return (
     <div className="space-y-6">

@@ -15,10 +15,10 @@ export const MetasFinanceirasTab: React.FC<Props> = ({ metas, transactions, onSa
 
   // Form states
   const [periodo, setPeriodo] = useState('2026-10');
-  const [receitaAlvo, setReceitaAlvo] = useState(85000);
-  const [despesaTeto, setDespesaTeto] = useState(52000);
-  const [lucroAlvo, setLucroAlvo] = useState(33000);
-  const [margemEbitdaAlvo, setMargemEbitdaAlvo] = useState(38.8);
+  const [receitaAlvo, setReceitaAlvo] = useState(0);
+  const [despesaTeto, setDespesaTeto] = useState(0);
+  const [lucroAlvo, setLucroAlvo] = useState(0);
+  const [margemEbitdaAlvo, setMargemEbitdaAlvo] = useState(0);
   const [notas, setNotas] = useState('');
 
   // Calculate actuals for selected period
@@ -35,10 +35,10 @@ export const MetasFinanceirasTab: React.FC<Props> = ({ metas, transactions, onSa
   const currentMeta = metas.find((m) => m.periodo === selectedPeriod) || {
     id: `meta-${selectedPeriod}`,
     periodo: selectedPeriod,
-    receitaAlvo: 85000,
-    despesaTeto: 52000,
-    lucroAlvo: 33000,
-    margemEbitdaAlvo: 38.8,
+    receitaAlvo: 0,
+    despesaTeto: 0,
+    lucroAlvo: 0,
+    margemEbitdaAlvo: 0,
   };
 
   const pctReceita = currentMeta.receitaAlvo > 0 ? Math.min(150, (receitaRealizada / currentMeta.receitaAlvo) * 100) : 0;

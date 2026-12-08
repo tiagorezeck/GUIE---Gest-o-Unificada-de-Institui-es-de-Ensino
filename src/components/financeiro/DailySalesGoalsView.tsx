@@ -44,52 +44,15 @@ import {
 import { ptBR } from 'date-fns/locale';
 import { toast } from 'sonner';
 
-const DEFAULT_VENDEDORES: MetaVendedor[] = [
-  {
-    id: 'mv-1',
-    vendedorId: 'user-comercial',
-    vendedorNome: 'Fabiana Mendes',
-    avatar: 'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=100&h=100&fit=crop&crop=faces',
-    metaValor: 35000,
-    metaContratos: 15,
-    metaProspects: 60,
-    realizadoValor: 21800,
-    realizadoContratos: 10,
-    realizadoProspects: 48,
-  },
-  {
-    id: 'mv-2',
-    vendedorId: 'user-marketing',
-    vendedorNome: 'Gabriel Pires',
-    avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces',
-    metaValor: 30000,
-    metaContratos: 12,
-    metaProspects: 50,
-    realizadoValor: 19400,
-    realizadoContratos: 8,
-    realizadoProspects: 42,
-  },
-  {
-    id: 'mv-3',
-    vendedorId: 'user-juliana',
-    vendedorNome: 'Juliana Santos',
-    avatar: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=100&h=100&fit=crop&crop=faces',
-    metaValor: 20000,
-    metaContratos: 8,
-    metaProspects: 35,
-    realizadoValor: 14200,
-    realizadoContratos: 6,
-    realizadoProspects: 29,
-  },
-];
+const DEFAULT_VENDEDORES: MetaVendedor[] = [];
 
 const DEFAULT_METAS_GERAIS: MetasGerais = {
-  taxaRetencaoAlvo: 95.0,
-  taxaCancelamentoMax: 3.0,
-  taxaInadimplenciaMax: 5.0,
-  metaNovosContratos: 35,
-  metaNovosProspects: 145,
-  tetoDespesas: 52000,
+  taxaRetencaoAlvo: 0,
+  taxaCancelamentoMax: 0,
+  taxaInadimplenciaMax: 0,
+  metaNovosContratos: 0,
+  metaNovosProspects: 0,
+  tetoDespesas: 0,
 };
 
 export function DailySalesGoalsView() {
@@ -141,7 +104,7 @@ export function DailySalesGoalsView() {
   // Total planned goal is composed by the sum of sellers
   const metaMensal = useMemo(() => {
     const somaVendedores = metasVendedores.reduce((sum, v) => sum + (v.metaValor || 0), 0);
-    return somaVendedores > 0 ? somaVendedores : (metaFound ? metaFound.receitaAlvo : 85000);
+    return somaVendedores > 0 ? somaVendedores : (metaFound ? metaFound.receitaAlvo : 0);
   }, [metasVendedores, metaFound]);
 
   const metaDiariaOriginal = metaMensal / totalDiasUteis;
@@ -932,7 +895,7 @@ export function DailySalesGoalsView() {
                       </p>
                       <input
                         type="number"
-                        value={modalMetasGerais.tetoDespesas || 52000}
+                        value={modalMetasGerais.tetoDespesas || 0}
                         onChange={(e) =>
                           setModalMetasGerais({ ...modalMetasGerais, tetoDespesas: Number(e.target.value) })
                         }

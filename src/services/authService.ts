@@ -6,7 +6,6 @@ import {
   buildAuthHeaders,
   clearAuthBearerToken,
   getAuthBearerToken,
-  notifySessionExpired,
   setAuthBearerToken,
   tryRenewSessionToken,
 } from './sessionToken';
@@ -24,7 +23,19 @@ export interface AuthBootstrapStatus {
   invite?: {
     code: string;
     label: string;
+    inviteType?: 'acesso_simples' | 'colaborador_completo';
     defaultRole: UserProfile['role'];
+    defaultJobTitle?: string;
+    defaultDepartment?:
+      | 'Pedagógico'
+      | 'Comercial'
+      | 'Secretaria'
+      | 'Financeiro'
+      | 'Direção'
+      | 'Marketing'
+      | 'Operacional & Manutenção'
+      | 'Geral';
+    hasTargetColaborador?: boolean;
     allowRoleSelection: boolean;
     requiresApproval: boolean;
   } | null;
@@ -147,20 +158,12 @@ async function authFetch(
         throw new Error(`Resposta inválida do servidor de autenticação (${retryRes.status}).`);
       }
       if (retryRes.ok) return retryJson;
-      if (retryRes.status === 401 && retryJson?.code === 'SESSION_EXPIRED') {
-        notifySessionExpired(
-          'Sua sessão expirou (o servidor foi atualizado ou reiniciado). Entre novamente para continuar.'
-        );
-      }
       const retryErr: any = new Error(retryJson.message || 'Erro de autenticação.');
       retryErr.code = retryJson.code;
       retryErr.status = retryRes.status;
       retryErr.payload = retryJson;
       throw retryErr;
     }
-    notifySessionExpired(
-      'Sua sessão expirou (o servidor foi atualizado ou reiniciado). Entre novamente para continuar.'
-    );
   }
 
   if (!res.ok) {
@@ -262,6 +265,61 @@ export async function registerFirstAccess(payload: {
 }) {
   return authFetch('POST', {
     action: 'register',
+    ...payload,
+  }) as Promise<{
+    status: 'pending_approval';
+    user: UserAccount;
+    driveSynced?: boolean;
+    message: string;
+  }>;
+}
+
+export async function requestFirstAccessPassword(payload: {
+  identifier: string;
+  password: string;
+}) {
+  return authFetch('POST', {
+    action: 'request_first_access_password',
+    ...payload,
+  }) as Promise<{
+    status: 'pending_approval';
+    code: string;
+    driveSynced?: boolean;
+    message: string;
+  }>;
+}
+
+export async function registerFullColaborador(payload: {
+  inviteCode: string;
+  name: string;
+  email?: string;
+  phone?: string;
+  cpf: string;
+  rg?: string;
+  birthDate?: string;
+  requestedRole?: UserProfile['role'];
+  jobTitle?: string;
+  department?:
+    | 'Pedagógico'
+    | 'Comercial'
+    | 'Secretaria'
+    | 'Financeiro'
+    | 'Direção'
+    | 'Marketing'
+    | 'Operacional & Manutenção'
+    | 'Geral';
+  contractType?: 'CLT' | 'PJ' | 'Horista' | 'Freelancer' | 'Estágio';
+  pixKey?: string;
+  bankInfo?: string;
+  avatar?: string;
+  signatureDataUrl?: string;
+  notes?: string;
+  secondaryRoles?: UserProfile['role'][];
+  password?: string;
+  deferPasswordToAdmin?: boolean;
+}) {
+  return authFetch('POST', {
+    action: 'register_colaborador',
     ...payload,
   }) as Promise<{
     status: 'pending_approval';
@@ -458,12 +516,22 @@ export async function listManagedUsersAndInvites(): Promise<{
 
 export async function reviewUserAccess(payload: {
   userId: string;
-  decision: 'aprovar' | 'rejeitar' | 'bloquear' | 'ativar' | 'alterar_perfil';
+  decision:
+    | 'aprovar'
+    | 'aprovar_senha'
+    | 'recusar_senha'
+    | 'rejeitar'
+    | 'bloquear'
+    | 'ativar'
+    | 'alterar_perfil';
   role?: UserProfile['role'];
+  secondaryRoles?: UserProfile['role'][];
   studentId?: string;
   teacherId?: string;
   colaboradorId?: string;
   linkedStudentIds?: string[];
+  overridePassword?: string;
+  clearPendingColaboradorData?: boolean;
 }) {
   return authFetch('POST', {
     action: 'review_user',
@@ -476,9 +544,97 @@ export async function reviewUserAccess(payload: {
   }>;
 }
 
+export async function setManagedUserPassword(payload: {
+  userId: string;
+  mode: 'set' | 'reset_first_access';
+  password?: string;
+  activateIfPending?: boolean;
+}) {
+  return authFetch('POST', {
+    action: 'set_user_password',
+    ...payload,
+  }) as Promise<{
+    user: UserAccount;
+    userAccounts: UserAccount[];
+    driveSynced?: boolean;
+    message: string;
+  }>;
+}
+
+export async function updateManagedUser(payload: {
+  userId: string;
+  name?: string;
+  email?: string;
+  phone?: string;
+  role?: UserProfile['role'];
+  secondaryRoles?: UserProfile['role'][];
+  avatar?: string;
+  newPassword?: string;
+}) {
+  const res = await authFetch('POST', {
+    action: 'update_user',
+    ...payload,
+  });
+  if (res?.token) setAuthBearerToken(res.token);
+  return res as {
+    user: UserAccount;
+    token?: string;
+    userAccounts: UserAccount[];
+    driveSynced?: boolean;
+    message: string;
+  };
+}
+
+export async function createManagedUser(payload: {
+  name: string;
+  email?: string;
+  phone?: string;
+  role: UserProfile['role'];
+  secondaryRoles?: UserProfile['role'][];
+  password?: string;
+  passwordMode?: 'define_now' | 'first_access';
+  avatar?: string;
+  colaboradorId?: string;
+  teacherId?: string;
+  studentId?: string;
+}) {
+  return authFetch('POST', {
+    action: 'create_user',
+    ...payload,
+  }) as Promise<{
+    user: UserAccount;
+    userAccounts: UserAccount[];
+    driveSynced?: boolean;
+    message: string;
+  }>;
+}
+
+export async function deleteManagedUser(userId: string) {
+  return authFetch('POST', {
+    action: 'delete_user',
+    userId,
+  }) as Promise<{
+    userAccounts: UserAccount[];
+    driveSynced?: boolean;
+    message: string;
+  }>;
+}
+
 export async function createInviteLink(payload: {
   label: string;
+  inviteType?: 'acesso_simples' | 'colaborador_completo';
   defaultRole: UserProfile['role'];
+  defaultJobTitle?: string;
+  defaultDepartment?:
+    | 'Pedagógico'
+    | 'Comercial'
+    | 'Secretaria'
+    | 'Financeiro'
+    | 'Direção'
+    | 'Marketing'
+    | 'Operacional & Manutenção'
+    | 'Geral';
+  targetColaboradorId?: string;
   allowRoleSelection: boolean;
   expiresInDays?: number;
 }) {

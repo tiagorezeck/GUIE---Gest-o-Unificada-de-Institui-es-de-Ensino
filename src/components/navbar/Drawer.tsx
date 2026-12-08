@@ -16,7 +16,8 @@ import {
   ChevronRight,
   X,
 } from 'lucide-react';
-import { UserProfile, SchoolInfo } from '../../types';
+import { UserProfile, SchoolInfo, RbacConfig } from '../../types';
+import { UserAvatar, ROLE_DISPLAY_LABELS, isSchoolManagerRole, STAFF_ROLES } from '../shared/UserAvatar';
 
 interface Props {
   isOpen: boolean;
@@ -26,6 +27,7 @@ interface Props {
   onNavigate: (route: string) => void;
   currentUser: UserProfile;
   schoolInfo: SchoolInfo;
+  rbacConfig?: RbacConfig;
   pendingUsersCount?: number;
 }
 
@@ -52,6 +54,7 @@ export const Drawer: React.FC<Props> = ({
   onNavigate,
   currentUser,
   schoolInfo,
+  rbacConfig,
   pendingUsersCount = 0,
 }) => {
   const [isDesktop, setIsDesktop] = useState<boolean>(() => {
@@ -102,6 +105,21 @@ export const Drawer: React.FC<Props> = ({
     };
   }, [isDesktop, isOpen, onClose]);
 
+  const ALL_USER_ROLES: UserProfile['role'][] = [
+    'master',
+    'socio',
+    'diretor',
+    'secretaria',
+    'comercial',
+    'marketing',
+    'professor',
+    'instrutor',
+    'limpeza',
+    'freelancer',
+    'aluno',
+    'familia',
+  ];
+
   const sections: NavSection[] = [
     {
       title: 'Visão Geral',
@@ -112,7 +130,7 @@ export const Drawer: React.FC<Props> = ({
           route: '/',
           icon: Home,
           desc: 'Dashboard geral e atalhos',
-          roles: ['master', 'secretaria', 'comercial', 'marketing', 'professor', 'aluno', 'familia'],
+          roles: ALL_USER_ROLES,
         },
       ],
     },
@@ -125,7 +143,7 @@ export const Drawer: React.FC<Props> = ({
           route: '/comercial',
           icon: TrendingUp,
           desc: 'Funil de matrículas e CRM',
-          roles: ['master', 'comercial'],
+          roles: ['master', 'diretor', 'comercial'],
           meta: 'CRM',
         },
         {
@@ -134,7 +152,7 @@ export const Drawer: React.FC<Props> = ({
           route: '/marketing',
           icon: Megaphone,
           desc: 'Campanhas, captação e CAC',
-          roles: ['master', 'marketing'],
+          roles: ['master', 'diretor', 'marketing'],
         },
       ],
     },
@@ -147,7 +165,7 @@ export const Drawer: React.FC<Props> = ({
           route: '/secretaria',
           icon: Users,
           desc: 'Alunos, turmas e matrículas',
-          roles: ['master', 'secretaria'],
+          roles: ['master', 'diretor', 'secretaria'],
         },
         {
           id: 'pedagogico',
@@ -155,7 +173,7 @@ export const Drawer: React.FC<Props> = ({
           route: '/professores',
           icon: BookOpen,
           desc: 'Docência, notas e chamada',
-          roles: ['master', 'professor'],
+          roles: ['master', 'diretor', 'professor', 'instrutor'],
         },
         {
           id: 'adm',
@@ -163,7 +181,7 @@ export const Drawer: React.FC<Props> = ({
           route: '/adm',
           icon: DollarSign,
           desc: 'Boletos, caixa e contratos',
-          roles: ['master'],
+          roles: ['master', 'diretor'],
         },
         {
           id: 'financeiro',
@@ -171,7 +189,7 @@ export const Drawer: React.FC<Props> = ({
           route: '/financeiro',
           icon: BarChart3,
           desc: 'Fluxo de caixa, DRE e metas',
-          roles: ['master'],
+          roles: ['master', 'diretor'],
         },
         {
           id: 'ponto',
@@ -179,7 +197,7 @@ export const Drawer: React.FC<Props> = ({
           route: '/ponto',
           icon: Fingerprint,
           desc: 'Bater ponto GPS, pausas e biometria',
-          roles: ['master', 'secretaria', 'comercial', 'marketing', 'professor'],
+          roles: STAFF_ROLES,
           meta: 'GPS',
         },
         {
@@ -187,8 +205,8 @@ export const Drawer: React.FC<Props> = ({
           label: 'Time / RH (Gestão)',
           route: '/rh',
           icon: Clock,
-          desc: 'Espelho de ponto, equipe e ajustes',
-          roles: ['master', 'secretaria'],
+          desc: 'Espelho de ponto, equipe e cargos',
+          roles: ['master', 'diretor', 'secretaria'],
         },
       ],
     },
@@ -201,7 +219,7 @@ export const Drawer: React.FC<Props> = ({
           route: '/aluno',
           icon: GraduationCap,
           desc: 'Boletim, materiais e boletos',
-          roles: ['master', 'aluno', 'familia'],
+          roles: ['master', 'diretor', 'aluno', 'familia'],
         },
         {
           id: 'familia',
@@ -209,7 +227,7 @@ export const Drawer: React.FC<Props> = ({
           route: '/familia',
           icon: UserCheck,
           desc: 'Acompanhamento dos filhos',
-          roles: ['master', 'familia'],
+          roles: ['master', 'diretor', 'familia'],
         },
         {
           id: 'externa',
@@ -217,7 +235,7 @@ export const Drawer: React.FC<Props> = ({
           route: '/estudante/matricula',
           icon: ExternalLink,
           desc: 'Formulário público de inscrição',
-          roles: ['master', 'secretaria', 'comercial', 'marketing', 'professor', 'aluno', 'familia'],
+          roles: ALL_USER_ROLES,
         },
       ],
     },
@@ -229,13 +247,45 @@ export const Drawer: React.FC<Props> = ({
           label: 'Configurações',
           route: '/configuracoes',
           icon: Settings,
-          desc: 'Dados, Drive, Sheets & Acessos',
-          roles: ['master', 'secretaria', 'comercial', 'marketing'],
+          desc:
+            currentUser.role === 'master'
+              ? 'Dados, Drive, Sheets & Acessos'
+              : 'Escola, Módulos, RBAC & Acessos',
+          roles: ['master', 'diretor', 'secretaria', 'comercial', 'marketing'],
           meta: pendingUsersCount > 0 ? `${pendingUsersCount} pend.` : undefined,
         },
       ],
     },
   ];
+
+  const isItemVisible = (item: NavItem): boolean => {
+    const userRoles: UserProfile['role'][] = Array.from(
+      new Set([currentUser.role, ...(currentUser.secondaryRoles || [])])
+    );
+    // Admin (master), Sócio, and Diretor always see ALL school areas in the sidebar
+    if (userRoles.some((r) => isSchoolManagerRole(r))) return true;
+
+    const itemToModuleKey: Record<string, string> = {
+      secretaria: 'secretaria',
+      comercial: 'comercial',
+      marketing: 'marketing',
+      pedagogico: 'professores',
+      adm: 'adm',
+      financeiro: 'financeiro',
+      aluno: 'aluno',
+      familia: 'familia',
+    };
+    const modKey = itemToModuleKey[item.id];
+    if (modKey && rbacConfig?.enabledModules?.[modKey] === false) {
+      return false;
+    }
+    return userRoles.some((r) => {
+      const rolePerm = modKey ? (rbacConfig?.permissions?.[r] as any)?.[modKey] : undefined;
+      if (rolePerm === true) return true;
+      if (rolePerm === false) return false;
+      return item.roles.includes(r);
+    });
+  };
 
   const handleMouseEnter = () => {
     if (isDesktop) setIsHovered(true);
@@ -300,11 +350,11 @@ export const Drawer: React.FC<Props> = ({
         {/* Top User Row */}
         <div className="h-12 border-b border-slate-100 flex items-center shrink-0">
           <div className="w-14 md:w-16 shrink-0 flex items-center justify-center relative">
-            <img
-              src={currentUser.avatar}
-              alt={currentUser.name}
-              referrerPolicy="no-referrer"
-              className="w-8 h-8 rounded-lg object-cover border border-slate-200"
+            <UserAvatar
+              name={currentUser.name}
+              role={currentUser.role}
+              avatar={currentUser.avatar}
+              className="w-8 h-8 rounded-lg border border-slate-200"
             />
           </div>
           <div
@@ -316,8 +366,8 @@ export const Drawer: React.FC<Props> = ({
               <p className="text-xs font-semibold text-slate-900 truncate leading-tight">
                 {currentUser.name}
               </p>
-              <p className="text-[10.5px] text-slate-500 capitalize truncate leading-tight">
-                {currentUser.role}
+              <p className="text-[10.5px] text-slate-500 truncate leading-tight">
+                {ROLE_DISPLAY_LABELS[currentUser.role] || currentUser.role}
               </p>
             </div>
             {!isDesktop ? (
@@ -339,11 +389,9 @@ export const Drawer: React.FC<Props> = ({
         </div>
 
         {/* Areas Navigation */}
-        <nav className="flex-1 overflow-y-auto overflow-x-hidden py-2 space-y-2 subtle-scrollbar">
+        <nav className="flex-1 overflow-y-auto overflow-x-hidden py-1.5 space-y-1.5 subtle-scrollbar">
           {sections.map((section, sectionIdx) => {
-            const visibleItems = section.items.filter((item) =>
-              currentUser.role === 'master' ? true : item.roles.includes(currentUser.role)
-            );
+            const visibleItems = section.items.filter(isItemVisible);
             if (visibleItems.length === 0) return null;
 
             return (

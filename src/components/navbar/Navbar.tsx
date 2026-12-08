@@ -19,8 +19,28 @@ import {
   Clock,
 } from 'lucide-react';
 import { UserProfile, NotificationItem } from '../../types';
-import { INITIAL_PROFILES } from '../../services/mockData';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
+import {
+  UserAvatar,
+  ROLE_DISPLAY_LABELS,
+  STAFF_ROLES,
+  isSchoolManagerRole,
+} from '../shared/UserAvatar';
+
+const ROLE_PREVIEW_OPTIONS: Array<{ role: UserProfile['role']; label: string }> = [
+  { role: 'master', label: 'Admin do Sistema (Total)' },
+  { role: 'socio', label: 'Sócio(a) (Escola Completa • Sem Ponto)' },
+  { role: 'diretor', label: 'Diretor(a) (Escola Completa)' },
+  { role: 'secretaria', label: 'Secretaria Escolar' },
+  { role: 'comercial', label: 'Comercial / CRM' },
+  { role: 'marketing', label: 'Marketing' },
+  { role: 'professor', label: 'Portal do Professor' },
+  { role: 'instrutor', label: 'Instrutor(a)' },
+  { role: 'limpeza', label: 'Limpeza / Serviços Gerais' },
+  { role: 'freelancer', label: 'Freelancer' },
+  { role: 'aluno', label: 'Portal do Aluno' },
+  { role: 'familia', label: 'Portal da Família' },
+];
 
 interface Props {
   currentUser: UserProfile;
@@ -116,25 +136,28 @@ export const Navbar: React.FC<Props> = ({
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
-  const roleLabelMap: Record<UserProfile['role'], string> = {
-    master: 'Administrador Geral',
-    secretaria: 'Secretaria Escolar',
-    comercial: 'Consultor Comercial',
-    marketing: 'Gestor de Marketing',
-    professor: 'Corpo Docente',
-    aluno: 'Portal do Aluno',
-    familia: 'Portal da Família',
-  };
+  const roleLabelMap: Record<UserProfile['role'], string> = ROLE_DISPLAY_LABELS;
 
   const roleBadgeColor: Record<UserProfile['role'], string> = {
     master: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+    socio: 'bg-violet-500/20 text-violet-200 border-violet-400/40',
+    diretor: 'bg-sky-500/20 text-sky-200 border-sky-400/40',
     secretaria: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
     comercial: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
     marketing: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
     professor: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+    instrutor: 'bg-orange-500/20 text-orange-300 border-orange-500/40',
+    limpeza: 'bg-teal-500/20 text-teal-300 border-teal-500/40',
+    freelancer: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
     aluno: 'bg-blue-500/20 text-blue-300 border-blue-500/40',
     familia: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/40',
   };
+
+  const canManage = isSchoolManagerRole(sessionRole);
+  const previewOptions =
+    sessionRole === 'master'
+      ? ROLE_PREVIEW_OPTIONS
+      : ROLE_PREVIEW_OPTIONS.filter((opt) => opt.role !== 'master');
 
   return (
     <header className="sticky top-0 z-40 bg-slate-900 border-b border-slate-800 text-white shadow-md">
@@ -177,9 +200,7 @@ export const Navbar: React.FC<Props> = ({
             <PWAInstallButton onOpenGuide={onOpenInstallModal} />
 
             {/* Portal do Ponto Eletrônico (Notebook & Mobile shortcut + standalone tab) */}
-            {['master', 'secretaria', 'comercial', 'marketing', 'professor'].includes(
-              currentUser.role
-            ) && (
+            {STAFF_ROLES.includes(currentUser.role) && (
               <div className="flex items-center bg-emerald-950/70 border border-emerald-700/40 rounded-lg overflow-hidden">
                 <button
                   type="button"
@@ -306,10 +327,13 @@ export const Navbar: React.FC<Props> = ({
                 }}
                 className="flex items-center space-x-2.5 p-1.5 rounded-lg hover:bg-slate-800 transition"
               >
-                <img
-                  src={currentUser.avatar}
-                  alt={currentUser.name}
-                  className="w-8 h-8 rounded-full object-cover border border-indigo-400"
+                <UserAvatar
+                  name={currentUser.name}
+                  role={currentUser.role}
+                  avatar={currentUser.avatar}
+                  className={`w-8 h-8 border border-indigo-400 ${
+                    currentUser.role === 'master' ? 'rounded-lg' : 'rounded-full'
+                  }`}
                 />
                 <div className="hidden lg:block text-left">
                   <span className="block text-xs font-semibold text-white leading-tight">
@@ -328,22 +352,33 @@ export const Navbar: React.FC<Props> = ({
 
               {showUserMenu && (
                 <div className="absolute right-0 mt-2 w-72 bg-white text-slate-800 rounded-xl shadow-2xl border border-slate-200 overflow-hidden z-50 animate-in fade-in slide-in-from-top-2">
-                  <div className="p-4 bg-slate-900 text-white">
-                    <p className="font-semibold text-sm">{currentUser.name}</p>
-                    <p className="text-xs text-slate-400">
-                      {currentUser.email || 'Login por nome (sem e-mail)'}
-                    </p>
-                    <span
-                      className={`inline-block text-[10px] px-2 py-0.5 rounded mt-2 border ${
-                        roleBadgeColor[currentUser.role]
+                  <div className="p-4 bg-slate-900 text-white flex items-center gap-3">
+                    <UserAvatar
+                      name={currentUser.name}
+                      role={currentUser.role}
+                      avatar={currentUser.avatar}
+                      className={`w-10 h-10 border border-slate-700 shrink-0 ${
+                        currentUser.role === 'master' ? 'rounded-xl' : 'rounded-full'
                       }`}
-                    >
-                      {roleLabelMap[currentUser.role]}
-                    </span>
+                      textClassName="text-sm"
+                    />
+                    <div className="min-w-0">
+                      <p className="font-semibold text-sm truncate">{currentUser.name}</p>
+                      <p className="text-xs text-slate-400 truncate">
+                        {currentUser.email || 'Login por nome (sem e-mail)'}
+                      </p>
+                      <span
+                        className={`inline-block text-[10px] px-2 py-0.5 rounded mt-1.5 border ${
+                          roleBadgeColor[currentUser.role]
+                        }`}
+                      >
+                        {roleLabelMap[currentUser.role]}
+                      </span>
+                    </div>
                   </div>
 
-                  {/* Admin-only Quick Controls */}
-                  {sessionRole === 'master' && (
+                  {/* Admin & Diretor Quick Controls */}
+                  {canManage && (
                     <div className="p-3 bg-slate-50 border-b border-slate-200 space-y-2.5">
                       {onOpenAccessManagement && (
                         <button
@@ -368,28 +403,32 @@ export const Navbar: React.FC<Props> = ({
 
                       <div>
                         <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1.5">
-                          Simular Visão de Área (Admin)
+                          Simular Visão de Área
                         </span>
                         <div className="space-y-1 max-h-44 overflow-y-auto subtle-scrollbar">
-                          {INITIAL_PROFILES.map((profile) => (
-                            <button
-                              key={profile.id}
-                              onClick={() => {
-                                onSwitchUser(profile);
-                                setShowUserMenu(false);
-                              }}
-                              className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition ${
-                                currentUser.role === profile.role && currentUser.id === profile.id
-                                  ? 'bg-indigo-600 text-white font-medium'
-                                  : 'text-slate-700 hover:bg-slate-200'
-                              }`}
-                            >
-                              <span className="truncate">{profile.name}</span>
-                              {currentUser.role === profile.role && currentUser.id === profile.id && (
-                                <Check className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          ))}
+                          {previewOptions.map((opt) => {
+                            const isActive = currentUser.role === opt.role;
+                            return (
+                              <button
+                                key={opt.role}
+                                onClick={() => {
+                                  onSwitchUser({
+                                    ...currentUser,
+                                    role: opt.role,
+                                  });
+                                  setShowUserMenu(false);
+                                }}
+                                className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition ${
+                                  isActive
+                                    ? 'bg-indigo-600 text-white font-medium'
+                                    : 'text-slate-700 hover:bg-slate-200'
+                                }`}
+                              >
+                                <span className="truncate">{opt.label}</span>
+                                {isActive && <Check className="w-3.5 h-3.5" />}
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
                     </div>

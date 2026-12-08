@@ -1,4 +1,5 @@
 let memoryBearerToken = '';
+let lastAuthenticatedAt = 0;
 let pendingRenewPromise: Promise<boolean> | null = null;
 const sessionExpiredListeners = new Set<(reason?: string) => void>();
 
@@ -7,11 +8,20 @@ export function getAuthBearerToken(): string {
 }
 
 export function setAuthBearerToken(token?: string): void {
-  memoryBearerToken = token ? String(token) : '';
+  const clean = token ? String(token).trim() : '';
+  memoryBearerToken = clean;
+  if (clean) {
+    lastAuthenticatedAt = Date.now();
+  }
 }
 
 export function clearAuthBearerToken(): void {
   memoryBearerToken = '';
+  lastAuthenticatedAt = 0;
+}
+
+export function isWithinPostLoginGrace(ms = 8000): boolean {
+  return lastAuthenticatedAt > 0 && Date.now() - lastAuthenticatedAt < ms;
 }
 
 export function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -34,6 +44,10 @@ export function subscribeSessionExpired(listener: (reason?: string) => void): ()
 }
 
 export function notifySessionExpired(reason?: string): void {
+  // Never kick a user out immediately after they just completed login (prevents login loops)
+  if (isWithinPostLoginGrace(8000)) {
+    return;
+  }
   clearAuthBearerToken();
   sessionExpiredListeners.forEach((fn) => {
     try {

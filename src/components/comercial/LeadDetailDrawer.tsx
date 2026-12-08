@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { Lead, LeadStage, ClassItem, UserProfile } from '../../types';
 import { buildWhatsAppUrl, openExternalUrl } from '../../utils/externalLink';
+import { useSchoolStore } from '../../services/store';
 
 interface LeadDetailDrawerProps {
   isOpen: boolean;
@@ -53,6 +54,7 @@ export const LeadDetailDrawer: React.FC<LeadDetailDrawerProps> = ({
   onOpenScheduleModal,
   onOpenWhatsApp,
 }) => {
+  const store = useSchoolStore();
   const [newInteractionType, setNewInteractionType] = useState<
     'WhatsApp' | 'Ligação' | 'E-mail' | 'Visita Presencial' | 'Reunião Online'
   >('WhatsApp');
@@ -60,19 +62,26 @@ export const LeadDetailDrawer: React.FC<LeadDetailDrawerProps> = ({
 
   if (!isOpen || !lead) return null;
 
-  const SELLERS = [
-    'Fabiana Mendes',
-    'Marcos Vinicius',
-    'Beatriz Silva',
-    'Camila Prado',
-    'Carlos Eduardo',
-    'Gestor Master',
-  ];
+  const sellerSet = new Set<string>();
+  if (lead.assignedTo?.trim()) sellerSet.add(lead.assignedTo.trim());
+  if (currentUser?.name?.trim()) sellerSet.add(currentUser.name.trim());
+  (store.userAccounts || []).forEach((acc) => {
+    if (acc.status === 'ativo' && acc.name?.trim()) sellerSet.add(acc.name.trim());
+  });
+  (store.colaboradores || []).forEach((col) => {
+    if (col.status !== 'Desligado' && col.name?.trim()) sellerSet.add(col.name.trim());
+  });
+  const SELLERS = sellerSet.size > 0 ? Array.from(sellerSet) : ['Equipe Comercial'];
 
   // Permissions check:
   // - Gestor or Master can transfer ANY lead
   // - A regular seller can ONLY transfer a lead if they are currently assigned to it
-  const isMasterOrGestor = !currentUser || currentUser.role === 'master';
+  const isMasterOrGestor =
+    !currentUser ||
+    currentUser.role === 'master' ||
+    currentUser.role === 'socio' ||
+    currentUser.role === 'diretor' ||
+    (currentUser.secondaryRoles || []).some((r) => r === 'socio' || r === 'diretor');
   const isAssignedSeller = currentUser?.name === lead.assignedTo;
   const canTransfer = isMasterOrGestor || isAssignedSeller;
 

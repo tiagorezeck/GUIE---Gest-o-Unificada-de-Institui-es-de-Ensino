@@ -1,7 +1,6 @@
 import { GLOBAL_GAS_CONFIG } from '../config/gasConfig';
 import {
   buildAuthHeaders,
-  notifySessionExpired,
   tryRenewSessionToken,
 } from './sessionToken';
 
@@ -32,15 +31,6 @@ async function fetchJsonWithSessionRetry(
     const renewed = await tryRenewSessionToken(getEffectiveDriveUrl());
     if (renewed) {
       attempt = await exec();
-      if (checkExpired(attempt)) {
-        notifySessionExpired(
-          'Sua sessão expirou (o servidor foi atualizado ou reiniciado). Entre novamente para continuar.'
-        );
-      }
-    } else {
-      notifySessionExpired(
-        'Sua sessão expirou (o servidor foi atualizado ou reiniciado). Entre novamente para continuar.'
-      );
     }
   }
 

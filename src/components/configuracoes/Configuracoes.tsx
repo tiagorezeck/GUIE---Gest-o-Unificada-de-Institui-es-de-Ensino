@@ -78,15 +78,17 @@ import {
 import { UserAccessManagementTab } from './UserAccessManagementTab';
 import { DirectDeviceLinkPanel } from './DirectDeviceLinkPanel';
 import { SchoolSettingsTab } from './SchoolSettingsTab';
-import { syncAuthStoreToDrive } from '../../services/authService';
+import { forgetTrustedDevice, syncAuthStoreToDrive } from '../../services/authService';
 
 export type ConfigTabId = 'modulos' | 'rbac' | 'dados' | 'acessos' | 'escola';
 
 interface ConfiguracoesProps {
   onNavigate?: (route: string) => void;
   initialTab?: ConfigTabId | 'bd';
+  currentUserId?: string;
   sessionRole?: import('../../types').UserProfile['role'];
   onOpenInstallPopup?: () => void;
+  onCurrentUserUpdated?: (user: import('../../types').UserProfile) => void;
   onLogout?: () => Promise<void> | void;
 }
 
@@ -114,12 +116,23 @@ const normalizeConfigTab = (tab?: string): ConfigTabId => {
 export const Configuracoes: React.FC<ConfiguracoesProps> = ({
   onNavigate,
   initialTab,
+  currentUserId,
   sessionRole,
   onOpenInstallPopup,
+  onCurrentUserUpdated,
   onLogout,
 }) => {
   const store = useSchoolStore();
-  const [activeTab, setActiveTab] = useState<ConfigTabId>(() => normalizeConfigTab(initialTab));
+  const effectiveRole = sessionRole || store.currentUser.role;
+  const isMaster = effectiveRole === 'master';
+  const safeNormalizeTab = (tab?: string): ConfigTabId => {
+    const normalized = normalizeConfigTab(tab);
+    if (normalized === 'dados' && !isMaster) {
+      return effectiveRole === 'diretor' || effectiveRole === 'socio' ? 'escola' : 'modulos';
+    }
+    return normalized;
+  };
+  const [activeTab, setActiveTab] = useState<ConfigTabId>(() => safeNormalizeTab(initialTab));
   const [searchTerm, setSearchTerm] = useState('');
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
   const [isSeedConfirmOpen, setIsSeedConfirmOpen] = useState(false);
@@ -132,11 +145,17 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
   const [resetWipeCheckpoints, setResetWipeCheckpoints] = useState(true);
   const [resetWipeBackups, setResetWipeBackups] = useState(true);
   const [resetKeepSchoolInfo, setResetKeepSchoolInfo] = useState(false);
-  const [resetWipeUsers, setResetWipeUsers] = useState(false);
+  const [resetWipeUsers, setResetWipeUsers] = useState(true);
 
   React.useEffect(() => {
-    if (initialTab) setActiveTab(normalizeConfigTab(initialTab));
-  }, [initialTab]);
+    if (initialTab) setActiveTab(safeNormalizeTab(initialTab));
+  }, [initialTab, isMaster, effectiveRole]);
+
+  React.useEffect(() => {
+    if (!isMaster && activeTab === 'dados') {
+      setActiveTab(effectiveRole === 'diretor' || effectiveRole === 'socio' ? 'escola' : 'modulos');
+    }
+  }, [isMaster, activeTab, effectiveRole]);
 
   // Google Workspace Engine v2.3-Cloud State
   const [driveConfig, setDriveConfig] = useState<DriveEngineConfig>(() => getDriveConfig());
@@ -278,7 +297,35 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
   const [permissions, setPermissions] = useState<RolePermission[]>([
     {
       roleId: 'master',
-      roleName: 'Master / Direção Geral',
+      roleName: 'Admin do Sistema (Total + Motor BD)',
+      modules: {
+        secretaria: true,
+        comercial: true,
+        marketing: true,
+        professores: true,
+        adm: true,
+        financeiro: true,
+        aluno: true,
+        familia: true,
+      },
+    },
+    {
+      roleId: 'socio',
+      roleName: 'Sócio(a) (Tudo, exceto Motor BD • Sem Ponto)',
+      modules: {
+        secretaria: true,
+        comercial: true,
+        marketing: true,
+        professores: true,
+        adm: true,
+        financeiro: true,
+        aluno: true,
+        familia: true,
+      },
+    },
+    {
+      roleId: 'diretor',
+      roleName: 'Diretor(a) (Tudo, exceto Motor BD)',
       modules: {
         secretaria: true,
         comercial: true,
@@ -306,7 +353,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
     },
     {
       roleId: 'comercial',
-      roleName: 'Consultor Comercial / Vendedor',
+      roleName: 'Comercial / Vendas',
       modules: {
         secretaria: false,
         comercial: true,
@@ -320,7 +367,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
     },
     {
       roleId: 'marketing',
-      roleName: 'Equipe de Marketing',
+      roleName: 'Marketing',
       modules: {
         secretaria: false,
         comercial: true,
@@ -340,6 +387,48 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
         comercial: false,
         marketing: false,
         professores: true,
+        adm: false,
+        financeiro: false,
+        aluno: false,
+        familia: false,
+      },
+    },
+    {
+      roleId: 'instrutor',
+      roleName: 'Instrutor(a)',
+      modules: {
+        secretaria: false,
+        comercial: false,
+        marketing: false,
+        professores: true,
+        adm: false,
+        financeiro: false,
+        aluno: false,
+        familia: false,
+      },
+    },
+    {
+      roleId: 'limpeza',
+      roleName: 'Limpeza / Serviços Gerais',
+      modules: {
+        secretaria: false,
+        comercial: false,
+        marketing: false,
+        professores: false,
+        adm: false,
+        financeiro: false,
+        aluno: false,
+        familia: false,
+      },
+    },
+    {
+      roleId: 'freelancer',
+      roleName: 'Freelancer',
+      modules: {
+        secretaria: false,
+        comercial: false,
+        marketing: false,
+        professores: false,
         adm: false,
         financeiro: false,
         aluno: false,
@@ -713,7 +802,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
     setResetWipeCheckpoints(true);
     setResetWipeBackups(true);
     setResetKeepSchoolInfo(false);
-    setResetWipeUsers(false);
+    setResetWipeUsers(true);
     setIsResetConfirmOpen(true);
   };
 
@@ -740,8 +829,9 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
       setDriveFiles([]);
 
       if (shouldLogout) {
+        await forgetTrustedDevice().catch(() => {});
         showNotification(
-          'Sistema, banco de dados e contas zerados! Redirecionando para o login inicial (admin / admin)...',
+          'Sistema, banco de dados e contas zerados! Redirecionando para o primeiro acesso (admin / admin)...',
           'success'
         );
         await onLogout?.();
@@ -876,17 +966,19 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
             <span>2. Permissões de Usuários (RBAC)</span>
           </button>
 
-          <button
-            onClick={() => setActiveTab('dados')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition whitespace-nowrap shrink-0 ${
-              activeTab === 'dados'
-                ? 'bg-indigo-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <Database className="w-4 h-4" />
-            <span>3. Dados (Script, Sheets, Drive & Local)</span>
-          </button>
+          {isMaster && (
+            <button
+              onClick={() => setActiveTab('dados')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition whitespace-nowrap shrink-0 ${
+                activeTab === 'dados'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Database className="w-4 h-4" />
+              <span>3. Motor de Banco de Dados (Drive &amp; Sheets)</span>
+            </button>
+          )}
 
           <button
             onClick={() => setActiveTab('acessos')}
@@ -1108,8 +1200,8 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
         </div>
       )}
 
-      {/* TAB 3: DADOS (SCRIPT, SHEETS, DRIVE & LOCAL) */}
-      {activeTab === 'dados' && (
+      {/* TAB 3: DADOS (SCRIPT, SHEETS, DRIVE & LOCAL) — EXCLUSIVO ADMIN DO SISTEMA (MASTER) */}
+      {activeTab === 'dados' && isMaster && (
         <div className="space-y-6">
           {/* Summary Cards */}
           <div>
@@ -2030,6 +2122,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
       {/* TAB 4: USUÁRIOS, APROVAÇÕES & LINKS DE CADASTRO */}
       {activeTab === 'acessos' && (
         <UserAccessManagementTab
+          currentUserId={currentUserId || store.currentUser.id}
           currentUserRole={sessionRole || store.currentUser.role}
           userAccounts={store.userAccounts || []}
           inviteLinks={store.inviteLinks || []}
@@ -2038,6 +2131,23 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
           colaboradores={store.colaboradores}
           schoolName={store.schoolInfo.name}
           onUpdateAuthCollections={(payload) => store.setAuthCollections(payload, true)}
+          onUpsertColaboradorFromApproval={(payload, existingId) => {
+            const matched =
+              (existingId ? store.colaboradores.find((c) => c.id === existingId) : undefined) ||
+              store.colaboradores.find(
+                (c) =>
+                  (payload.cpf &&
+                    c.cpf &&
+                    c.cpf.replace(/\D/g, '') === payload.cpf.replace(/\D/g, '')) ||
+                  c.name.trim().toLowerCase() === payload.name.trim().toLowerCase()
+              );
+            if (matched) {
+              store.updateColaborador(matched.id, payload);
+              return { ...matched, ...payload };
+            }
+            return store.addColaborador(payload);
+          }}
+          onCurrentUserUpdated={onCurrentUserUpdated}
           onNotify={(text, type) => showNotification(text, type || 'info')}
         />
       )}

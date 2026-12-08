@@ -33,10 +33,15 @@ import {
   Award,
   ExternalLink,
   Navigation,
-  XCircle
+  XCircle,
+  KeyRound,
+  Link2,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { 
   Colaborador, 
+  ColaboradorFuncao,
   PontoRecord, 
   OcorrenciaRH, 
   ClassItem, 
@@ -45,6 +50,8 @@ import {
   PontoAdjustmentRequest,
   SchoolInfo,
   FinancialAccount,
+  UserAccount,
+  InviteLinkRecord,
 } from '../../types';
 import { maskCPF, maskPhone, formatCurrencyBRL } from '../../utils/masks';
 import {
@@ -54,10 +61,45 @@ import {
 } from '../../utils/geo';
 import { toast } from 'sonner';
 import { ReciboDocenteModal } from './ReciboDocenteModal';
+import { ColaboradorFuncoesEditor } from './ColaboradorFuncoesEditor';
 import { attachPatchTargetToQueuedMedia, saveMediaOfflineFirst } from '../../services/offlineStorage';
 import { ResolvedImage } from '../shared/ResolvedImage';
 import { DigitalSignaturePad } from '../shared/DigitalSignaturePad';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
+import { UserPasswordModal, PasswordModalTarget } from '../shared/UserPasswordModal';
+import { ColaboradorInviteModal } from './ColaboradorInviteModal';
+import {
+  UserAvatar,
+  ROLE_DISPLAY_LABELS,
+  STAFF_ROLES,
+  isSchoolManagerRole,
+} from '../shared/UserAvatar';
+import {
+  createManagedUser,
+  listManagedUsersAndInvites,
+  reviewUserAccess,
+  updateManagedUser,
+} from '../../services/authService';
+import {
+  buildColaboradorPayloadFromPending,
+  generateStrongPassword,
+  mapColaboradorRoleToAuthRole,
+  normalizeNameLooseClient,
+} from '../../utils/passwordHelper';
+import {
+  REMUNERACAO_TIPO_LABELS,
+  colaboradorHasAnyRole,
+  computeColaboradorMonthlyRemuneration,
+  createDefaultFuncao,
+  formatCombinedJobTitle,
+  getCatalogItemForRole,
+  getColaboradorFunctions,
+  isColaboradorPontoEnabled,
+  isColaboradorPureSocio,
+  isColaboradorSocio,
+  resolveAuthRolesFromFunctions,
+  resolvePrimaryColaboradorRole,
+} from '../../utils/colaboradorRoles';
 
 interface ColaboradoresRHProps {
   colaboradores: Colaborador[];
@@ -88,6 +130,7 @@ interface ColaboradoresRHProps {
   onAddCargoRH?: (c: Omit<CargoRH, 'id'>) => void;
   onUpdateCargoRH?: (id: string, updates: Partial<CargoRH>) => void;
   onDeleteCargoRH?: (id: string) => void;
+  onRestoreBasicCargosRH?: () => number | void;
   onIniciarPausaPonto?: (pontoId: string, tipo: PontoPausa['tipo'], motivo?: string) => void;
   onFinalizarPausaPonto?: (pontoId: string, pausaId: string) => void;
   onFecharPontoColaborador?: (pontoId: string, realEndTime?: string, notes?: string) => void;
@@ -111,6 +154,13 @@ interface ColaboradoresRHProps {
     description: string,
     contaId?: string
   ) => { ok: boolean; alreadyPosted?: boolean };
+  currentUserId?: string;
+  userAccounts?: UserAccount[];
+  inviteLinks?: InviteLinkRecord[];
+  onUpdateAuthCollections?: (payload: {
+    userAccounts?: UserAccount[];
+    inviteLinks?: InviteLinkRecord[];
+  }) => void;
 }
 
 export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
@@ -144,6 +194,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   onAddCargoRH,
   onUpdateCargoRH,
   onDeleteCargoRH,
+  onRestoreBasicCargosRH,
   onIniciarPausaPonto,
   onFinalizarPausaPonto,
   onFecharPontoColaborador,
@@ -152,8 +203,21 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   onOpenStandalonePonto,
   financialAccounts = [],
   onPostPayrollToFinance,
+  currentUserId,
+  userAccounts = [],
+  inviteLinks = [],
+  onUpdateAuthCollections,
 }) => {
+  const canManageAuth = isSchoolManagerRole(currentUser.role);
   const [activeTab, setActiveTab] = useState<'colaboradores' | 'pontos' | 'fechamento' | 'ocorrencias' | 'cargos'>('colaboradores');
+  const [passwordModalTarget, setPasswordModalTarget] = useState<PasswordModalTarget | null>(null);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [inviteModalColab, setInviteModalColab] = useState<Colaborador | null>(null);
+  const [expandedPendingId, setExpandedPendingId] = useState<string | null>(null);
+  const [processingPendingId, setProcessingPendingId] = useState<string | null>(null);
+  const [colabAccessMode, setColabAccessMode] = useState<'none' | 'define_now' | 'first_access'>('none');
+  const [colabPassword, setColabPassword] = useState('');
+  const [showColabPassword, setShowColabPassword] = useState(false);
   const [payrollAccountId, setPayrollAccountId] = useState<string>(
     () => financialAccounts.find((a) => a.type !== 'cartao_credito')?.id || ''
   );
@@ -181,9 +245,13 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   const [phone, setPhone] = useState('');
   const [cpf, setCpf] = useState('');
   const [rg, setRg] = useState('');
-  const [jobTitle, setJobTitle] = useState('Professor de Idiomas');
+  const [jobTitle, setJobTitle] = useState('Professor(a)');
   const [department, setDepartment] = useState<Colaborador['department']>('Pedagógico');
   const [role, setRole] = useState<Colaborador['role']>('professor');
+  const [funcoes, setFuncoes] = useState<ColaboradorFuncao[]>(() => [
+    createDefaultFuncao('professor', { title: 'Professor(a)', amount: 50 }),
+  ]);
+  const [pontoEnabled, setPontoEnabled] = useState<boolean>(true);
   const [contractType, setContractType] = useState<Colaborador['contractType']>('Horista');
   const [paymentDay, setPaymentDay] = useState<Colaborador['paymentDay']>('5º dia útil');
   const [pixKey, setPixKey] = useState('');
@@ -241,17 +309,19 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   const [ocAbonado, setOcAbonado] = useState(true);
   const [ocDescontar, setOcDescontar] = useState(false);
 
-  // Modal Novo Cargo
+  // Modal Novo / Editar Cargo
   const [showCargoModal, setShowCargoModal] = useState(false);
+  const [editingCargoId, setEditingCargoId] = useState<string | null>(null);
   const [cargoTitle, setCargoTitle] = useState('');
   const [cargoDept, setCargoDept] = useState<CargoRH['department']>('Pedagógico');
   const [cargoRateType, setCargoRateType] = useState<'hora' | 'mensal' | 'diaria'>('hora');
-  const [cargoSuggestedRate, setCargoSuggestedRate] = useState<number>(50);
+  const [cargoSuggestedRate, setCargoSuggestedRate] = useState<number>(0);
   const [cargoDesc, setCargoDesc] = useState('');
-  const [cargoSelectedContracts, setCargoSelectedContracts] = useState<('CLT' | 'PJ' | 'Horista' | 'Freelancer' | 'Estágio')[]>(['Horista', 'Freelancer']);
+  const [cargoSelectedContracts, setCargoSelectedContracts] = useState<('CLT' | 'PJ' | 'Horista' | 'Freelancer' | 'Estágio')[]>(['CLT', 'PJ']);
 
   // Fechamento & Recibos
   const [fechamentoMes, setFechamentoMes] = useState<string>(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [fechamentoFilter, setFechamentoFilter] = useState<'todos' | 'acumulo' | 'variaveis' | 'fixos'>('todos');
   const [reciboTargetColab, setReciboTargetColab] = useState<Colaborador | null>(null);
 
   // Configuração da Cerca GPS da Escola (Ponto)
@@ -296,15 +366,17 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     setPhone('');
     setCpf('');
     setRg('');
-    setJobTitle(cargosRH[0]?.title || 'Professor de Idiomas');
+    setJobTitle('Professor(a)');
     setDepartment('Pedagógico');
     setRole('professor');
+    setFuncoes([createDefaultFuncao('professor', { title: 'Professor(a)', amount: 0 })]);
+    setPontoEnabled(true);
     setContractType('Horista');
     setPaymentDay('5º dia útil');
     setPixKey('');
     setBankInfo('');
     setBaseSalary('');
-    setHourlyRate('50');
+    setHourlyRate('');
     setWeeklyHours('24');
     setHireDate(new Date().toISOString().split('T')[0]);
     setStatus('Ativo');
@@ -313,7 +385,129 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     setSignatureDataUrl('');
     setSignatureEnabled(false);
     setShowColabSignPad(false);
+    setColabAccessMode('none');
+    setColabPassword('');
+    setShowColabPassword(false);
     setEditingColab(null);
+  };
+
+  // Sincroniza fila de contas e links de convite ao abrir o módulo RH
+  useEffect(() => {
+    if (!canManageAuth || !onUpdateAuthCollections) return;
+    let active = true;
+    listManagedUsersAndInvites()
+      .then((data) => {
+        if (!active) return;
+        onUpdateAuthCollections({
+          userAccounts: data.userAccounts,
+          inviteLinks: data.inviteLinks,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [canManageAuth]);
+
+  const findLinkedAccount = (colab: Colaborador): UserAccount | undefined => {
+    if (!userAccounts.length) return undefined;
+    return (
+      userAccounts.find((u) => u.colaboradorId === colab.id || (colab.userProfileId && u.id === colab.userProfileId)) ||
+      userAccounts.find(
+        (u) =>
+          (colab.email && u.email && u.email.toLowerCase() === colab.email.toLowerCase()) ||
+          normalizeNameLooseClient(u.name) === normalizeNameLooseClient(colab.name)
+      )
+    );
+  };
+
+  const pendingStaffRequests = useMemo(() => {
+    if (!canManageAuth) return [];
+    return userAccounts.filter((u) => {
+      const targetRole = u.requestedRole || u.role;
+      const isColabOnboarding = Boolean(u.pendingColaboradorData);
+      const isStaffPending =
+        STAFF_ROLES.includes(targetRole) &&
+        (u.status === 'pendente' || Boolean(u.passwordPendingApproval));
+      return isColabOnboarding || isStaffPending;
+    });
+  }, [canManageAuth, userAccounts]);
+
+  const handleApprovePendingColab = async (acc: UserAccount) => {
+    setProcessingPendingId(acc.id);
+    try {
+      const chosenRole = acc.requestedRole || acc.role;
+      const isPasswordOnly =
+        acc.status === 'ativo' && Boolean(acc.passwordPendingApproval) && !acc.pendingColaboradorData;
+
+      if (isPasswordOnly) {
+        const res = await reviewUserAccess({
+          userId: acc.id,
+          decision: 'aprovar_senha',
+          role: chosenRole,
+        });
+        onUpdateAuthCollections?.({ userAccounts: res.userAccounts });
+        toast.success(res.message);
+        return;
+      }
+
+      let linkedColabId = acc.colaboradorId;
+      let createdOrUpdated = false;
+      if (acc.pendingColaboradorData) {
+        const payload = buildColaboradorPayloadFromPending(acc, chosenRole);
+        const existingColab =
+          (linkedColabId ? colaboradores.find((c) => c.id === linkedColabId) : undefined) ||
+          colaboradores.find(
+            (c) =>
+              (payload.cpf && c.cpf && c.cpf.replace(/\D/g, '') === payload.cpf.replace(/\D/g, '')) ||
+              normalizeNameLooseClient(c.name) === normalizeNameLooseClient(payload.name)
+          );
+        if (existingColab) {
+          onUpdateColaborador(existingColab.id, payload);
+          linkedColabId = existingColab.id;
+        } else {
+          const created = onAddColaborador(payload);
+          if (created?.id) linkedColabId = created.id;
+        }
+        createdOrUpdated = true;
+      }
+
+      const res = await reviewUserAccess({
+        userId: acc.id,
+        decision: 'aprovar',
+        role: chosenRole,
+        colaboradorId: linkedColabId || undefined,
+        clearPendingColaboradorData: createdOrUpdated,
+      });
+      onUpdateAuthCollections?.({ userAccounts: res.userAccounts });
+      toast.success(
+        createdOrUpdated
+          ? `${acc.name} aprovado(a) e adicionado(a) à equipe RH!`
+          : res.message
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao aprovar solicitação.');
+    } finally {
+      setProcessingPendingId(null);
+    }
+  };
+
+  const handleRejectPendingColab = async (acc: UserAccount) => {
+    setProcessingPendingId(acc.id);
+    try {
+      const isPasswordOnly =
+        acc.status === 'ativo' && Boolean(acc.passwordPendingApproval) && !acc.pendingColaboradorData;
+      const res = await reviewUserAccess({
+        userId: acc.id,
+        decision: isPasswordOnly ? 'recusar_senha' : 'rejeitar',
+      });
+      onUpdateAuthCollections?.({ userAccounts: res.userAccounts });
+      toast.info(res.message);
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao recusar solicitação.');
+    } finally {
+      setProcessingPendingId(null);
+    }
   };
 
   const handleOpenEdit = (colab: Colaborador) => {
@@ -323,6 +517,9 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     setPhone(colab.phone);
     setCpf(colab.cpf);
     setRg(colab.rg || '');
+    const hydratedFuncoes = getColaboradorFunctions(colab);
+    setFuncoes(hydratedFuncoes);
+    setPontoEnabled(isColaboradorPontoEnabled(colab));
     setJobTitle(colab.jobTitle);
     setDepartment(colab.department);
     setRole(colab.role);
@@ -417,21 +614,54 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
       return;
     }
 
+    const cleanedFuncoes: ColaboradorFuncao[] = (
+      funcoes.length > 0
+        ? funcoes
+        : [createDefaultFuncao(role, { title: jobTitle.trim() || 'Colaborador(a)' })]
+    ).map((f) => ({
+      ...f,
+      title: (f.title || '').trim() || getCatalogItemForRole(f.role).shortLabel,
+      amount: Number.isFinite(Number(f.amount)) ? Math.max(0, Number(f.amount)) : 0,
+      expectedUnits:
+        f.expectedUnits !== undefined && Number.isFinite(Number(f.expectedUnits)) && Number(f.expectedUnits) > 0
+          ? Number(f.expectedUnits)
+          : undefined,
+    }));
+
+    const { primaryRole, secondaryRoles } = resolvePrimaryColaboradorRole(cleanedFuncoes);
+    const primaryFn =
+      cleanedFuncoes.find((f) => f.role === primaryRole) || cleanedFuncoes[0];
+    const combinedTitle = formatCombinedJobTitle(cleanedFuncoes);
+    const sumFixed = Number(
+      cleanedFuncoes
+        .filter((f) => f.remunerationType === 'mensal' || f.remunerationType === 'pro_labore')
+        .reduce((s, f) => s + f.amount, 0)
+        .toFixed(2)
+    );
+    const firstHourly = cleanedFuncoes.find(
+      (f) => f.remunerationType === 'hora' && f.amount > 0
+    );
+    const isPureSocioNow = cleanedFuncoes.every((f) => f.role === 'socio');
+    const effectivePontoEnabled = isPureSocioNow ? false : Boolean(pontoEnabled);
+
     const payload: Omit<Colaborador, 'id'> = {
       name: name.trim(),
       email: email.trim(),
       phone: phone.trim(),
       cpf: cpf.trim(),
       rg: rg.trim(),
-      jobTitle: jobTitle.trim(),
-      department,
-      role,
-      contractType,
+      jobTitle: combinedTitle,
+      department: primaryFn.department || department,
+      role: primaryRole,
+      secondaryRoles: secondaryRoles.length > 0 ? secondaryRoles : undefined,
+      funcoes: cleanedFuncoes,
+      pontoEnabled: effectivePontoEnabled,
+      contractType: primaryFn.contractType || contractType,
       paymentDay,
       pixKey: pixKey.trim() || undefined,
       bankInfo: bankInfo.trim() || undefined,
-      baseSalary: baseSalary ? Number(baseSalary) : undefined,
-      hourlyRate: hourlyRate ? Number(hourlyRate) : undefined,
+      baseSalary: sumFixed > 0 ? sumFixed : baseSalary ? Number(baseSalary) : undefined,
+      hourlyRate: firstHourly ? firstHourly.amount : undefined,
       weeklyHours: weeklyHours ? Number(weeklyHours) : undefined,
       hireDate,
       status,
@@ -440,6 +670,18 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
       signatureEnabled: Boolean(signatureDataUrl && signatureEnabled),
       notes: notes.trim(),
     };
+
+    const { primaryAuthRole, secondaryAuthRoles } = resolveAuthRolesFromFunctions(cleanedFuncoes);
+    const safePrimaryAuthRole =
+      primaryAuthRole === 'master' && currentUser.role !== 'master'
+        ? 'secretaria'
+        : primaryAuthRole;
+    const safeSecondaryAuthRoles = secondaryAuthRoles.filter(
+      (r) =>
+        r !== safePrimaryAuthRole &&
+        r !== 'master' &&
+        (currentUser.role === 'master' || (r !== 'socio' && r !== 'diretor'))
+    );
 
     if (editingColab) {
       onUpdateColaborador(editingColab.id, payload);
@@ -450,8 +692,48 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
           field: 'avatar',
         });
       }
+      // Keep linked login account roles in sync when manager edits accumulated functions
+      const linkedAcc = findLinkedAccount(editingColab);
+      if (canManageAuth && linkedAcc && linkedAcc.role !== 'master') {
+        const canAssignPrimary =
+          currentUser.role === 'master' ||
+          ((safePrimaryAuthRole !== 'socio' && safePrimaryAuthRole !== 'diretor') ||
+            linkedAcc.role === safePrimaryAuthRole);
+        const nextRoleForAuth = canAssignPrimary ? safePrimaryAuthRole : linkedAcc.role;
+        const prevSec = (linkedAcc.secondaryRoles || []).slice().sort().join(',');
+        const nextSec = safeSecondaryAuthRoles
+          .filter((r) => r !== nextRoleForAuth)
+          .slice()
+          .sort()
+          .join(',');
+        if (linkedAcc.role !== nextRoleForAuth || prevSec !== nextSec) {
+          void updateManagedUser({
+            userId: linkedAcc.id,
+            role: nextRoleForAuth,
+            secondaryRoles: safeSecondaryAuthRoles.filter((r) => r !== nextRoleForAuth),
+          })
+            .then((res) => {
+              onUpdateAuthCollections?.({ userAccounts: res.userAccounts });
+            })
+            .catch(() => {
+              // Silent fallback: RH profile already saved
+            });
+        }
+      }
       toast.success(`Colaborador(a) ${name} atualizado(a) com sucesso!`);
     } else {
+      if (canManageAuth && colabAccessMode === 'define_now') {
+        if (colabPassword.length < 6) {
+          toast.error('Para liberar o login agora, informe uma senha com no mínimo 6 caracteres.');
+          return;
+        }
+        const lowered = colabPassword.trim().toLowerCase();
+        if (lowered === 'admin' || lowered === '123456' || lowered === '12345678') {
+          toast.error('Por segurança, escolha uma senha diferente da senha padrão.');
+          return;
+        }
+      }
+
       const created = onAddColaborador(payload);
       if (created && payload.avatar?.startsWith('offline-media://')) {
         void attachPatchTargetToQueuedMedia(payload.avatar, {
@@ -460,7 +742,43 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
           field: 'avatar',
         });
       }
-      toast.success(`Colaborador(a) ${name} cadastrado(a) com sucesso!`);
+
+      if (canManageAuth && colabAccessMode !== 'none') {
+        const safeCreateRole =
+          currentUser.role !== 'master' &&
+          (safePrimaryAuthRole === 'socio' || safePrimaryAuthRole === 'diretor')
+            ? 'secretaria'
+            : safePrimaryAuthRole;
+        const avatarForAuth =
+          payload.avatar && !payload.avatar.startsWith('offline-media://')
+            ? payload.avatar
+            : undefined;
+        void createManagedUser({
+          name: payload.name,
+          email: payload.email,
+          phone: payload.phone,
+          role: safeCreateRole,
+          secondaryRoles: safeSecondaryAuthRoles.filter((r) => r !== safeCreateRole),
+          passwordMode: colabAccessMode === 'first_access' ? 'first_access' : 'define_now',
+          ...(colabAccessMode === 'define_now' ? { password: colabPassword } : {}),
+          avatar: avatarForAuth,
+          colaboradorId: created?.id,
+        })
+          .then((res) => {
+            onUpdateAuthCollections?.({ userAccounts: res.userAccounts });
+            if (created?.id && res.user?.id) {
+              onUpdateColaborador(created.id, { userProfileId: res.user.id });
+            }
+            toast.success(res.message);
+          })
+          .catch((err: any) => {
+            toast.error(
+              `Ficha RH salva, mas não foi possível criar o login: ${err?.message || 'erro desconhecido'}`
+            );
+          });
+      } else {
+        toast.success(`Colaborador(a) ${name} cadastrado(a) com sucesso!`);
+      }
     }
 
     setShowAddModal(false);
@@ -516,6 +834,12 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
 
   // Bater Ponto Presencial com GPS (usando cerca configurada da escola)
   const handleBaterPontoGPS = async (colab: Colaborador) => {
+    if (!isColaboradorPontoEnabled(colab)) {
+      toast.warning(
+        `${colab.name} está dispensado(a) de registro de ponto. Ative o ponto no cadastro para registrar.`
+      );
+      return;
+    }
     setIsGettingLocation(true);
     const toastId = toast.loading(`Obtendo localização GPS para ${colab.name}...`);
     const fence = schoolInfo.pontoGeofence;
@@ -615,7 +939,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     const fence = schoolInfo.pontoGeofence;
     let closeLocNote = '';
 
-    if (fence?.enabled && currentUser.role !== 'master') {
+    if (fence?.enabled && !isSchoolManagerRole(currentUser.role)) {
       try {
         const pos = await getCurrentBrowserPosition(8000);
         const dist = calculateDistanceMeters(pos.latitude, pos.longitude, fence.latitude, fence.longitude);
@@ -666,7 +990,31 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     setAdjustingPonto(null);
   };
 
-  // Salvar Novo Cargo
+  const openNewCargoModal = () => {
+    setEditingCargoId(null);
+    setCargoTitle('');
+    setCargoDept('Pedagógico');
+    setCargoRateType('mensal');
+    setCargoSuggestedRate(0);
+    setCargoDesc('');
+    setCargoSelectedContracts(['CLT', 'PJ']);
+    setShowCargoModal(true);
+  };
+
+  const openEditCargoModal = (cargo: CargoRH) => {
+    setEditingCargoId(cargo.id);
+    setCargoTitle(cargo.title || '');
+    setCargoDept(cargo.department || 'Geral');
+    setCargoRateType(cargo.rateType || 'mensal');
+    setCargoSuggestedRate(Number(cargo.suggestedSalaryOrRate || 0));
+    setCargoDesc(cargo.description || '');
+    setCargoSelectedContracts(
+      cargo.contractModels && cargo.contractModels.length > 0 ? [...cargo.contractModels] : ['CLT']
+    );
+    setShowCargoModal(true);
+  };
+
+  // Salvar Novo ou Editar Cargo
   const handleSaveCargo = (e: React.FormEvent) => {
     e.preventDefault();
     if (!cargoTitle.trim()) {
@@ -678,34 +1026,60 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
       return;
     }
 
-    if (onAddCargoRH) {
-      onAddCargoRH({
-        title: cargoTitle.trim(),
-        department: cargoDept,
-        contractModels: cargoSelectedContracts,
-        rateType: cargoRateType,
-        suggestedSalaryOrRate: Number(cargoSuggestedRate),
-        description: cargoDesc.trim(),
-        active: true,
-      });
-      toast.success(`Cargo "${cargoTitle}" cadastrado na estrutura da escola!`);
+    const payload = {
+      title: cargoTitle.trim(),
+      department: cargoDept,
+      contractModels: cargoSelectedContracts,
+      rateType: cargoRateType,
+      suggestedSalaryOrRate: Math.max(0, Number(cargoSuggestedRate) || 0),
+      description: cargoDesc.trim(),
+      active: true,
+    };
+
+    if (editingCargoId && onUpdateCargoRH) {
+      onUpdateCargoRH(editingCargoId, payload);
+      toast.success(`Cargo "${payload.title}" atualizado!`);
       setShowCargoModal(false);
+      setEditingCargoId(null);
+      return;
+    }
+
+    if (onAddCargoRH) {
+      onAddCargoRH(payload);
+      toast.success(`Cargo "${payload.title}" cadastrado na estrutura da escola!`);
+      setShowCargoModal(false);
+      setEditingCargoId(null);
       setCargoTitle('');
       setCargoDesc('');
     }
   };
 
-  // Filtros
+  // Filtros (considera todas as funções acumuladas)
   const filteredColaboradores = useMemo(() => {
+    const q = searchColab.trim().toLowerCase();
     return colaboradores.filter((c) => {
+      const fns = getColaboradorFunctions(c);
       const matchSearch =
-        c.name.toLowerCase().includes(searchColab.toLowerCase()) ||
-        (c.email || '').toLowerCase().includes(searchColab.toLowerCase()) ||
-        c.jobTitle.toLowerCase().includes(searchColab.toLowerCase()) ||
-        c.cpf.includes(searchColab);
+        !q ||
+        c.name.toLowerCase().includes(q) ||
+        (c.email || '').toLowerCase().includes(q) ||
+        c.jobTitle.toLowerCase().includes(q) ||
+        c.cpf.includes(searchColab) ||
+        fns.some(
+          (f) =>
+            f.title.toLowerCase().includes(q) ||
+            getCatalogItemForRole(f.role).label.toLowerCase().includes(q) ||
+            f.department.toLowerCase().includes(q)
+        );
 
-      const matchDept = deptFilter === 'todos' || c.department === deptFilter;
-      const matchRegime = regimeFilter === 'todos' || c.contractType === regimeFilter;
+      const matchDept =
+        deptFilter === 'todos' ||
+        c.department === deptFilter ||
+        fns.some((f) => f.department === deptFilter);
+      const matchRegime =
+        regimeFilter === 'todos' ||
+        c.contractType === regimeFilter ||
+        fns.some((f) => f.contractType === regimeFilter);
 
       return matchSearch && matchDept && matchRegime;
     });
@@ -725,16 +1099,9 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   const pontosAjustadosCount = pontos.filter((p) => p.status === 'ajustado_gestor' || p.discountMinutes > 0).length;
   const pontosEmAndamento = pontos.filter((p) => p.status === 'em_andamento');
 
-  // Colaboradores elegíveis para fechamento (Docentes e Freelancers)
-  const colaboradoresDocentes = useMemo(() => {
-    return colaboradores.filter((c) => {
-      return (
-        c.contractType === 'Horista' ||
-        c.contractType === 'Freelancer' ||
-        c.role === 'professor' ||
-        c.department === 'Pedagógico'
-      );
-    });
+  // Colaboradores ativos para fechamento unificado (todas as funções: fixos, sócios, docentes, freelancers e acúmulos)
+  const colaboradoresAtivosFechamento = useMemo(() => {
+    return colaboradores.filter((c) => c.status !== 'Desligado');
   }, [colaboradores]);
 
   const pendingAdjustments = useMemo(
@@ -781,6 +1148,19 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
             <ExternalLink className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">App Ponto</span>
           </a>
+          {canManageAuth && (
+            <button
+              onClick={() => {
+                setInviteModalColab(null);
+                setInviteModalOpen(true);
+              }}
+              className="flex items-center space-x-1.5 px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-md"
+              title="Gerar link para o colaborador preencher o cadastro completo e criar senha"
+            >
+              <Link2 className="w-4 h-4" />
+              <span>Enviar Link Cadastro</span>
+            </button>
+          )}
           <button
             onClick={() => {
               resetColabForm();
@@ -872,7 +1252,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                     ? `${pontosEmAndamento.length} abertos`
                     : undefined 
               },
-              { id: 'fechamento', label: 'Fechamento & Recibos Docentes', icon: FileText, highlight: true },
+              { id: 'fechamento', label: 'Fechamento & Recibos (Unificado)', icon: FileText, highlight: true },
               { id: 'ocorrencias', label: 'Faltas & Ocorrências', icon: AlertTriangle },
               { id: 'cargos', label: 'Cargos & Estrutura', icon: Building },
             ].map((tab) => {
@@ -951,6 +1331,178 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
         {/* TAB 1: COLABORADORES */}
         {activeTab === 'colaboradores' && (
           <div className="p-5 space-y-4">
+            {/* Solicitações Pendentes de Cadastro Completo / Senha de 1º Acesso */}
+            {canManageAuth && pendingStaffRequests.length > 0 && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 overflow-hidden">
+                <div className="px-4 py-3 border-b border-amber-200 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                    <h4 className="font-bold text-xs sm:text-sm text-amber-950">
+                      Cadastros e Senhas Aguardando sua Aprovação ({pendingStaffRequests.length})
+                    </h4>
+                  </div>
+                </div>
+                <div className="divide-y divide-amber-200/70">
+                  {pendingStaffRequests.map((acc) => {
+                    const colabData = acc.pendingColaboradorData;
+                    const isPasswordOnly =
+                      acc.status === 'ativo' && Boolean(acc.passwordPendingApproval) && !colabData;
+                    const isAwaitingUserPwd =
+                      acc.status === 'pendente' &&
+                      Boolean(acc.allowFirstAccessPassword) &&
+                      !acc.passwordPendingApproval &&
+                      !acc.hasPassword &&
+                      !colabData;
+                    const isExpanded = expandedPendingId === acc.id;
+                    const displayRole = acc.requestedRole || acc.role;
+
+                    return (
+                      <div key={acc.id} className="p-3.5 sm:p-4 bg-white/80 space-y-2.5">
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <UserAvatar
+                              name={acc.name}
+                              role={displayRole}
+                              avatar={acc.avatar}
+                              className="w-10 h-10 rounded-xl border border-slate-200 shrink-0"
+                            />
+                            <div className="min-w-0 space-y-0.5 text-xs">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-slate-900">{acc.name}</span>
+                                {colabData && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                                    Ficha Completa
+                                  </span>
+                                )}
+                                {acc.passwordPendingApproval && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                                    {isPasswordOnly ? 'Nova senha pendente' : 'Senha de 1º acesso'}
+                                  </span>
+                                )}
+                                {isAwaitingUserPwd && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">
+                                    Aguardando definir senha
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-600">
+                                Login: <strong className="font-mono">{acc.name}</strong> •{' '}
+                                {colabData?.jobTitle || ROLE_DISPLAY_LABELS[displayRole]}
+                                {colabData?.cpf ? ` • CPF ${colabData.cpf}` : ''}
+                                {acc.phone ? ` • ${acc.phone}` : ''}
+                              </p>
+                              {colabData && (
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedPendingId(isExpanded ? null : acc.id)}
+                                  className="text-[11px] font-bold text-indigo-700 hover:underline"
+                                >
+                                  {isExpanded ? 'Ocultar dados da ficha' : 'Ver dados completos (PIX, banco, assinatura)'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={processingPendingId === acc.id}
+                              onClick={() =>
+                                setPasswordModalTarget({
+                                  existingAccount: acc,
+                                  name: acc.name,
+                                  email: acc.email,
+                                  phone: acc.phone,
+                                  role: displayRole,
+                                  avatar: acc.avatar,
+                                  colaboradorId: acc.colaboradorId,
+                                })
+                              }
+                              className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                            >
+                              <KeyRound className="w-3 h-3" />
+                              <span>Definir Senha</span>
+                            </button>
+                            {!isAwaitingUserPwd && (
+                              <button
+                                type="button"
+                                disabled={processingPendingId === acc.id}
+                                onClick={() => handleApprovePendingColab(acc)}
+                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-50"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>
+                                  {colabData
+                                    ? 'Aprovar & Adicionar ao Time'
+                                    : isPasswordOnly
+                                    ? 'Aceitar Senha'
+                                    : 'Aceitar & Liberar'}
+                                </span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={processingPendingId === acc.id}
+                              onClick={() => handleRejectPendingColab(acc)}
+                              className="px-2.5 py-1.5 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-50"
+                            >
+                              <XCircle className="w-3 h-3" />
+                              <span>Recusar</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {colabData && isExpanded && (
+                          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                            <div>
+                              <span className="text-slate-500 font-bold block">CPF / RG</span>
+                              <span className="font-mono text-slate-800">
+                                {colabData.cpf || '—'} {colabData.rg ? `• ${colabData.rg}` : ''}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 font-bold block">Depto / Regime</span>
+                              <span className="text-slate-800">
+                                {colabData.department || '—'} • {colabData.contractType || '—'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 font-bold block">Nascimento / E-mail</span>
+                              <span className="text-slate-800">
+                                {colabData.birthDate || '—'} {acc.email ? `• ${acc.email}` : ''}
+                              </span>
+                            </div>
+                            {colabData.pixKey && (
+                              <div>
+                                <span className="text-slate-500 font-bold block">Chave PIX</span>
+                                <span className="font-mono text-slate-800 break-all">{colabData.pixKey}</span>
+                              </div>
+                            )}
+                            {colabData.bankInfo && (
+                              <div className="sm:col-span-2">
+                                <span className="text-slate-500 font-bold block">Banco</span>
+                                <span className="text-slate-800">{colabData.bankInfo}</span>
+                              </div>
+                            )}
+                            {colabData.signatureDataUrl && (
+                              <div className="sm:col-span-3">
+                                <span className="text-slate-500 font-bold block mb-1">Assinatura Digital</span>
+                                <img
+                                  src={colabData.signatureDataUrl}
+                                  alt="Assinatura"
+                                  className="h-10 bg-white border border-slate-200 rounded px-2 py-0.5 object-contain"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Filtros e Busca */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="relative">
@@ -999,6 +1551,17 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 const pontoHoje = pontos.find(
                   (p) => p.colaboradorId === colab.id && p.date === hojeStr && p.status === 'em_andamento'
                 );
+                const linkedAcc = findLinkedAccount(colab);
+                const isLockedMaster =
+                  currentUser.role !== 'master' && linkedAcc?.role === 'master';
+
+                const colabFuncoes = getColaboradorFunctions(colab);
+                const pontoAtivo = isColaboradorPontoEnabled(colab);
+                const ehSocio = isColaboradorSocio(colab);
+                const resumoRemun = computeColaboradorMonthlyRemuneration(
+                  colab,
+                  pontos.filter((p) => p.colaboradorId === colab.id && p.date.startsWith(fechamentoMes))
+                );
 
                 return (
                   <div
@@ -1008,8 +1571,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                     <div>
                       {/* Topo do card com foto */}
                       <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-center space-x-3">
-                          <div className="relative">
+                        <div className="flex items-center space-x-3 min-w-0">
+                          <div className="relative shrink-0">
                             <ResolvedImage
                               src={colab.avatar}
                               fallbackSrc={`https://ui-avatars.com/api/?name=${encodeURIComponent(colab.name)}&background=6366f1&color=fff&bold=true`}
@@ -1023,20 +1586,35 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                               title={colab.status}
                             />
                           </div>
-                          <div>
-                            <h4 className="font-bold text-slate-900 text-sm leading-tight group-hover:text-indigo-600 transition">
+                          <div className="min-w-0">
+                            <h4 className="font-bold text-slate-900 text-sm leading-tight group-hover:text-indigo-600 transition truncate">
                               {colab.name}
                             </h4>
                             <p className="text-xs font-semibold text-slate-600 mt-0.5 line-clamp-1">
                               {colab.jobTitle}
                             </p>
-                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                              <span className="inline-block px-2 py-0.5 bg-slate-100 text-slate-600 text-[10px] font-bold rounded-md">
-                                {colab.department}
-                              </span>
-                              {(colab.role === 'comercial' || colab.signatureDataUrl) && (
+                            <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                              {colabFuncoes.map((fn) => {
+                                const cat = getCatalogItemForRole(fn.role);
+                                return (
+                                  <span
+                                    key={fn.id}
+                                    className={`inline-block px-1.5 py-0.5 border text-[10px] font-bold rounded-md ${cat.badgeClass}`}
+                                    title={`${fn.title} (${fn.department})`}
+                                  >
+                                    {fn.title || cat.shortLabel}
+                                  </span>
+                                );
+                              })}
+                              {!pontoAtivo && (
+                                <span className="inline-block px-1.5 py-0.5 bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold rounded-md">
+                                  Sem ponto
+                                </span>
+                              )}
+                              {(colaboradorHasAnyRole(colab, ['comercial', 'diretor', 'socio']) ||
+                                colab.signatureDataUrl) && (
                                 <span
-                                  className={`inline-block px-2 py-0.5 text-[10px] font-bold rounded-md ${
+                                  className={`inline-block px-1.5 py-0.5 text-[10px] font-bold rounded-md ${
                                     colab.signatureEnabled && colab.signatureDataUrl
                                       ? 'bg-emerald-100 text-emerald-800'
                                       : 'bg-amber-100 text-amber-800'
@@ -1052,6 +1630,18 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                         </div>
 
                         <div className="flex items-center space-x-1">
+                          {canManageAuth && !isLockedMaster && (
+                            <button
+                              onClick={() => {
+                                setInviteModalColab(colab);
+                                setInviteModalOpen(true);
+                              }}
+                              className="p-1.5 text-slate-400 hover:text-emerald-600 rounded-lg hover:bg-emerald-50 transition"
+                              title="Enviar link para o colaborador completar a própria ficha"
+                            >
+                              <Link2 className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             onClick={() => handleOpenEdit(colab)}
                             className="p-1.5 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-slate-50 transition"
@@ -1104,16 +1694,57 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                             {colab.paymentDay || '5º dia útil'}
                           </span>
                         </div>
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-slate-500 font-medium">Remuneração:</span>
-                          <span className="font-bold text-emerald-700">
-                            {colab.hourlyRate
-                              ? `R$ ${colab.hourlyRate.toFixed(2)}/hora`
-                              : colab.baseSalary
-                              ? formatCurrencyBRL(colab.baseSalary)
-                              : 'A combinar'}
-                          </span>
-                        </div>
+                        {colabFuncoes.length > 1 ? (
+                          <div className="pt-1.5 mt-1 border-t border-dashed border-slate-200 space-y-1">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                              Remunerações por função
+                            </span>
+                            {colabFuncoes.map((fn) => {
+                              const t = REMUNERACAO_TIPO_LABELS[fn.remunerationType];
+                              return (
+                                <div
+                                  key={fn.id}
+                                  className="flex items-center justify-between gap-2 text-[11px]"
+                                >
+                                  <span className="text-slate-600 truncate">
+                                    {fn.title} <span className="text-slate-400">({t.short})</span>
+                                  </span>
+                                  <span className="font-mono font-semibold text-slate-800 whitespace-nowrap">
+                                    {fn.amount > 0
+                                      ? `${formatCurrencyBRL(fn.amount)}${
+                                          t.unit === '/mês' ? '' : t.unit
+                                        }`
+                                      : 'A combinar'}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                            {resumoRemun.totalEstimadoMensal > 0 && (
+                              <div className="flex items-center justify-between gap-2 text-[11px] pt-1 border-t border-slate-100">
+                                <span className="font-bold text-emerald-800">Unificado (est.):</span>
+                                <span className="font-mono font-extrabold text-emerald-700">
+                                  {formatCurrencyBRL(resumoRemun.totalEstimadoMensal)}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-slate-500 font-medium">Remuneração:</span>
+                            <span className="font-bold text-emerald-700 font-mono">
+                              {colabFuncoes[0] && colabFuncoes[0].amount > 0
+                                ? `${formatCurrencyBRL(colabFuncoes[0].amount)}${
+                                    REMUNERACAO_TIPO_LABELS[colabFuncoes[0].remunerationType].unit ===
+                                    '/mês'
+                                      ? colabFuncoes[0].remunerationType === 'pro_labore'
+                                        ? ' (pró-labore)'
+                                        : ''
+                                      : REMUNERACAO_TIPO_LABELS[colabFuncoes[0].remunerationType].unit
+                                  }`
+                                : 'A combinar'}
+                            </span>
+                          </div>
+                        )}
                         {colab.pixKey && (
                           <div className="flex items-center justify-between text-[11px] truncate">
                             <span className="text-slate-500 font-medium">Chave PIX:</span>
@@ -1123,9 +1754,84 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                       </div>
                     </div>
 
-                    {/* Botão de Ação Rápida de Ponto Presencial com GPS */}
-                    <div className="mt-4 pt-3 border-t border-slate-100">
-                      {pontoHoje ? (
+                    {/* Botões de Acesso (Senha) & Ponto Presencial com GPS */}
+                    <div className="mt-4 pt-3 border-t border-slate-100 space-y-2">
+                      {canManageAuth && !isLockedMaster && (
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px]">
+                          <div className="min-w-0">
+                            <span className="text-slate-500 block text-[10px]">
+                              Acesso (login = nome)
+                            </span>
+                            <span
+                              className={`font-bold truncate block ${
+                                linkedAcc?.passwordPendingApproval
+                                  ? 'text-amber-700'
+                                  : linkedAcc?.status === 'ativo' && linkedAcc.hasPassword !== false
+                                  ? 'text-emerald-700'
+                                  : linkedAcc?.allowFirstAccessPassword
+                                  ? 'text-indigo-700'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              {linkedAcc?.passwordPendingApproval
+                                ? 'Senha aguardando aceite'
+                                : linkedAcc?.status === 'ativo' && linkedAcc.hasPassword !== false
+                                ? 'Login ativo'
+                                : linkedAcc?.allowFirstAccessPassword
+                                ? 'Aguardando 1º acesso'
+                                : linkedAcc
+                                ? `Status: ${linkedAcc.status}`
+                                : 'Sem senha cadastrada'}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const mappedRole = mapColaboradorRoleToAuthRole(colab.role);
+                              const safeRole =
+                                mappedRole === 'master' && currentUser.role !== 'master'
+                                  ? 'secretaria'
+                                  : mappedRole;
+                              setPasswordModalTarget({
+                                existingAccount: linkedAcc,
+                                name: linkedAcc?.name || colab.name,
+                                email: linkedAcc?.email || colab.email,
+                                phone: linkedAcc?.phone || colab.phone,
+                                role: linkedAcc?.role || safeRole,
+                                avatar:
+                                  linkedAcc?.avatar ||
+                                  (colab.avatar && !colab.avatar.startsWith('offline-media://')
+                                    ? colab.avatar
+                                    : undefined),
+                                colaboradorId: colab.id,
+                              });
+                            }}
+                            className="px-2.5 py-1.5 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition"
+                            title="Definir, redefinir ou liberar senha para 1º acesso"
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            <span>
+                              {linkedAcc?.hasPassword ? 'Redefinir Senha' : 'Definir Senha'}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+
+                      {!pontoAtivo ? (
+                        <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-[11px] text-slate-600">
+                          <span className="font-bold flex items-center gap-1.5">
+                            <ShieldCheck className="w-3.5 h-3.5 text-violet-600 shrink-0" />
+                            <span>Dispensado de Ponto</span>
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-medium">
+                            {isColaboradorPureSocio(colab)
+                              ? 'Sócio'
+                              : ehSocio
+                              ? 'Sócio (opc.)'
+                              : 'Desabilitado'}
+                          </span>
+                        </div>
+                      ) : pontoHoje ? (
                         <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between">
                           <div className="flex items-center space-x-2">
                             <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -1565,17 +2271,17 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
           </div>
         )}
 
-        {/* TAB 3: FECHAMENTO & RECIBOS DOCENTES (DOCENTES E FREELANCERS) */}
+        {/* TAB 3: FECHAMENTO UNIFICADO & RECIBOS DISCRIMINADOS POR FUNÇÃO */}
         {activeTab === 'fechamento' && (
           <div className="p-5 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-indigo-50/60 rounded-2xl border border-indigo-100">
               <div>
                 <h3 className="font-bold text-indigo-950 text-base flex items-center gap-2">
                   <Award className="w-5 h-5 text-indigo-600" />
-                  <span>Fechamento Mensal & Emissão de Recibo Discriminado</span>
+                  <span>Fechamento Mensal Unificado &amp; Recibos Discriminados</span>
                 </h3>
                 <p className="text-xs text-indigo-800 mt-0.5">
-                  Cálculo automático de horas trabalhadas, aulas assinaladas e descontos por vencimento para professores e freelancers.
+                  Calcula cada função acumulada separadamente (fixo, pró-labore, hora-aula, diária e comissão) e apresenta o total unificado por colaborador.
                 </p>
               </div>
 
@@ -1591,198 +2297,315 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
             </div>
 
             {(() => {
-              const activeStaff = colaboradores.filter((c) => c.status !== 'Desligado');
-              const totalFixos = activeStaff
-                .filter((c) => c.contractType !== 'Horista' && c.contractType !== 'Freelancer')
-                .reduce((acc, c) => acc + Number(c.baseSalary || 0), 0);
-              const totalHoristas = colaboradoresDocentes.reduce((acc, doc) => {
-                const mins = pontos
-                  .filter((p) => p.colaboradorId === doc.id && p.date.startsWith(fechamentoMes))
-                  .reduce((s, p) => s + p.durationMinutes, 0);
-                const hrs = Number((mins / 60).toFixed(2));
-                const rate = doc.hourlyRate || 50;
-                return acc + Number((hrs * rate).toFixed(2));
-              }, 0);
-              const totalFolhaMes = Number((totalFixos + totalHoristas).toFixed(2));
+              const payrollRows = colaboradoresAtivosFechamento.map((colab) => {
+                const pontosDoMes = pontos.filter(
+                  (p) => p.colaboradorId === colab.id && p.date.startsWith(fechamentoMes)
+                );
+                const resumo = computeColaboradorMonthlyRemuneration(colab, pontosDoMes);
+                return { colab, pontosDoMes, resumo };
+              });
+
+              const totalFixos = Number(
+                payrollRows.reduce((acc, r) => acc + r.resumo.totalFixo, 0).toFixed(2)
+              );
+              const totalProLabore = Number(
+                payrollRows.reduce((acc, r) => acc + r.resumo.totalProLabore, 0).toFixed(2)
+              );
+              const totalVariaveis = Number(
+                payrollRows.reduce((acc, r) => acc + r.resumo.totalVariavel, 0).toFixed(2)
+              );
+              const totalFolhaMes = Number(
+                payrollRows.reduce((acc, r) => acc + r.resumo.totalUnificado, 0).toFixed(2)
+              );
               const bankAccounts = financialAccounts.filter((a) => a.type !== 'cartao_credito');
 
+              const visibleRows = payrollRows.filter(({ resumo }) => {
+                if (fechamentoFilter === 'acumulo') return resumo.hasMultipleFunctions;
+                if (fechamentoFilter === 'variaveis') return resumo.hasHourlyOrDaily;
+                if (fechamentoFilter === 'fixos')
+                  return resumo.totalFixo > 0 || resumo.totalProLabore > 0;
+                return true;
+              });
+
               return (
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-4 bg-emerald-50/70 rounded-2xl border border-emerald-200">
-                  <div className="flex flex-wrap items-center gap-6 text-xs">
-                    <div>
-                      <span className="text-emerald-800 block font-medium">Salários Fixos (Ativos)</span>
-                      <strong className="text-slate-900 text-sm font-mono">{formatCurrencyBRL(totalFixos)}</strong>
+                <>
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-4 bg-emerald-50/70 rounded-2xl border border-emerald-200">
+                    <div className="flex flex-wrap items-center gap-5 text-xs">
+                      <div>
+                        <span className="text-emerald-800 block font-medium">Salários Fixos</span>
+                        <strong className="text-slate-900 text-sm font-mono">
+                          {formatCurrencyBRL(totalFixos)}
+                        </strong>
+                      </div>
+                      {totalProLabore > 0 && (
+                        <div>
+                          <span className="text-violet-800 block font-medium">Pró-Labore / Sócios</span>
+                          <strong className="text-violet-900 text-sm font-mono">
+                            {formatCurrencyBRL(totalProLabore)}
+                          </strong>
+                        </div>
+                      )}
+                      <div>
+                        <span className="text-emerald-800 block font-medium">
+                          Horas / Diárias / Comissões
+                        </span>
+                        <strong className="text-slate-900 text-sm font-mono">
+                          {formatCurrencyBRL(totalVariaveis)}
+                        </strong>
+                      </div>
+                      <div className="pl-3 border-l border-emerald-300">
+                        <span className="text-emerald-900 block font-bold">
+                          Total Unificado ({fechamentoMes})
+                        </span>
+                        <strong className="text-emerald-700 text-base font-extrabold font-mono">
+                          {formatCurrencyBRL(totalFolhaMes)}
+                        </strong>
+                      </div>
                     </div>
-                    <div>
-                      <span className="text-emerald-800 block font-medium">Docentes / Horistas ({fechamentoMes})</span>
-                      <strong className="text-slate-900 text-sm font-mono">{formatCurrencyBRL(totalHoristas)}</strong>
-                    </div>
-                    <div>
-                      <span className="text-emerald-900 block font-bold">Total da Folha ({fechamentoMes})</span>
-                      <strong className="text-emerald-700 text-base font-extrabold font-mono">
-                        {formatCurrencyBRL(totalFolhaMes)}
-                      </strong>
-                    </div>
+
+                    {onPostPayrollToFinance && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {bankAccounts.length > 0 && (
+                          <select
+                            value={payrollAccountId}
+                            onChange={(e) => setPayrollAccountId(e.target.value)}
+                            className="px-3 py-2 bg-white border border-emerald-200 rounded-xl text-xs font-semibold text-slate-800"
+                            title="Conta bancária de saída"
+                          >
+                            {bankAccounts.map((acc) => (
+                              <option key={acc.id} value={acc.id}>
+                                {acc.nome || acc.label}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          disabled={totalFolhaMes <= 0}
+                          onClick={() => {
+                            setConfirmState({
+                              open: true,
+                              title: 'Lançar Folha Unificada no Financeiro',
+                              message: `Confirmar o lançamento da folha de pagamento de ${fechamentoMes} no valor total unificado de ${formatCurrencyBRL(totalFolhaMes)}?\n\nFixos: ${formatCurrencyBRL(totalFixos)}${totalProLabore > 0 ? ` • Pró-Labore: ${formatCurrencyBRL(totalProLabore)}` : ''} • Variáveis (horas/diárias/comissões): ${formatCurrencyBRL(totalVariaveis)}`,
+                              confirmLabel: 'Lançar Folha',
+                              variant: 'default',
+                              onConfirm: () => {
+                                const res = onPostPayrollToFinance(
+                                  fechamentoMes,
+                                  totalFolhaMes,
+                                  `Folha de Pagamento ${fechamentoMes} (${payrollRows.length} colaboradores)`,
+                                  payrollAccountId || undefined
+                                );
+                                if (res.alreadyPosted) {
+                                  toast.warning(
+                                    `A folha de ${fechamentoMes} já foi lançada anteriormente no Financeiro.`
+                                  );
+                                } else if (res.ok) {
+                                  toast.success(
+                                    `Folha de ${fechamentoMes} (${formatCurrencyBRL(totalFolhaMes)}) lançada no Financeiro!`
+                                  );
+                                }
+                                setConfirmState((prev) => ({ ...prev, open: false }));
+                              },
+                            });
+                          }}
+                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition"
+                        >
+                          <DollarSign className="w-4 h-4" />
+                          <span>Lançar Folha no Financeiro</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
 
-                  {onPostPayrollToFinance && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      {bankAccounts.length > 0 && (
-                        <select
-                          value={payrollAccountId}
-                          onChange={(e) => setPayrollAccountId(e.target.value)}
-                          className="px-3 py-2 bg-white border border-emerald-200 rounded-xl text-xs font-semibold text-slate-800"
-                          title="Conta bancária de saída"
-                        >
-                          {bankAccounts.map((acc) => (
-                            <option key={acc.id} value={acc.id}>
-                              {acc.nome || acc.label}
-                            </option>
-                          ))}
-                        </select>
-                      )}
+                  {/* Filtros rápidos do fechamento */}
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {[
+                      { id: 'todos', label: `Todos (${payrollRows.length})` },
+                      {
+                        id: 'acumulo',
+                        label: `Com Acúmulo de Funções (${
+                          payrollRows.filter((r) => r.resumo.hasMultipleFunctions).length
+                        })`,
+                      },
+                      {
+                        id: 'variaveis',
+                        label: `Horistas & Diárias (${
+                          payrollRows.filter((r) => r.resumo.hasHourlyOrDaily).length
+                        })`,
+                      },
+                      {
+                        id: 'fixos',
+                        label: `Fixos & Pró-Labore (${
+                          payrollRows.filter(
+                            (r) => r.resumo.totalFixo > 0 || r.resumo.totalProLabore > 0
+                          ).length
+                        })`,
+                      },
+                    ].map((opt) => (
                       <button
+                        key={opt.id}
                         type="button"
-                        disabled={totalFolhaMes <= 0}
-                        onClick={() => {
-                          setConfirmState({
-                            open: true,
-                            title: 'Lançar Folha no Financeiro',
-                            message: `Confirmar o lançamento da folha de pagamento de ${fechamentoMes} no valor total de ${formatCurrencyBRL(totalFolhaMes)} como despesa confirmada?\n\nFixos: ${formatCurrencyBRL(totalFixos)} • Horistas/Docentes: ${formatCurrencyBRL(totalHoristas)}`,
-                            confirmLabel: 'Lançar Folha',
-                            variant: 'default',
-                            onConfirm: () => {
-                              const res = onPostPayrollToFinance(
-                                fechamentoMes,
-                                totalFolhaMes,
-                                `Folha de Pagamento ${fechamentoMes} (${activeStaff.length} colaboradores)`,
-                                payrollAccountId || undefined
-                              );
-                              if (res.alreadyPosted) {
-                                toast.warning(`A folha de ${fechamentoMes} já foi lançada anteriormente no Financeiro.`);
-                              } else if (res.ok) {
-                                toast.success(`Folha de ${fechamentoMes} (${formatCurrencyBRL(totalFolhaMes)}) lançada no Financeiro!`);
-                              }
-                              setConfirmState((prev) => ({ ...prev, open: false }));
-                            },
-                          });
-                        }}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition"
+                        onClick={() => setFechamentoFilter(opt.id as any)}
+                        className={`px-3 py-1.5 rounded-xl border font-bold transition ${
+                          fechamentoFilter === opt.id
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'
+                        }`}
                       >
-                        <DollarSign className="w-4 h-4" />
-                        <span>Lançar Folha no Financeiro</span>
+                        {opt.label}
                       </button>
-                    </div>
-                  )}
-                </div>
+                    ))}
+                  </div>
+
+                  {/* Tabela Unificada de Remunerações */}
+                  <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200">
+                        <tr>
+                          <th className="py-3 px-4">Colaborador(a)</th>
+                          <th className="py-3 px-4">Remunerações Separadas por Função</th>
+                          <th className="py-3 px-4 text-center">Dia de Pgto</th>
+                          <th className="py-3 px-4 text-center">Ponto / Horas</th>
+                          <th className="py-3 px-4 text-center">Descontos</th>
+                          <th className="py-3 px-4 text-right">Total Unificado</th>
+                          <th className="py-3 px-4 text-right">Recibo Oficial</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {visibleRows.length === 0 ? (
+                          <tr>
+                            <td colSpan={7} className="py-8 text-center text-slate-500">
+                              Nenhum colaborador encontrado neste filtro.
+                            </td>
+                          </tr>
+                        ) : (
+                          visibleRows.map(({ colab, resumo }) => {
+                            const pontoAtivo = isColaboradorPontoEnabled(colab);
+                            const horasLiq = Number((resumo.totalMinutosLiquidos / 60).toFixed(2));
+                            return (
+                              <tr key={colab.id} className="hover:bg-slate-50 transition align-top">
+                                <td className="py-3 px-4">
+                                  <div className="flex items-center space-x-2.5">
+                                    <ResolvedImage
+                                      src={colab.avatar}
+                                      fallbackSrc={`https://ui-avatars.com/api/?name=${encodeURIComponent(colab.name)}&background=6366f1&color=fff&bold=true`}
+                                      alt={colab.name}
+                                      className="w-8 h-8 rounded-xl object-cover border border-slate-200 shrink-0"
+                                    />
+                                    <div className="min-w-0">
+                                      <span className="font-bold text-slate-900 block">
+                                        {colab.name}
+                                      </span>
+                                      <span className="font-mono text-slate-500 text-[10px] block">
+                                        {colab.cpf || 'CPF não informado'}
+                                      </span>
+                                      {resumo.hasMultipleFunctions && (
+                                        <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
+                                          {resumo.items.length} funções acumuladas
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </td>
+
+                                <td className="py-3 px-4">
+                                  <div className="space-y-1 min-w-[230px]">
+                                    {resumo.items.map((item) => {
+                                      const cat = getCatalogItemForRole(item.funcao.role);
+                                      return (
+                                        <div
+                                          key={item.funcao.id}
+                                          className="flex items-center justify-between gap-3 px-2 py-1 rounded-lg bg-slate-50 border border-slate-100 text-[11px]"
+                                        >
+                                          <div className="min-w-0">
+                                            <span
+                                              className={`inline-block px-1.5 py-0.2 rounded border text-[9px] font-extrabold mr-1.5 ${cat.badgeClass}`}
+                                            >
+                                              {item.typeLabel}
+                                            </span>
+                                            <span className="font-semibold text-slate-800">
+                                              {item.funcao.title}
+                                            </span>
+                                            <span className="block text-[10px] text-slate-500">
+                                              {item.unitsLabel}
+                                            </span>
+                                          </div>
+                                          <span className="font-mono font-bold text-slate-900 whitespace-nowrap">
+                                            {formatCurrencyBRL(item.net)}
+                                          </span>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </td>
+
+                                <td className="py-3 px-4 text-center whitespace-nowrap">
+                                  <span className="font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded text-[11px] border border-indigo-100">
+                                    {colab.paymentDay || '5º dia útil'}
+                                  </span>
+                                </td>
+
+                                <td className="py-3 px-4 text-center whitespace-nowrap">
+                                  {!pontoAtivo && resumo.totalPontos === 0 ? (
+                                    <span className="inline-block px-2 py-0.5 rounded bg-violet-50 text-violet-700 border border-violet-200 text-[10px] font-bold">
+                                      Sem ponto
+                                    </span>
+                                  ) : resumo.totalPontos > 0 ? (
+                                    <>
+                                      <span className="font-bold text-indigo-700 text-sm block">
+                                        {horasLiq}h
+                                      </span>
+                                      <span className="text-[10px] text-slate-500">
+                                        {resumo.totalPontos}{' '}
+                                        {resumo.totalPontos === 1 ? 'registro' : 'registros'}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <span className="text-slate-400">0h</span>
+                                  )}
+                                </td>
+
+                                <td className="py-3 px-4 text-center whitespace-nowrap">
+                                  {resumo.totalMinutosDescontados > 0 ? (
+                                    <span className="text-amber-700 font-bold bg-amber-50 px-2 py-0.5 rounded text-[11px]">
+                                      -{resumo.totalMinutosDescontados} min
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">—</span>
+                                  )}
+                                </td>
+
+                                <td className="py-3 px-4 text-right whitespace-nowrap">
+                                  <span className="font-extrabold text-emerald-700 text-sm font-mono block">
+                                    {formatCurrencyBRL(resumo.totalUnificado)}
+                                  </span>
+                                  {resumo.hasMultipleFunctions && (
+                                    <span className="text-[10px] text-slate-400">
+                                      soma das {resumo.items.length} funções
+                                    </span>
+                                  )}
+                                </td>
+
+                                <td className="py-3 px-4 text-right whitespace-nowrap">
+                                  <button
+                                    onClick={() => setReciboTargetColab(colab)}
+                                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 ml-auto shadow-2xs"
+                                  >
+                                    <FileText className="w-3.5 h-3.5" />
+                                    <span>Gerar Recibo</span>
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               );
             })()}
-
-            {/* Tabela de Colaboradores Docentes / Freelancers */}
-            <div className="overflow-x-auto border border-slate-200 rounded-2xl">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200">
-                  <tr>
-                    <th className="py-3 px-4">Docente / Freelancer</th>
-                    <th className="py-3 px-4">Cargo & Regime</th>
-                    <th className="py-3 px-4 text-center">Dia de Pgto</th>
-                    <th className="py-3 px-4 text-center">Aulas no Mês</th>
-                    <th className="py-3 px-4 text-center">Horas Líquidas</th>
-                    <th className="py-3 px-4 text-center">Descontos Aplicados</th>
-                    <th className="py-3 px-4 text-center">Valor / Hora</th>
-                    <th className="py-3 px-4 text-right">Total a Pagar</th>
-                    <th className="py-3 px-4 text-right">Recibo Oficial</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {colaboradoresDocentes.map((docente) => {
-                    const pontosDoMes = pontos.filter(
-                      (p) => p.colaboradorId === docente.id && p.date.startsWith(fechamentoMes)
-                    );
-                    const totalMinutos = pontosDoMes.reduce((acc, p) => acc + p.durationMinutes, 0);
-                    const totalDescontos = pontosDoMes.reduce((acc, p) => acc + (p.discountMinutes || 0), 0);
-                    const horasDecimais = Number((totalMinutos / 60).toFixed(2));
-                    const rate = docente.hourlyRate || 50;
-                    const totalPagar = Number((horasDecimais * rate).toFixed(2));
-
-                    return (
-                      <tr key={docente.id} className="hover:bg-slate-50 transition">
-                        <td className="py-3 px-4">
-                          <div className="flex items-center space-x-2.5">
-                            <img
-                              src={
-                                docente.avatar ||
-                                `https://ui-avatars.com/api/?name=${encodeURIComponent(docente.name)}&background=6366f1&color=fff&bold=true`
-                              }
-                              alt={docente.name}
-                              className="w-8 h-8 rounded-xl object-cover border border-slate-200"
-                            />
-                            <div>
-                              <span className="font-bold text-slate-900 block">{docente.name}</span>
-                              <span className="font-mono text-slate-500 text-[10px]">{docente.cpf}</span>
-                            </div>
-                          </div>
-                        </td>
-
-                        <td className="py-3 px-4">
-                          <span className="font-semibold text-slate-800 block">{docente.jobTitle}</span>
-                          <span className="inline-block px-1.5 py-0.2 rounded text-[10px] font-bold bg-slate-100 text-slate-700">
-                            {docente.contractType}
-                          </span>
-                        </td>
-
-                        <td className="py-3 px-4 text-center">
-                          <span className="font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded text-[11px] border border-indigo-100">
-                            {docente.paymentDay || '5º dia útil'}
-                          </span>
-                        </td>
-
-                        <td className="py-3 px-4 text-center font-bold text-slate-900">
-                          {pontosDoMes.length} aulas
-                        </td>
-
-                        <td className="py-3 px-4 text-center whitespace-nowrap">
-                          <span className="font-bold text-indigo-700 text-sm">
-                            {horasDecimais}h
-                          </span>
-                          <span className="text-[10px] text-slate-500 block">
-                            ({Math.floor(totalMinutos / 60)}h {totalMinutos % 60}m)
-                          </span>
-                        </td>
-
-                        <td className="py-3 px-4 text-center whitespace-nowrap">
-                          {totalDescontos > 0 ? (
-                            <span className="text-amber-700 font-bold bg-amber-50 px-2 py-0.5 rounded text-[11px]">
-                              -{totalDescontos} min
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">—</span>
-                          )}
-                        </td>
-
-                        <td className="py-3 px-4 text-center font-semibold text-slate-700">
-                          R$ {rate.toFixed(2)}/h
-                        </td>
-
-                        <td className="py-3 px-4 text-right whitespace-nowrap font-extrabold text-emerald-700 text-sm">
-                          R$ {totalPagar.toFixed(2)}
-                        </td>
-
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <button
-                            onClick={() => setReciboTargetColab(docente)}
-                            className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 ml-auto shadow-2xs"
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                            <span>Gerar Recibo</span>
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
           </div>
         )}
 
@@ -1861,22 +2684,48 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
         {/* TAB 5: CARGOS & ESTRUTURA DINÂMICA */}
         {activeTab === 'cargos' && (
           <div className="p-5 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="font-bold text-slate-900 text-base">Cargos, Funções & Modelos de Contrato</h3>
+                <h3 className="font-bold text-slate-900 text-base">Cargos, Funções &amp; Modelos de Contrato</h3>
                 <p className="text-xs text-slate-500">
-                  Gerencie todos os cargos da escola (Faxineiro, Freelancer em Docência, Professores, Consultores, etc.).
+                  Cargos básicos da escola (Diretor, Secretaria, Comercial, Marketing, Limpeza, Professor, Instrutor e Freelancer). Todos podem ser editados ou excluídos.
                 </p>
               </div>
-              <button
-                onClick={() => setShowCargoModal(true)}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition"
-              >
-                <Plus className="w-4 h-4" />
-                <span>+ Adicionar Cargo</span>
-              </button>
+              <div className="flex items-center gap-2">
+                {onRestoreBasicCargosRH && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const added = onRestoreBasicCargosRH();
+                      if (typeof added === 'number' && added > 0) {
+                        toast.success(`${added} cargo(s) básico(s) restaurado(s).`);
+                      } else {
+                        toast.info('Todos os cargos básicos já estão cadastrados.');
+                      }
+                    }}
+                    className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Restaurar Básicos</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={openNewCargoModal}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Adicionar Cargo</span>
+                </button>
+              </div>
             </div>
 
+            {cargosRH.length === 0 ? (
+              <div className="p-8 bg-slate-50 border border-dashed border-slate-300 rounded-2xl text-center text-xs text-slate-500 space-y-2">
+                <p className="font-semibold text-slate-700">Nenhum cargo cadastrado.</p>
+                <p>Adicione um novo cargo ou restaure os 8 cargos básicos da escola.</p>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {cargosRH.map((cargo) => (
                 <div key={cargo.id} className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs flex flex-col justify-between hover:border-indigo-300 transition">
@@ -1885,27 +2734,41 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700">
                         {cargo.department}
                       </span>
-                      {onDeleteCargoRH && (
-                        <button
-                          onClick={() => {
-                            setConfirmState({
-                              open: true,
-                              title: 'Remover cargo',
-                              message: `Deseja remover o cargo "${cargo.title}"?`,
-                              confirmLabel: 'Remover',
-                              variant: 'danger',
-                              onConfirm: () => {
-                                onDeleteCargoRH(cargo.id);
-                                toast.success('Cargo removido da estrutura.');
-                                setConfirmState((prev) => ({ ...prev, open: false }));
-                              },
-                            });
-                          }}
-                          className="text-slate-400 hover:text-rose-600"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {onUpdateCargoRH && (
+                          <button
+                            type="button"
+                            onClick={() => openEditCargoModal(cargo)}
+                            title="Editar cargo"
+                            className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {onDeleteCargoRH && (
+                          <button
+                            type="button"
+                            title="Excluir cargo"
+                            onClick={() => {
+                              setConfirmState({
+                                open: true,
+                                title: 'Remover cargo',
+                                message: `Deseja remover o cargo "${cargo.title}"?`,
+                                confirmLabel: 'Remover',
+                                variant: 'danger',
+                                onConfirm: () => {
+                                  onDeleteCargoRH(cargo.id);
+                                  toast.success('Cargo removido da estrutura.');
+                                  setConfirmState((prev) => ({ ...prev, open: false }));
+                                },
+                              });
+                            }}
+                            className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <h4 className="font-bold text-slate-900 text-sm mt-2">{cargo.title}</h4>
@@ -1923,35 +2786,56 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                   <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
                     <span className="text-slate-500 font-medium">Remuneração Base:</span>
                     <span className="font-bold text-slate-900">
-                      {cargo.rateType === 'hora'
-                        ? `R$ ${cargo.suggestedSalaryOrRate?.toFixed(2)}/hora`
-                        : `R$ ${cargo.suggestedSalaryOrRate?.toFixed(2)}/mês`}
+                      {cargo.suggestedSalaryOrRate && cargo.suggestedSalaryOrRate > 0
+                        ? cargo.rateType === 'hora'
+                          ? `R$ ${cargo.suggestedSalaryOrRate.toFixed(2)}/hora`
+                          : cargo.rateType === 'diaria'
+                          ? `R$ ${cargo.suggestedSalaryOrRate.toFixed(2)}/diária`
+                          : `R$ ${cargo.suggestedSalaryOrRate.toFixed(2)}/mês`
+                        : 'A definir'}
                     </span>
                   </div>
                 </div>
               ))}
             </div>
+            )}
           </div>
         )}
       </div>
 
       {/* MODAL 1: CADASTRAR OU EDITAR COLABORADOR COM UPLOAD E CÂMERA */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-4 my-8">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="font-bold text-slate-900 text-lg flex items-center gap-2">
-                <UserCheck className="w-5 h-5 text-indigo-600" />
-                <span>{editingColab ? 'Editar Colaborador(a)' : 'Cadastrar Novo Colaborador no Time'}</span>
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAddModal(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-2 sm:p-4"
+        >
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-2xl w-full max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col shadow-2xl overflow-hidden">
+            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-100 px-4 sm:px-6 py-3.5 sm:py-4 bg-white">
+              <h3 className="font-bold text-slate-900 text-sm sm:text-lg flex items-center gap-2 min-w-0">
+                <UserCheck className="w-5 h-5 text-indigo-600 shrink-0" />
+                <span className="truncate">
+                  {editingColab ? 'Editar Colaborador(a)' : 'Cadastrar Novo Colaborador no Time'}
+                </span>
               </h3>
-              <button onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-600">
+              <button
+                type="button"
+                onClick={() => setShowAddModal(false)}
+                aria-label="Fechar modal"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition shrink-0"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveColaborador} className="space-y-4 text-xs">
+            <form
+              onSubmit={handleSaveColaborador}
+              className="flex-1 min-h-0 flex flex-col text-xs overflow-hidden"
+            >
+              <div className="flex-1 min-h-0 overflow-y-auto subtle-scrollbar px-4 sm:px-6 py-4 space-y-4">
               {/* Seção de Foto do Colaborador (Upload do PC ou Tirar pela Câmera) */}
-              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 flex flex-col sm:flex-row items-center gap-4">
+              <div className="p-3.5 sm:p-4 bg-slate-50 rounded-2xl border border-slate-200 flex flex-col sm:flex-row items-center gap-3.5 sm:gap-4">
                 <div className="relative shrink-0">
                   <ResolvedImage
                     src={avatar}
@@ -2073,71 +2957,24 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 </div>
               </div>
 
-              {/* Cargo e Departamento */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Cargo / Função *</label>
-                  <input
-                    type="text"
-                    list="cargos-list"
-                    required
-                    placeholder="Escolha ou digite o cargo..."
-                    value={jobTitle}
-                    onChange={(e) => setJobTitle(e.target.value)}
-                    className="w-full border border-slate-300 rounded-xl p-2.5"
-                  />
-                  <datalist id="cargos-list">
-                    {cargosRH.map((c) => (
-                      <option key={c.id} value={c.title} />
-                    ))}
-                    <option value="Faxineiro / Auxiliar de Limpeza" />
-                    <option value="Freelancer em Docência" />
-                    <option value="Professor de Idiomas" />
-                    <option value="Secretária Geral" />
-                  </datalist>
-                </div>
+              {/* Funções Acumuladas, Remuneração Separada + Unificada e Controle de Ponto */}
+              <ColaboradorFuncoesEditor
+                funcoes={funcoes}
+                onChangeFuncoes={setFuncoes}
+                pontoEnabled={pontoEnabled}
+                onChangePontoEnabled={setPontoEnabled}
+                cargosRH={cargosRH}
+                allowPrivilegedRoles={isSchoolManagerRole(currentUser.role)}
+              />
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Departamento *</label>
-                  <select
-                    value={department}
-                    onChange={(e) => setDepartment(e.target.value as any)}
-                    className="w-full border border-slate-300 rounded-xl p-2.5"
-                  >
-                    <option value="Pedagógico">Pedagógico</option>
-                    <option value="Comercial">Comercial</option>
-                    <option value="Secretaria">Secretaria</option>
-                    <option value="Financeiro">Financeiro</option>
-                    <option value="Direção">Direção</option>
-                    <option value="Marketing">Marketing</option>
-                    <option value="Operacional & Manutenção">Operacional & Limpeza / Faxina</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Modelo de Contrato *</label>
-                  <select
-                    value={contractType}
-                    onChange={(e) => setContractType(e.target.value as any)}
-                    className="w-full border border-slate-300 rounded-xl p-2.5"
-                  >
-                    <option value="CLT">CLT (Mensalista)</option>
-                    <option value="PJ">PJ (Prestador)</option>
-                    <option value="Horista">Horista (Professor)</option>
-                    <option value="Freelancer">Freelancer (Por Demanda)</option>
-                    <option value="Estágio">Estágio</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Pagamento e Vencimento */}
+              {/* Pagamento, PIX e Status */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 bg-slate-50 rounded-2xl border border-slate-200">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Dia de Fechamento / Pgto *</label>
                   <select
                     value={paymentDay}
                     onChange={(e) => setPaymentDay(e.target.value as any)}
-                    className="w-full border border-slate-300 rounded-xl p-2.5 font-bold text-indigo-700"
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-bold text-indigo-700 bg-white"
                   >
                     <option value="5º dia útil">5º dia útil (Padrão)</option>
                     <option value="01">Dia 01</option>
@@ -2149,37 +2986,13 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Valor Hora-Aula (R$/h)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder="Ex: 50.00"
-                    value={hourlyRate}
-                    onChange={(e) => setHourlyRate(e.target.value)}
-                    className="w-full border border-slate-300 rounded-xl p-2.5"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Salário Mensal Fixo (R$)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder="Ex: 2800.00"
-                    value={baseSalary}
-                    onChange={(e) => setBaseSalary(e.target.value)}
-                    className="w-full border border-slate-300 rounded-xl p-2.5"
-                  />
-                </div>
-
-                <div className="sm:col-span-2">
                   <label className="block font-semibold text-slate-700 mb-1">Chave PIX para Honorários</label>
                   <input
                     type="text"
-                    placeholder="CPF, E-mail ou Telefone para pagamento..."
+                    placeholder="CPF, E-mail ou Telefone..."
                     value={pixKey}
                     onChange={(e) => setPixKey(e.target.value)}
-                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono"
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono bg-white"
                   />
                 </div>
 
@@ -2188,7 +3001,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                   <select
                     value={status}
                     onChange={(e) => setStatus(e.target.value as any)}
-                    className="w-full border border-slate-300 rounded-xl p-2.5"
+                    className="w-full border border-slate-300 rounded-xl p-2.5 bg-white"
                   >
                     <option value="Ativo">Ativo</option>
                     <option value="Férias">Férias</option>
@@ -2282,17 +3095,116 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 />
               </div>
 
-              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
+              {!editingColab && canManageAuth && (
+                <div className="p-3.5 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-2.5">
+                  <div className="flex items-center gap-1.5 font-bold text-indigo-950">
+                    <KeyRound className="w-4 h-4 text-indigo-600 shrink-0" />
+                    <span>Acesso ao Sistema (Login = Nome do Colaborador)</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setColabAccessMode('none')}
+                      className={`p-2 rounded-xl border font-bold text-left transition ${
+                        colabAccessMode === 'none'
+                          ? 'bg-white border-indigo-500 text-slate-900 shadow-2xs'
+                          : 'bg-white/60 border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      Só ficha RH
+                      <span className="block font-normal text-[10px] text-slate-500">
+                        Defino a senha depois
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setColabAccessMode('define_now')}
+                      className={`p-2 rounded-xl border font-bold text-left transition ${
+                        colabAccessMode === 'define_now'
+                          ? 'bg-white border-indigo-500 text-indigo-900 shadow-2xs'
+                          : 'bg-white/60 border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      Definir senha agora
+                      <span className="block font-normal text-[10px] text-slate-500">
+                        Já libera o acesso
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setColabAccessMode('first_access')}
+                      className={`p-2 rounded-xl border font-bold text-left transition ${
+                        colabAccessMode === 'first_access'
+                          ? 'bg-white border-amber-500 text-amber-900 shadow-2xs'
+                          : 'bg-white/60 border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      Define no 1º acesso
+                      <span className="block font-normal text-[10px] text-slate-500">
+                        Com minha aprovação
+                      </span>
+                    </button>
+                  </div>
+                  {colabAccessMode === 'define_now' && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-semibold text-slate-700">
+                          Senha inicial (mín. 6 caracteres)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setColabPassword(generateStrongPassword(10));
+                            setShowColabPassword(true);
+                          }}
+                          className="text-[11px] font-bold text-indigo-700 hover:underline"
+                        >
+                          Gerar senha forte
+                        </button>
+                      </div>
+                      <div className="relative">
+                        <input
+                          type={showColabPassword ? 'text' : 'password'}
+                          value={colabPassword}
+                          onChange={(e) => setColabPassword(e.target.value)}
+                          placeholder="Digite ou gere a senha"
+                          className="w-full px-3 py-2 pr-9 bg-white border border-slate-300 rounded-xl font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowColabPassword((v) => !v)}
+                          className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600"
+                        >
+                          {showColabPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {colabAccessMode === 'first_access' && (
+                    <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">
+                      O colaborador poderá clicar em <strong>&quot;1º acesso / definir senha&quot;</strong> na tela de login usando o nome <strong>{name || 'cadastrado'}</strong>. A senha só entra em vigor após você aprovar.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              </div>
+
+              <div className="shrink-0 px-4 sm:px-6 py-3 sm:py-3.5 border-t border-slate-200 bg-slate-50/90 flex flex-wrap justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowAddModal(false)}
-                  className="px-4 py-2 border border-slate-300 rounded-xl text-slate-700 font-medium"
+                  className="px-4 py-2 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl text-slate-700 font-medium transition"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-xs"
+                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-xs transition"
                 >
                   {editingColab ? 'Salvar Alterações' : 'Cadastrar no Time'}
                 </button>
@@ -2304,8 +3216,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
 
       {/* MODAL CÂMERA AO VIVO */}
       {showCameraModal && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
-          <div className="bg-slate-900 text-white rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-800">
+        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 backdrop-blur-md p-2 sm:p-4">
+          <div className="bg-slate-900 text-white rounded-2xl sm:rounded-3xl max-w-md w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto subtle-scrollbar p-4 sm:p-5 space-y-4 shadow-2xl border border-slate-800">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-sm flex items-center gap-2">
                 <Camera className="w-4 h-4 text-cyan-400" />
@@ -2360,8 +3272,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
 
       {/* MODAL 2: AJUSTAR PONTO GESTOR (DESCONTAR SAÍDA ANTECIPADA) */}
       {adjustingPonto && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-2 sm:p-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-lg w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto subtle-scrollbar p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center space-x-2 text-amber-600">
                 <ShieldCheck className="w-5 h-5" />
@@ -2455,8 +3367,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
 
       {/* MODAL 3: INICIAR PAUSA JUSTIFICADA */}
       {pausaPontoTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-2 sm:p-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-md w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto subtle-scrollbar p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center space-x-2 text-indigo-600">
                 <Coffee className="w-5 h-5" />
@@ -2521,14 +3433,23 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
 
       {/* MODAL 4: NOVO CARGO DINÂMICO */}
       {showCargoModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-2 sm:p-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-lg w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto subtle-scrollbar p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center space-x-2 text-indigo-600">
                 <Briefcase className="w-5 h-5" />
-                <h3 className="font-bold text-slate-900 text-base">Adicionar Novo Cargo na Escola</h3>
+                <h3 className="font-bold text-slate-900 text-base">
+                  {editingCargoId ? 'Editar Cargo da Escola' : 'Adicionar Novo Cargo na Escola'}
+                </h3>
               </div>
-              <button onClick={() => setShowCargoModal(false)} className="text-slate-400 hover:text-slate-600">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCargoModal(false);
+                  setEditingCargoId(null);
+                }}
+                className="text-slate-400 hover:text-slate-600"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -2633,7 +3554,10 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
               <div className="pt-2 border-t border-slate-200 flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowCargoModal(false)}
+                  onClick={() => {
+                    setShowCargoModal(false);
+                    setEditingCargoId(null);
+                  }}
                   className="px-4 py-2 border border-slate-300 rounded-xl text-slate-700 font-medium"
                 >
                   Cancelar
@@ -2642,7 +3566,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                   type="submit"
                   className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-xs"
                 >
-                  Salvar Cargo
+                  {editingCargoId ? 'Salvar Alterações' : 'Salvar Cargo'}
                 </button>
               </div>
             </form>
@@ -2652,8 +3576,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
 
       {/* MODAL 5: REGISTRAR PONTO MANUAL */}
       {showManualPontoModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-2 sm:p-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-lg w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto subtle-scrollbar p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center space-x-2 text-indigo-600">
                 <Clock className="w-5 h-5" />
@@ -2774,8 +3698,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
 
       {/* MODAL 6: REGISTRAR OCORRÊNCIA / FALTA */}
       {showAddOcModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-2 sm:p-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-lg w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto subtle-scrollbar p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center space-x-2 text-rose-600">
                 <AlertTriangle className="w-5 h-5" />
@@ -2924,6 +3848,49 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
           schoolInfo={schoolInfo}
           mesAno={fechamentoMes}
           onClose={() => setReciboTargetColab(null)}
+        />
+      )}
+
+      {/* MODAL 8: DEFINIR / REDEFINIR SENHA DO COLABORADOR */}
+      {passwordModalTarget && (
+        <UserPasswordModal
+          target={passwordModalTarget}
+          schoolName={schoolInfo.name}
+          isSelf={Boolean(
+            currentUserId && passwordModalTarget.existingAccount?.id === currentUserId
+          )}
+          onClose={() => setPasswordModalTarget(null)}
+          onSaved={({ user, userAccounts: nextAccounts, message }) => {
+            onUpdateAuthCollections?.({ userAccounts: nextAccounts });
+            if (passwordModalTarget.colaboradorId && user?.id) {
+              onUpdateColaborador(passwordModalTarget.colaboradorId, {
+                userProfileId: user.id,
+              });
+            }
+            toast.success(message);
+          }}
+        />
+      )}
+
+      {/* MODAL 9: ENVIAR LINK DE CADASTRO COMPLETO DO COLABORADOR */}
+      {inviteModalOpen && (
+        <ColaboradorInviteModal
+          schoolName={schoolInfo.name}
+          currentUserRole={currentUser.role}
+          inviteLinks={inviteLinks}
+          targetColaborador={inviteModalColab}
+          onClose={() => {
+            setInviteModalOpen(false);
+            setInviteModalColab(null);
+          }}
+          onInvitesUpdated={(nextInvites) =>
+            onUpdateAuthCollections?.({ inviteLinks: nextInvites })
+          }
+          onNotify={(msg, type) => {
+            if (type === 'error') toast.error(msg);
+            else if (type === 'info') toast.info(msg);
+            else toast.success(msg);
+          }}
         />
       )}
 

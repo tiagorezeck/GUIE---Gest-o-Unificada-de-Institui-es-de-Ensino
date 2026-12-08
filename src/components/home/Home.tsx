@@ -123,8 +123,8 @@ export const Home: React.FC<Props> = ({
         <div className="absolute right-0 top-0 -mt-10 -mr-10 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl pointer-events-none" />
       </div>
 
-      {/* Pending First-Access Approvals Banner (Admin Only) */}
-      {currentUser.role === 'master' && pendingUsersCount > 0 && onOpenAccessManagement && (
+      {/* Pending First-Access Approvals Banner (Admin, Sócio & Diretor) */}
+      {(currentUser.role === 'master' || currentUser.role === 'socio' || currentUser.role === 'diretor') && pendingUsersCount > 0 && onOpenAccessManagement && (
         <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start sm:items-center gap-3">
             <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />

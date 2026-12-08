@@ -16,14 +16,45 @@ import { extractSessionToken, getSessionSigningKey } from './_sessionUtils.js';
 
 type UserRole =
   | 'master'
+  | 'socio'
+  | 'diretor'
   | 'secretaria'
   | 'comercial'
   | 'marketing'
   | 'professor'
+  | 'instrutor'
+  | 'limpeza'
+  | 'freelancer'
   | 'aluno'
   | 'familia';
 
 type AccountStatus = 'pendente' | 'ativo' | 'bloqueado' | 'rejeitado';
+
+type ColabDepartment =
+  | 'Pedagógico'
+  | 'Comercial'
+  | 'Secretaria'
+  | 'Financeiro'
+  | 'Direção'
+  | 'Marketing'
+  | 'Operacional & Manutenção'
+  | 'Geral';
+
+type ColabContractType = 'CLT' | 'PJ' | 'Horista' | 'Freelancer' | 'Estágio';
+
+interface PendingColaboradorData {
+  cpf?: string;
+  rg?: string;
+  birthDate?: string;
+  jobTitle?: string;
+  department?: ColabDepartment;
+  contractType?: ColabContractType;
+  pixKey?: string;
+  bankInfo?: string;
+  signatureDataUrl?: string;
+  notes?: string;
+  secondaryRoles?: UserRole[];
+}
 
 interface StoredAccount {
   id: string;
@@ -31,6 +62,7 @@ interface StoredAccount {
   email: string;
   phone?: string;
   role: UserRole;
+  secondaryRoles?: UserRole[];
   requestedRole?: UserRole;
   status: AccountStatus;
   avatar?: string;
@@ -45,13 +77,22 @@ interface StoredAccount {
   approvedBy?: string;
   isDefaultAdmin?: boolean;
   needsSetup?: boolean;
+  hasPassword?: boolean;
+  allowFirstAccessPassword?: boolean;
+  passwordPendingApproval?: boolean;
+  passwordRequestedAt?: string;
+  pendingColaboradorData?: PendingColaboradorData;
 }
 
 interface StoredInviteLink {
   id: string;
   code: string;
   label: string;
+  inviteType?: 'acesso_simples' | 'colaborador_completo';
   defaultRole: UserRole;
+  defaultJobTitle?: string;
+  defaultDepartment?: ColabDepartment;
+  targetColaboradorId?: string;
   allowRoleSelection: boolean;
   requiresApproval: boolean;
   createdBy: string;
@@ -86,6 +127,8 @@ interface StoredCredentialEntry {
   email: string;
   passwordHash: string;
   updatedAt: string;
+  pendingPasswordHash?: string;
+  pendingUpdatedAt?: string;
 }
 
 interface AuthStoreData {
@@ -106,11 +149,71 @@ const ALLOWED_PUBLIC_ROLES: UserRole[] = [
   'aluno',
   'familia',
   'professor',
+  'instrutor',
   'secretaria',
   'comercial',
   'marketing',
+  'limpeza',
+  'freelancer',
 ];
-const ALL_ROLES: UserRole[] = ['master', ...ALLOWED_PUBLIC_ROLES];
+const ALL_ROLES: UserRole[] = ['master', 'socio', 'diretor', ...ALLOWED_PUBLIC_ROLES];
+
+function canManageSchoolUsers(role?: string | null): boolean {
+  return role === 'master' || role === 'socio' || role === 'diretor';
+}
+
+function sanitizeSecondaryRoles(
+  raw: unknown,
+  primaryRole: UserRole,
+  options?: { allowPrivileged?: boolean; existingAllowed?: UserRole[]; staffOnly?: boolean }
+): UserRole[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const existingSet = new Set(options?.existingAllowed || []);
+  const out: UserRole[] = [];
+  const seen = new Set<UserRole>([primaryRole]);
+  for (const item of raw) {
+    const r = String(item || '').trim() as UserRole;
+    if (!r || seen.has(r) || r === 'master') continue;
+    if (!ALL_ROLES.includes(r)) continue;
+    if (options?.staffOnly && (r === 'aluno' || r === 'familia')) continue;
+    const isPriv = r === 'socio' || r === 'diretor';
+    if (isPriv && !options?.allowPrivileged && !existingSet.has(r)) continue;
+    seen.add(r);
+    out.push(r);
+    if (out.length >= 8) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+const SYSTEM_LOGO_AVATAR = '/icon.svg';
+const LEGACY_PLACEHOLDER_AVATARS = new Set([
+  'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=100&h=100&fit=crop&crop=faces',
+  'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=100&h=100&fit=crop&crop=faces',
+  'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=100&h=100&fit=crop&crop=faces',
+  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces',
+  'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=100&h=100&fit=crop&crop=faces',
+  'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=100&h=100&fit=crop&crop=faces',
+  'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=100&h=100&fit=crop&crop=faces',
+]);
+
+function sanitizeAvatarInput(raw: unknown): { valid: boolean; value: string } {
+  const str = String(raw ?? '').trim();
+  if (!str) return { valid: true, value: '' };
+  if (str.length > 600_000) return { valid: false, value: '' };
+  if (str === SYSTEM_LOGO_AVATAR) return { valid: true, value: str };
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(str)) {
+    return { valid: true, value: str };
+  }
+  try {
+    const u = new URL(str);
+    if (u.protocol === 'https:' || u.protocol === 'http:') {
+      return { valid: true, value: str };
+    }
+  } catch {
+    // invalid URL
+  }
+  return { valid: false, value: '' };
+}
 
 const g = globalThis as any;
 if (!g.__learnupAuthStore) {
@@ -119,6 +222,71 @@ if (!g.__learnupAuthStore) {
 
 function getSigningKey(): string {
   return getSessionSigningKey();
+}
+
+const ALLOWED_DEPARTMENTS: ColabDepartment[] = [
+  'Pedagógico',
+  'Comercial',
+  'Secretaria',
+  'Financeiro',
+  'Direção',
+  'Marketing',
+  'Operacional & Manutenção',
+  'Geral',
+];
+
+const ALLOWED_CONTRACT_TYPES: ColabContractType[] = [
+  'CLT',
+  'PJ',
+  'Horista',
+  'Freelancer',
+  'Estágio',
+];
+
+function sanitizeSignatureInput(raw: unknown): { valid: boolean; value: string } {
+  const str = String(raw ?? '').trim();
+  if (!str) return { valid: true, value: '' };
+  if (str.length > 400_000) return { valid: false, value: '' };
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(str)) {
+    return { valid: true, value: str };
+  }
+  return { valid: false, value: '' };
+}
+
+function sanitizePendingColaboradorData(raw: any): {
+  valid: boolean;
+  error?: string;
+  value?: PendingColaboradorData;
+} {
+  if (!raw || typeof raw !== 'object') return { valid: true, value: undefined };
+  const sigCheck = sanitizeSignatureInput(raw.signatureDataUrl);
+  if (!sigCheck.valid) {
+    return {
+      valid: false,
+      error: 'Assinatura digital inválida ou muito grande (máx. 300 KB).',
+    };
+  }
+  const rawDept = String(raw.department || '').trim() as ColabDepartment;
+  const rawContract = String(raw.contractType || '').trim() as ColabContractType;
+  const cleaned: PendingColaboradorData = {
+    cpf: String(raw.cpf || '').trim().slice(0, 20) || undefined,
+    rg: String(raw.rg || '').trim().slice(0, 24) || undefined,
+    birthDate: /^\d{4}-\d{2}-\d{2}$/.test(String(raw.birthDate || '').trim())
+      ? String(raw.birthDate).trim()
+      : undefined,
+    jobTitle: String(raw.jobTitle || '').trim().replace(/\s+/g, ' ').slice(0, 80) || undefined,
+    department: ALLOWED_DEPARTMENTS.includes(rawDept) ? rawDept : undefined,
+    contractType: ALLOWED_CONTRACT_TYPES.includes(rawContract) ? rawContract : undefined,
+    pixKey: String(raw.pixKey || '').trim().slice(0, 120) || undefined,
+    bankInfo: String(raw.bankInfo || '').trim().slice(0, 180) || undefined,
+    signatureDataUrl: sigCheck.value || undefined,
+    notes: String(raw.notes || '').trim().slice(0, 500) || undefined,
+    secondaryRoles: sanitizeSecondaryRoles(raw.secondaryRoles, 'master', {
+      allowPrivileged: false,
+      staffOnly: true,
+    }),
+  };
+  return { valid: true, value: cleaned };
 }
 
 function normalizeEmail(email: string): string {
@@ -132,8 +300,71 @@ function normalizeName(name: string): string {
     .toLowerCase();
 }
 
+function normalizeNameLoose(name: string): string {
+  return normalizeName(name)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function isWeakDefaultPassword(password: string): boolean {
+  const lowered = password.trim().toLowerCase();
+  return lowered === 'admin' || lowered === '123456' || lowered === '12345678';
+}
+
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+}
+
+// Lightweight per-IP in-memory rate limiter for public auth actions
+if (!g.__learnupAuthRateMap) {
+  g.__learnupAuthRateMap = new Map<string, number[]>();
+}
+
+function getClientIp(req: any): string {
+  const xf = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+  return xf || String(req.socket?.remoteAddress || 'unknown');
+}
+
+function checkPublicRateLimit(
+  req: any,
+  bucket: string,
+  maxRequests = 20,
+  windowMs = 10 * 60 * 1000
+): boolean {
+  const map: Map<string, number[]> = g.__learnupAuthRateMap;
+  const key = `${bucket}:${getClientIp(req)}`;
+  const now = Date.now();
+  const prev = (map.get(key) || []).filter((ts) => now - ts < windowMs);
+  if (prev.length >= maxRequests) {
+    map.set(key, prev);
+    return false;
+  }
+  prev.push(now);
+  map.set(key, prev);
+  if (map.size > 2000) {
+    const firstKey = map.keys().next().value;
+    if (firstKey) map.delete(firstKey);
+  }
+  return true;
+}
+
+function findAccountsByIdentifier(store: AuthStoreData, rawIdentifier: string): StoredAccount[] {
+  const normName = normalizeName(rawIdentifier);
+  const looseName = normalizeNameLoose(rawIdentifier);
+  const normEmail = normalizeEmail(rawIdentifier);
+
+  const exact = store.userAccounts.filter((u) => {
+    if (isPlaceholderAdmin(u)) return false;
+    if (normalizeName(u.name) === normName) return true;
+    if (u.email && normEmail && normalizeEmail(u.email) === normEmail) return true;
+    return false;
+  });
+  if (exact.length > 0) return exact;
+
+  return store.userAccounts.filter((u) => {
+    if (isPlaceholderAdmin(u)) return false;
+    return normalizeNameLoose(u.name) === looseName;
+  });
 }
 
 function findCredentialForAccount(
@@ -221,16 +452,14 @@ function verifyWebAuthnChallenge(token: string): {
 }
 
 function defaultAvatarForRole(role: UserRole): string {
-  const map: Record<UserRole, string> = {
-    master: 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=100&h=100&fit=crop&crop=faces',
-    secretaria: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=100&h=100&fit=crop&crop=faces',
-    comercial: 'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=100&h=100&fit=crop&crop=faces',
-    marketing: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces',
-    professor: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=100&h=100&fit=crop&crop=faces',
-    aluno: 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=100&h=100&fit=crop&crop=faces',
-    familia: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=100&h=100&fit=crop&crop=faces',
-  };
-  return map[role] || map.aluno;
+  return role === 'master' ? SYSTEM_LOGO_AVATAR : '';
+}
+
+function resolvePublicAvatar(role: UserRole, storedAvatar?: string): string {
+  if (role === 'master') return SYSTEM_LOGO_AVATAR;
+  const trimmed = String(storedAvatar || '').trim();
+  if (!trimmed || LEGACY_PLACEHOLDER_AVATARS.has(trimmed)) return '';
+  return trimmed;
 }
 
 async function hashPassword(password: string): Promise<string> {
@@ -538,24 +767,47 @@ function hasRealConfiguredAdmin(store: AuthStoreData): boolean {
   );
 }
 
-function sanitizeAccount(acc: StoredAccount): StoredAccount {
+function sanitizeAccount(
+  acc: StoredAccount,
+  options?: { store?: AuthStoreData; includeSensitivePending?: boolean }
+): StoredAccount {
   const { ...copy } = acc;
   delete (copy as any).passwordHash;
+  delete (copy as any).pendingPasswordHash;
   const needsSetup = isPlaceholderAdmin(acc);
+  const cred = options?.store ? findCredentialForAccount(options.store, acc) : undefined;
+  const hasPassword = options?.store ? Boolean(cred?.passwordHash) : acc.hasPassword;
+  const passwordPendingApproval = options?.store
+    ? Boolean(acc.passwordPendingApproval || cred?.pendingPasswordHash)
+    : Boolean(acc.passwordPendingApproval);
+
+  if (!options?.includeSensitivePending) {
+    delete copy.pendingColaboradorData;
+  }
+
   return {
     ...copy,
-    avatar: copy.avatar || defaultAvatarForRole(copy.role),
-    ...(needsSetup ? { needsSetup: true } : { needsSetup: false }),
+    avatar: resolvePublicAvatar(copy.role, copy.avatar),
+    needsSetup,
+    ...(hasPassword !== undefined ? { hasPassword } : {}),
+    allowFirstAccessPassword: Boolean(acc.allowFirstAccessPassword),
+    passwordPendingApproval,
   };
+}
+
+function sanitizeManagedAccounts(store: AuthStoreData): StoredAccount[] {
+  return store.userAccounts.map((u) =>
+    sanitizeAccount(u, { store, includeSensitivePending: true })
+  );
 }
 
 function mergeAccountArrays(primary: StoredAccount[], secondary: StoredAccount[]): StoredAccount[] {
   const byId = new Map<string, StoredAccount>();
   for (const acc of secondary) {
-    if (acc?.id) byId.set(acc.id, sanitizeAccount(acc));
+    if (acc?.id) byId.set(acc.id, sanitizeAccount(acc, { includeSensitivePending: true }));
   }
   for (const acc of primary) {
-    if (acc?.id) byId.set(acc.id, sanitizeAccount(acc));
+    if (acc?.id) byId.set(acc.id, sanitizeAccount(acc, { includeSensitivePending: true }));
   }
   return Array.from(byId.values());
 }
@@ -646,6 +898,42 @@ async function loadAuthState(options?: {
       }
     }
 
+    // Se o Google Drive passou por um reset total (resetAt) e está sem usuários/credenciais,
+    // descarta contas locais antigas anteriores ao reset para nunca ressuscitá-las.
+    const driveResetAtRaw = driveData?._meta?.resetAt ? String(driveData._meta.resetAt) : '';
+    const driveResetMs = driveResetAtRaw ? new Date(driveResetAtRaw).getTime() : 0;
+    const driveWasWipedClean =
+      Number.isFinite(driveResetMs) &&
+      driveResetMs > 0 &&
+      driveUsers.length === 0 &&
+      Object.keys(rawDriveCreds).length === 0;
+
+    if (driveWasWipedClean) {
+      const freshLocalUsers = (local.userAccounts || []).filter((u) => {
+        const createdMs = u?.createdAt ? new Date(u.createdAt).getTime() : 0;
+        return Number.isFinite(createdMs) && createdMs > driveResetMs;
+      });
+      const freshIds = new Set(freshLocalUsers.map((u) => u.id));
+      const freshCreds: AuthStoreData['credentials'] = {};
+      for (const [k, v] of Object.entries(local.credentials || {})) {
+        if (freshIds.has(k) || (v?.userId && freshIds.has(v.userId))) {
+          freshCreds[k] = v;
+        }
+      }
+      const cleanMerged: AuthStoreData = {
+        userAccounts: freshLocalUsers,
+        inviteLinks: (local.inviteLinks || []).filter((inv) => {
+          const createdMs = inv?.createdAt ? new Date(inv.createdAt).getTime() : 0;
+          return Number.isFinite(createdMs) && createdMs > driveResetMs;
+        }),
+        credentials: freshCreds,
+        deviceTokens: (local.deviceTokens || []).filter((dt) => freshIds.has(dt.userId)),
+        passkeys: (local.passkeys || []).filter((pk) => freshIds.has(pk.userId)),
+      };
+      writeLocalAuthFile(cleanMerged);
+      return { store: cleanMerged, driveDbSnapshot: driveData, driveUrl };
+    }
+
     const merged: AuthStoreData = {
       userAccounts: mergeAccountArrays(driveUsers, local.userAccounts),
       inviteLinks: mergeInviteArrays(driveInvites, local.inviteLinks),
@@ -691,7 +979,7 @@ async function persistAuthState(params: {
 
     const nextSnapshot: Record<string, any> = {
       ...baseSnapshot,
-      userAccounts: params.nextStore.userAccounts.map(sanitizeAccount),
+      userAccounts: sanitizeManagedAccounts(params.nextStore),
       inviteLinks: params.nextStore.inviteLinks,
     };
 
@@ -775,7 +1063,11 @@ export default async function handler(req: any, res: any) {
             inviteMeta = {
               code: found.code,
               label: found.label,
+              inviteType: found.inviteType || 'acesso_simples',
               defaultRole: found.defaultRole,
+              defaultJobTitle: found.defaultJobTitle || undefined,
+              defaultDepartment: found.defaultDepartment || undefined,
+              hasTargetColaborador: Boolean(found.targetColaboradorId),
               allowRoleSelection: found.allowRoleSelection,
               requiresApproval: found.requiresApproval,
             };
@@ -790,7 +1082,7 @@ export default async function handler(req: any, res: any) {
             name: deviceMatch.account.name,
             email: deviceMatch.account.email,
             role: deviceMatch.account.role,
-            avatar: deviceMatch.account.avatar || defaultAvatarForRole(deviceMatch.account.role),
+            avatar: resolvePublicAvatar(deviceMatch.account.role, deviceMatch.account.avatar),
           }
         : null;
 
@@ -862,16 +1154,16 @@ export default async function handler(req: any, res: any) {
         });
       }
 
-      const safeUser = sanitizeAccount(account);
+      const safeUser = sanitizeAccount(account, { store });
       return res.status(200).json({
         status: 'success',
         authenticated: true,
         token: activeSessionToken,
         user: safeUser,
         needsAdminSetup: Boolean(safeUser.needsSetup),
-        ...(account.role === 'master'
+        ...(canManageSchoolUsers(account.role)
           ? {
-              userAccounts: store.userAccounts.map(sanitizeAccount),
+              userAccounts: sanitizeManagedAccounts(store),
               inviteLinks: store.inviteLinks,
             }
           : {}),
@@ -917,10 +1209,10 @@ export default async function handler(req: any, res: any) {
         status: 'success',
         authenticated: true,
         token: sessionToken,
-        user: sanitizeAccount(account),
-        ...(account.role === 'master'
+        user: sanitizeAccount(account, { store }),
+        ...(canManageSchoolUsers(account.role)
           ? {
-              userAccounts: store.userAccounts.map(sanitizeAccount),
+              userAccounts: sanitizeManagedAccounts(store),
               inviteLinks: store.inviteLinks,
             }
           : {}),
@@ -968,11 +1260,16 @@ export default async function handler(req: any, res: any) {
       if (!account) {
         const nowIso = new Date().toISOString();
         const roleLabels: Record<UserRole, string> = {
-          master: 'Administrador Geral (Dev)',
+          master: 'Admin do Sistema (Dev)',
+          socio: 'Sócio(a) (Dev)',
+          diretor: 'Diretor(a) (Dev)',
           secretaria: 'Secretaria Escolar (Dev)',
           comercial: 'Consultor Comercial (Dev)',
           marketing: 'Marketing Escolar (Dev)',
           professor: 'Professor(a) (Dev)',
+          instrutor: 'Instrutor(a) (Dev)',
+          limpeza: 'Limpeza / Serviços Gerais (Dev)',
+          freelancer: 'Freelancer (Dev)',
           aluno: 'Aluno(a) (Dev)',
           familia: 'Família / Responsável (Dev)',
         };
@@ -1022,10 +1319,10 @@ export default async function handler(req: any, res: any) {
         status: 'success',
         authenticated: true,
         token: sessionToken,
-        user: sanitizeAccount(account),
-        ...(account.role === 'master'
+        user: sanitizeAccount(account, { store: nextStoreWithDevice }),
+        ...(canManageSchoolUsers(account.role)
           ? {
-              userAccounts: nextStoreWithDevice.userAccounts.map(sanitizeAccount),
+              userAccounts: sanitizeManagedAccounts(nextStoreWithDevice),
               inviteLinks: nextStoreWithDevice.inviteLinks,
             }
           : {}),
@@ -1133,8 +1430,8 @@ export default async function handler(req: any, res: any) {
         status: 'success',
         authenticated: true,
         token,
-        user: sanitizeAccount(adminAccount),
-        userAccounts: nextStoreWithDevice.userAccounts.map(sanitizeAccount),
+        user: sanitizeAccount(adminAccount, { store: nextStoreWithDevice }),
+        userAccounts: sanitizeManagedAccounts(nextStoreWithDevice),
         inviteLinks: nextStoreWithDevice.inviteLinks,
         driveSynced,
         message: 'Administrador Geral criado com sucesso!',
@@ -1264,9 +1561,9 @@ export default async function handler(req: any, res: any) {
         status: 'success',
         authenticated: true,
         token,
-        user: sanitizeAccount(adminAccount),
+        user: sanitizeAccount(adminAccount, { store: nextStoreWithDevice }),
         needsAdminSetup: false,
-        userAccounts: nextStoreWithDevice.userAccounts.map(sanitizeAccount),
+        userAccounts: sanitizeManagedAccounts(nextStoreWithDevice),
         inviteLinks: nextStoreWithDevice.inviteLinks,
         driveSynced,
         message: 'Cadastro do Administrador concluído! O acesso padrão admin/admin foi desativado.',
@@ -1284,27 +1581,50 @@ export default async function handler(req: any, res: any) {
       const accessNotes = String(body.accessNotes || '').trim().slice(0, 300);
       const inviteCode = String(body.inviteCode || '').trim().toUpperCase();
 
+      if (!checkPublicRateLimit(req, 'register', 15, 10 * 60 * 1000)) {
+        return res.status(429).json({
+          status: 'error',
+          message: 'Muitas tentativas seguidas. Aguarde alguns minutos e tente novamente.',
+        });
+      }
+
       if (name.length < 2) {
         return res.status(400).json({ status: 'error', message: 'Informe seu nome completo.' });
       }
       if (email && !isValidEmail(email)) {
         return res.status(400).json({ status: 'error', message: 'Formato de e-mail inválido.' });
       }
-      if (password.length < 6) {
+      if (password.length < 6 || password.length > 128) {
         return res.status(400).json({
           status: 'error',
-          message: 'A senha deve possuir no mínimo 6 caracteres.',
+          message: 'A senha deve possuir entre 6 e 128 caracteres.',
+        });
+      }
+      if (isWeakDefaultPassword(password)) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Por segurança, escolha uma senha diferente da senha padrão.',
         });
       }
 
-      const normName = normalizeName(name);
+      const looseName = normalizeNameLoose(name);
       const duplicateByEmail = email
         ? store.userAccounts.find((u) => u.email && normalizeEmail(u.email) === email)
         : undefined;
-      const duplicateByName = store.userAccounts.find((u) => normalizeName(u.name) === normName);
+      const duplicateByName = store.userAccounts.find(
+        (u) => !isPlaceholderAdmin(u) && normalizeNameLoose(u.name) === looseName
+      );
       const duplicate = duplicateByEmail || duplicateByName;
 
       if (duplicate) {
+        if (duplicate.allowFirstAccessPassword && duplicate.role !== 'master') {
+          return res.status(409).json({
+            status: 'error',
+            code: 'USE_FIRST_ACCESS_PASSWORD',
+            message:
+              'Seu nome já está pré-cadastrado! Clique em "Definir senha (1º acesso)" na tela de login para criar sua senha e enviar para aprovação.',
+          });
+        }
         if (duplicate.status === 'pendente') {
           return res.status(409).json({
             status: 'error',
@@ -1314,7 +1634,7 @@ export default async function handler(req: any, res: any) {
         }
         return res.status(409).json({
           status: 'error',
-          message: 'Já existe uma conta cadastrada com este nome/e-mail. Utilize a tela de login.',
+          message: 'Já existe uma conta cadastrada com este nome/e-mail. Utilize a tela de login ou peça redefinição de senha.',
         });
       }
 
@@ -1401,10 +1721,394 @@ export default async function handler(req: any, res: any) {
       return res.status(201).json({
         status: 'pending_approval',
         code: 'PENDING_APPROVAL',
-        user: sanitizeAccount(newAccount),
+        user: sanitizeAccount(newAccount, { store: nextStore }),
         driveSynced,
         message:
           'Cadastro realizado! Por segurança, seu primeiro acesso precisa ser autorizado por um Administrador ou Gestor antes de entrar.',
+      });
+    }
+
+    // 5B. FIRST-ACCESS OR USER-REQUESTED PASSWORD SETUP (ALWAYS REQUIRES ADMIN APPROVAL)
+    // Stores candidate hash ONLY in pendingPasswordHash — never overwrites an active password!
+    if (action === 'request_first_access_password') {
+      if (!checkPublicRateLimit(req, 'first_access_pwd', 15, 10 * 60 * 1000)) {
+        return res.status(429).json({
+          status: 'error',
+          message: 'Muitas tentativas seguidas. Aguarde alguns minutos e tente novamente.',
+        });
+      }
+
+      const rawIdentifier = String(body.identifier || body.name || body.email || '').trim();
+      const password = String(body.password || '');
+
+      if (rawIdentifier.length < 2) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Informe seu nome completo cadastrado (ou e-mail).',
+        });
+      }
+      if (password.length < 6 || password.length > 128) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'A senha deve possuir entre 6 e 128 caracteres.',
+        });
+      }
+      if (isWeakDefaultPassword(password)) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Por segurança, escolha uma senha diferente da senha padrão.',
+        });
+      }
+
+      const { store, driveDbSnapshot, driveUrl } = await loadAuthState({ targetUrl });
+      const candidates = findAccountsByIdentifier(store, rawIdentifier);
+
+      if (candidates.length === 0) {
+        return res.status(404).json({
+          status: 'error',
+          code: 'ACCOUNT_NOT_FOUND',
+          message:
+            'Não encontramos um usuário pré-cadastrado com este nome. Se ainda não tem cadastro, use a aba "Solicitar Acesso".',
+        });
+      }
+      if (candidates.length > 1) {
+        return res.status(409).json({
+          status: 'error',
+          message:
+            'Mais de um usuário encontrado com este nome. Informe seu nome completo exato ou e-mail.',
+        });
+      }
+
+      const target = candidates[0];
+      if (target.role === 'master') {
+        return res.status(403).json({
+          status: 'error',
+          message:
+            'Por segurança, a senha do Admin do Sistema só pode ser redefinida por um Administrador conectado.',
+        });
+      }
+      if (target.status === 'bloqueado') {
+        return res.status(403).json({
+          status: 'error',
+          code: 'ACCOUNT_BLOCKED',
+          message: 'Este acesso está bloqueado. Procure o Administrador da escola.',
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const pendingHash = await hashPassword(password);
+      const existingCred = findCredentialForAccount(store, target);
+      const hasExistingPassword = Boolean(existingCred?.passwordHash);
+
+      const updatedAccount: StoredAccount = {
+        ...target,
+        status: hasExistingPassword && target.status === 'ativo' ? 'ativo' : 'pendente',
+        passwordPendingApproval: true,
+        passwordRequestedAt: nowIso,
+      };
+
+      const nextCredentials: AuthStoreData['credentials'] = {
+        ...store.credentials,
+        [target.id]: {
+          userId: target.id,
+          email: target.email || '',
+          passwordHash: existingCred?.passwordHash || '',
+          updatedAt: existingCred?.updatedAt || nowIso,
+          pendingPasswordHash: pendingHash,
+          pendingUpdatedAt: nowIso,
+        },
+      };
+
+      const nextStore: AuthStoreData = {
+        ...store,
+        userAccounts: store.userAccounts.map((u) => (u.id === target.id ? updatedAccount : u)),
+        credentials: nextCredentials,
+      };
+
+      const isFirstAccess = !hasExistingPassword || Boolean(target.allowFirstAccessPassword);
+      const { driveSynced } = await persistAuthState({
+        nextStore,
+        driveUrl,
+        driveDbSnapshot,
+        newNotification: {
+          title: isFirstAccess
+            ? 'Senha de 1º Acesso Aguardando Aprovação'
+            : 'Solicitação de Nova Senha Pendente',
+          message: `${target.name} definiu uma ${
+            isFirstAccess ? 'senha de primeiro acesso' : 'nova senha'
+          } e aguarda sua aprovação em Configurações > Usuários & Links.`,
+          type: 'warning',
+          link: '/configuracoes',
+        },
+      });
+
+      return res.status(200).json({
+        status: 'pending_approval',
+        code: 'PENDING_PASSWORD_APPROVAL',
+        driveSynced,
+        message: isFirstAccess
+          ? `Senha de primeiro acesso enviada para ${target.name}! Assim que o Administrador aceitar, você já poderá entrar usando seu nome e a senha escolhida.`
+          : `Solicitação de nova senha enviada para ${target.name}! Sua senha atual continua protegida até o Administrador aprovar a alteração.`,
+      });
+    }
+
+    // 5C. PUBLIC FULL COLLABORATOR SELF-ONBOARDING VIA INVITE LINK (REQUIRES ADMIN APPROVAL)
+    if (action === 'register_colaborador') {
+      if (!checkPublicRateLimit(req, 'register_colab', 12, 10 * 60 * 1000)) {
+        return res.status(429).json({
+          status: 'error',
+          message: 'Muitas tentativas seguidas. Aguarde alguns minutos e tente novamente.',
+        });
+      }
+
+      const { store, driveDbSnapshot, driveUrl } = await loadAuthState({ targetUrl });
+      const inviteCode = String(body.inviteCode || '').trim().toUpperCase();
+      if (!inviteCode) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Link de convite obrigatório para cadastro completo de colaborador.',
+        });
+      }
+
+      const matchedInvite = store.inviteLinks.find(
+        (i) => i.code.toUpperCase() === inviteCode && i.active
+      );
+      if (!matchedInvite || matchedInvite.inviteType !== 'colaborador_completo') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Este link de cadastro de colaborador é inválido ou foi pausado pelo Administrador.',
+        });
+      }
+      if (
+        matchedInvite.expiresAt &&
+        Date.now() > new Date(matchedInvite.expiresAt).getTime()
+      ) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Este link de cadastro expirou. Solicite um novo link ao Administrador.',
+        });
+      }
+
+      const name = String(body.name || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+      const email = normalizeEmail(body.email || '');
+      const phone = String(body.phone || '').trim().slice(0, 40);
+      const deferPasswordToAdmin = Boolean(body.deferPasswordToAdmin);
+      const password = deferPasswordToAdmin ? '' : String(body.password || '');
+
+      if (name.length < 2) {
+        return res.status(400).json({ status: 'error', message: 'Informe seu nome completo.' });
+      }
+      if (email && !isValidEmail(email)) {
+        return res.status(400).json({ status: 'error', message: 'Formato de e-mail inválido.' });
+      }
+      if (!deferPasswordToAdmin) {
+        if (password.length < 6 || password.length > 128) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'A senha deve possuir entre 6 e 128 caracteres (ou marque para o Admin definir depois).',
+          });
+        }
+        if (isWeakDefaultPassword(password)) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Por segurança, escolha uma senha diferente da senha padrão.',
+          });
+        }
+      }
+
+      const avatarCheck = sanitizeAvatarInput(body.avatar);
+      if (!avatarCheck.valid) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Foto inválida. Envie uma imagem PNG, JPG ou WEBP (máx. 450 KB).',
+        });
+      }
+
+      const colabCheck = sanitizePendingColaboradorData({
+        cpf: body.cpf,
+        rg: body.rg,
+        birthDate: body.birthDate,
+        jobTitle: body.jobTitle || matchedInvite.defaultJobTitle,
+        department: body.department || matchedInvite.defaultDepartment,
+        contractType: body.contractType,
+        pixKey: body.pixKey,
+        bankInfo: body.bankInfo,
+        signatureDataUrl: body.signatureDataUrl,
+        notes: body.notes,
+      });
+      if (!colabCheck.valid) {
+        return res.status(400).json({ status: 'error', message: colabCheck.error });
+      }
+
+      const cpfDigits = String(colabCheck.value?.cpf || '').replace(/\D/g, '');
+      if (cpfDigits.length !== 11) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Informe um CPF válido com 11 dígitos.',
+        });
+      }
+
+      // Role selection with strict anti-escalation: NEVER master; diretor/socio only if invite itself was issued for that role
+      const rawRole = String(body.requestedRole || '').trim() as UserRole;
+      let requestedRole: UserRole =
+        matchedInvite.defaultRole === 'master' ? 'secretaria' : matchedInvite.defaultRole;
+      if (matchedInvite.allowRoleSelection) {
+        if (ALLOWED_PUBLIC_ROLES.includes(rawRole)) {
+          requestedRole = rawRole;
+        } else if (
+          (rawRole === 'diretor' || rawRole === 'socio') &&
+          matchedInvite.defaultRole === rawRole
+        ) {
+          requestedRole = rawRole;
+        }
+      }
+      const requestedSecondaryRoles = sanitizeSecondaryRoles(
+        body.secondaryRoles,
+        requestedRole,
+        { allowPrivileged: false, staffOnly: true }
+      );
+      if (colabCheck.value) {
+        colabCheck.value.secondaryRoles = requestedSecondaryRoles;
+      }
+
+      const nowIso = new Date().toISOString();
+      const nextInvites = store.inviteLinks.map((i) =>
+        i.id === matchedInvite.id ? { ...i, usageCount: (i.usageCount || 0) + 1 } : i
+      );
+
+      // If this invite targets an existing RH collaborator, merge into linked account if one exists
+      const existingTargeted = matchedInvite.targetColaboradorId
+        ? store.userAccounts.find(
+            (u) => u.colaboradorId === matchedInvite.targetColaboradorId && u.role !== 'master'
+          )
+        : undefined;
+
+      const looseName = normalizeNameLoose(name);
+      const duplicateByEmail = email
+        ? store.userAccounts.find(
+            (u) =>
+              u.id !== existingTargeted?.id && u.email && normalizeEmail(u.email) === email
+          )
+        : undefined;
+      const duplicateByName = store.userAccounts.find(
+        (u) =>
+          u.id !== existingTargeted?.id &&
+          !isPlaceholderAdmin(u) &&
+          normalizeNameLoose(u.name) === looseName
+      );
+      const duplicate = duplicateByEmail || duplicateByName;
+
+      if (duplicate) {
+        if (duplicate.status === 'pendente') {
+          return res.status(409).json({
+            status: 'error',
+            code: 'PENDING_APPROVAL',
+            message: 'Este nome ou e-mail já possui um cadastro pendente aguardando aprovação do Administrador.',
+          });
+        }
+        return res.status(409).json({
+          status: 'error',
+          message: 'Já existe uma conta cadastrada com este nome ou e-mail.',
+        });
+      }
+
+      const pendingHash = password ? await hashPassword(password) : '';
+      let savedAccount: StoredAccount;
+      const nextCredentials: AuthStoreData['credentials'] = { ...store.credentials };
+
+      if (existingTargeted) {
+        const existingCred = findCredentialForAccount(store, existingTargeted);
+        const hasActivePwd = Boolean(existingCred?.passwordHash);
+        savedAccount = {
+          ...existingTargeted,
+          name,
+          email: email || existingTargeted.email,
+          phone: phone || existingTargeted.phone,
+          requestedRole,
+          avatar: avatarCheck.value || existingTargeted.avatar,
+          inviteCodeUsed: matchedInvite.code,
+          status: hasActivePwd && existingTargeted.status === 'ativo' ? 'ativo' : 'pendente',
+          allowFirstAccessPassword: !hasActivePwd && !pendingHash,
+          passwordPendingApproval: Boolean(pendingHash),
+          passwordRequestedAt: pendingHash ? nowIso : existingTargeted.passwordRequestedAt,
+          pendingColaboradorData: colabCheck.value,
+        };
+        if (pendingHash) {
+          nextCredentials[existingTargeted.id] = {
+            userId: existingTargeted.id,
+            email: savedAccount.email,
+            passwordHash: existingCred?.passwordHash || '',
+            updatedAt: existingCred?.updatedAt || nowIso,
+            pendingPasswordHash: pendingHash,
+            pendingUpdatedAt: nowIso,
+          };
+        }
+      } else {
+        const userId = `usr-colab-${crypto.randomBytes(5).toString('hex')}`;
+        savedAccount = {
+          id: userId,
+          name,
+          email,
+          phone,
+          role: requestedRole,
+          ...(requestedSecondaryRoles ? { secondaryRoles: requestedSecondaryRoles } : {}),
+          requestedRole,
+          status: 'pendente',
+          avatar: avatarCheck.value || '',
+          colaboradorId: matchedInvite.targetColaboradorId || undefined,
+          inviteCodeUsed: matchedInvite.code,
+          accessNotes: colabCheck.value?.jobTitle
+            ? `Ficha completa RH • Cargo: ${colabCheck.value.jobTitle}`
+            : 'Ficha completa de colaborador RH',
+          createdAt: nowIso,
+          allowFirstAccessPassword: !pendingHash,
+          passwordPendingApproval: Boolean(pendingHash),
+          passwordRequestedAt: pendingHash ? nowIso : undefined,
+          pendingColaboradorData: colabCheck.value,
+        };
+        if (pendingHash) {
+          nextCredentials[userId] = {
+            userId,
+            email,
+            passwordHash: '',
+            updatedAt: nowIso,
+            pendingPasswordHash: pendingHash,
+            pendingUpdatedAt: nowIso,
+          };
+        }
+      }
+
+      const nextStore: AuthStoreData = {
+        ...store,
+        userAccounts: existingTargeted
+          ? store.userAccounts.map((u) => (u.id === existingTargeted.id ? savedAccount : u))
+          : [savedAccount, ...store.userAccounts],
+        inviteLinks: nextInvites,
+        credentials: nextCredentials,
+      };
+
+      const { driveSynced } = await persistAuthState({
+        nextStore,
+        driveUrl,
+        driveDbSnapshot,
+        newNotification: {
+          title: 'Cadastro Completo de Colaborador Recebido',
+          message: `${name} enviou a ficha completa de colaborador (${
+            colabCheck.value?.jobTitle || requestedRole
+          })${pendingHash ? ' com senha para aprovação' : ' (sem senha definida)'}. Revise em Time / RH ou Configurações > Usuários.`,
+          type: 'warning',
+          link: '/rh',
+        },
+      });
+
+      return res.status(201).json({
+        status: 'pending_approval',
+        code: 'PENDING_APPROVAL',
+        user: sanitizeAccount(savedAccount, { store: nextStore }),
+        driveSynced,
+        message: pendingHash
+          ? 'Ficha completa e senha enviadas! Assim que o Administrador aprovar seu cadastro, você poderá entrar usando seu nome e senha.'
+          : 'Ficha completa enviada! O Administrador revisará seus dados e definirá (ou liberará) sua senha de acesso.',
       });
     }
 
@@ -1466,24 +2170,23 @@ export default async function handler(req: any, res: any) {
             status: 'success',
             authenticated: true,
             token,
-            user: sanitizeAccount(defaultAccount),
+            user: sanitizeAccount(defaultAccount, { store: responseStore }),
             needsAdminSetup: true,
             driveConnected: Boolean(driveUrl),
-            userAccounts: responseStore.userAccounts.map(sanitizeAccount),
+            userAccounts: sanitizeManagedAccounts(responseStore),
             inviteLinks: responseStore.inviteLinks,
           });
         }
       }
 
-      const normName = normalizeName(rawIdentifier);
-      const normEmail = normalizeEmail(rawIdentifier);
+      if (!checkPublicRateLimit(req, 'login', 30, 10 * 60 * 1000)) {
+        return res.status(429).json({
+          status: 'error',
+          message: 'Muitas tentativas de login. Aguarde alguns minutos e tente novamente.',
+        });
+      }
 
-      const candidates = store.userAccounts.filter((u) => {
-        if (isPlaceholderAdmin(u)) return false;
-        if (normalizeName(u.name) === normName) return true;
-        if (u.email && normalizeEmail(u.email) === normEmail) return true;
-        return false;
-      });
+      const candidates = findAccountsByIdentifier(store, rawIdentifier);
 
       if (candidates.length === 0) {
         return res.status(401).json({
@@ -1492,18 +2195,47 @@ export default async function handler(req: any, res: any) {
         });
       }
 
+      // Check if user has a pre-registered account awaiting first-access password definition
       let matchedAccount: StoredAccount | null = null;
+      let matchedPendingPasswordAccount: StoredAccount | null = null;
+      let awaitingFirstAccessAccount: StoredAccount | null = null;
+
       for (const candidate of candidates) {
         const cred = findCredentialForAccount(store, candidate);
-        if (!cred) continue;
-        const ok = await verifyPassword(password, cred.passwordHash);
-        if (ok) {
-          matchedAccount = candidate;
-          if (candidate.status === 'ativo') break;
+        if (cred?.passwordHash) {
+          const ok = await verifyPassword(password, cred.passwordHash);
+          if (ok) {
+            matchedAccount = candidate;
+            if (candidate.status === 'ativo') break;
+          }
+        } else if (candidate.allowFirstAccessPassword && !candidate.passwordPendingApproval) {
+          awaitingFirstAccessAccount = candidate;
+        }
+        if (cred?.pendingPasswordHash) {
+          const okPending = await verifyPassword(password, cred.pendingPasswordHash);
+          if (okPending) {
+            matchedPendingPasswordAccount = candidate;
+          }
         }
       }
 
       if (!matchedAccount) {
+        if (matchedPendingPasswordAccount) {
+          return res.status(403).json({
+            status: 'error',
+            code: 'PENDING_PASSWORD_APPROVAL',
+            message:
+              'A senha que você definiu ainda aguarda aprovação do Administrador. Assim que for aceita, você poderá entrar.',
+          });
+        }
+        if (awaitingFirstAccessAccount) {
+          return res.status(403).json({
+            status: 'error',
+            code: 'FIRST_ACCESS_PASSWORD_REQUIRED',
+            message:
+              'Sua conta está pronta, mas ainda sem senha. Clique em "1º Acesso / Definir Senha" para criar sua senha (ou peça ao Administrador).',
+          });
+        }
         return res.status(401).json({
           status: 'error',
           message: 'Nome/e-mail ou senha inválidos.',
@@ -1547,15 +2279,15 @@ export default async function handler(req: any, res: any) {
       const token = signSessionToken(matchedAccount);
       setSessionCookie(req, res, token);
 
-      const safeUser = sanitizeAccount(matchedAccount);
+      const safeUser = sanitizeAccount(matchedAccount, { store });
       return res.status(200).json({
         status: 'success',
         authenticated: true,
         token,
         user: safeUser,
-        ...(matchedAccount.role === 'master'
+        ...(canManageSchoolUsers(matchedAccount.role)
           ? {
-              userAccounts: store.userAccounts.map(sanitizeAccount),
+              userAccounts: sanitizeManagedAccounts(store),
               inviteLinks: store.inviteLinks,
             }
           : {}),
@@ -1705,10 +2437,10 @@ export default async function handler(req: any, res: any) {
         status: 'success',
         authenticated: true,
         token,
-        user: sanitizeAccount(account),
-        ...(account.role === 'master'
+        user: sanitizeAccount(account, { store: updatedStore }),
+        ...(canManageSchoolUsers(account.role)
           ? {
-              userAccounts: updatedStore.userAccounts.map(sanitizeAccount),
+              userAccounts: sanitizeManagedAccounts(updatedStore),
               inviteLinks: updatedStore.inviteLinks,
             }
           : {}),
@@ -1886,64 +2618,271 @@ export default async function handler(req: any, res: any) {
     }
 
     // =========================================================================
-    // PROTECTED ADMIN ROUTES (REQUIRED: VALID SESSION + role === 'master')
+    // PROTECTED MANAGEMENT ROUTES (VALID SESSION + master OR diretor)
+    // Anti-escalation: diretor CANNOT create, promote to, edit, block or delete master.
+    // Database engine sync (sync_to_drive) remains strictly master-only.
     // =========================================================================
-    if (actor.role !== 'master') {
+    if (!canManageSchoolUsers(actor.role)) {
       return res.status(403).json({
         status: 'error',
-        message: 'Apenas Administradores / Gestores autorizados podem executar esta ação.',
+        message: 'Apenas Administradores ou Diretores autorizados podem executar esta ação.',
       });
     }
 
     if (action === 'list_users') {
       return res.status(200).json({
         status: 'success',
-        userAccounts: store.userAccounts.map(sanitizeAccount),
+        userAccounts: sanitizeManagedAccounts(store),
         inviteLinks: store.inviteLinks,
       });
     }
 
-    if (action === 'review_user') {
+    if (action === 'create_user') {
+      const name = String(body.name || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+      const email = normalizeEmail(body.email || '');
+      const phone = String(body.phone || '').trim().slice(0, 40);
+      const passwordMode = body.passwordMode === 'first_access' ? 'first_access' : 'define_now';
+      const password = passwordMode === 'first_access' ? '' : String(body.password || '');
+      const requestedRole = ALL_ROLES.includes(body.role) ? (body.role as UserRole) : 'secretaria';
+
+      if (requestedRole === 'master' && actor.role !== 'master') {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Apenas o Admin do Sistema pode criar contas de perfil Admin (master).',
+        });
+      }
+      if (requestedRole === 'socio' && actor.role !== 'master') {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Apenas o Admin do Sistema pode criar contas de perfil Sócio(a).',
+        });
+      }
+      if (requestedRole === 'master' && passwordMode === 'first_access') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Contas de Administrador exigem senha definida no momento da criação.',
+        });
+      }
+      if (name.length < 2) {
+        return res.status(400).json({ status: 'error', message: 'Informe um nome com pelo menos 2 caracteres.' });
+      }
+      if (email && !isValidEmail(email)) {
+        return res.status(400).json({ status: 'error', message: 'Formato de e-mail inválido.' });
+      }
+      if (passwordMode === 'define_now') {
+        if (password.length < 6 || password.length > 128) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'A senha deve ter entre 6 e 128 caracteres.',
+          });
+        }
+        if (isWeakDefaultPassword(password)) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Por segurança, escolha uma senha diferente da senha padrão.',
+          });
+        }
+      }
+      if (email) {
+        const dupEmail = store.userAccounts.find(
+          (u) => u.email && normalizeEmail(u.email) === email
+        );
+        if (dupEmail) {
+          return res.status(409).json({
+            status: 'error',
+            message: `O e-mail ${email} já está em uso por ${dupEmail.name}.`,
+          });
+        }
+      }
+      const dupName = store.userAccounts.find(
+        (u) => !isPlaceholderAdmin(u) && normalizeNameLoose(u.name) === normalizeNameLoose(name)
+      );
+      if (dupName) {
+        return res.status(409).json({
+          status: 'error',
+          message: `Já existe uma conta cadastrada com o nome "${dupName.name}". Como o login é feito pelo nome, informe um nome completo diferente.`,
+        });
+      }
+
+      let finalAvatar = defaultAvatarForRole(requestedRole);
+      if (requestedRole !== 'master' && body.avatar !== undefined) {
+        const parsedAvatar = sanitizeAvatarInput(body.avatar);
+        if (!parsedAvatar.valid) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Foto inválida. Envie uma imagem PNG, JPG, WEBP ou link HTTPS (máx. 450 KB).',
+          });
+        }
+        finalAvatar = parsedAvatar.value;
+      }
+
+      const nowIso = new Date().toISOString();
+      const newUserId = `usr-${requestedRole}-${crypto.randomBytes(4).toString('hex')}`;
+      const isFirstAccessMode = passwordMode === 'first_access';
+      const passwordHash = isFirstAccessMode ? '' : await hashPassword(password);
+
+      const createdSecondaryRoles = sanitizeSecondaryRoles(
+        body.secondaryRoles,
+        requestedRole,
+        { allowPrivileged: actor.role === 'master' }
+      );
+
+      const newAccount: StoredAccount = {
+        id: newUserId,
+        name,
+        email,
+        phone,
+        role: requestedRole,
+        ...(createdSecondaryRoles ? { secondaryRoles: createdSecondaryRoles } : {}),
+        requestedRole,
+        status: isFirstAccessMode ? 'pendente' : 'ativo',
+        avatar: finalAvatar,
+        colaboradorId: body.colaboradorId ? String(body.colaboradorId).trim() : undefined,
+        teacherId: body.teacherId ? String(body.teacherId).trim() : undefined,
+        studentId: body.studentId ? String(body.studentId).trim() : undefined,
+        createdAt: nowIso,
+        approvedAt: isFirstAccessMode ? undefined : nowIso,
+        approvedBy: isFirstAccessMode ? undefined : actor.name,
+        allowFirstAccessPassword: isFirstAccessMode,
+        passwordPendingApproval: false,
+      };
+
+      const nextCredentials = { ...store.credentials };
+      if (!isFirstAccessMode) {
+        nextCredentials[newUserId] = {
+          userId: newUserId,
+          email,
+          passwordHash,
+          updatedAt: nowIso,
+        };
+      }
+
+      const nextStore: AuthStoreData = {
+        ...store,
+        userAccounts: [...store.userAccounts, newAccount],
+        credentials: nextCredentials,
+      };
+
+      const { driveSynced } = await persistAuthState({
+        nextStore,
+        driveUrl,
+        driveDbSnapshot,
+      });
+
+      return res.status(201).json({
+        status: 'success',
+        user: sanitizeAccount(newAccount, { store: nextStore, includeSensitivePending: true }),
+        userAccounts: sanitizeManagedAccounts(nextStore),
+        driveSynced,
+        message: isFirstAccessMode
+          ? `Pré-cadastro de ${newAccount.name} criado! O usuário já pode definir a própria senha no 1º acesso (aguardará sua aprovação).`
+          : `Conta de ${newAccount.name} criada e ativa! Login pelo nome: "${newAccount.name}".`,
+      });
+    }
+
+    // 7A. DEDICATED ADMIN SET / RESET PASSWORD ACTION
+    if (action === 'set_user_password') {
       const targetUserId = String(body.userId || '').trim();
-      const decision = String(body.decision || '').trim(); // aprovar | rejeitar | bloquear | ativar | alterar_perfil
+      const mode = body.mode === 'reset_first_access' ? 'reset_first_access' : 'set';
       const target = store.userAccounts.find((u) => u.id === targetUserId);
       if (!target) {
         return res.status(404).json({ status: 'error', message: 'Usuário não encontrado.' });
       }
-
-      if (target.id === actor.id && (decision === 'bloquear' || decision === 'rejeitar')) {
-        return res.status(400).json({
+      if (actor.role !== 'master' && target.role === 'master') {
+        return res.status(403).json({
           status: 'error',
-          message: 'Você não pode bloquear sua própria conta de Administrador ativo.',
+          message: 'Apenas o Admin do Sistema pode definir ou redefinir a senha de contas Admin (master).',
+        });
+      }
+      if (actor.role !== 'master' && actor.role !== 'socio' && target.role === 'socio') {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Apenas o Admin do Sistema ou um Sócio pode redefinir a senha de contas Sócio(a).',
         });
       }
 
-      const nextRole = ALL_ROLES.includes(body.role) ? (body.role as UserRole) : target.role;
-      let nextStatus: AccountStatus = target.status;
-      if (decision === 'aprovar' || decision === 'ativar') nextStatus = 'ativo';
-      else if (decision === 'rejeitar') nextStatus = 'rejeitado';
-      else if (decision === 'bloquear') nextStatus = 'bloqueado';
-
       const nowIso = new Date().toISOString();
+      const nextCredentials: AuthStoreData['credentials'] = { ...store.credentials };
+
+      if (mode === 'reset_first_access') {
+        if (target.id === actor.id || target.role === 'master') {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Para contas de Administrador ou sua própria conta, defina a nova senha diretamente.',
+          });
+        }
+        delete nextCredentials[target.id];
+        const updatedUser: StoredAccount = {
+          ...target,
+          status: 'pendente',
+          allowFirstAccessPassword: true,
+          passwordPendingApproval: false,
+          passwordRequestedAt: undefined,
+        };
+        const nextStore: AuthStoreData = {
+          ...store,
+          userAccounts: store.userAccounts.map((u) => (u.id === target.id ? updatedUser : u)),
+          credentials: nextCredentials,
+          deviceTokens: (store.deviceTokens || []).filter((t) => t.userId !== target.id),
+        };
+        const { driveSynced } = await persistAuthState({
+          nextStore,
+          driveUrl,
+          driveDbSnapshot,
+        });
+        return res.status(200).json({
+          status: 'success',
+          user: sanitizeAccount(updatedUser, { store: nextStore, includeSensitivePending: true }),
+          userAccounts: sanitizeManagedAccounts(nextStore),
+          driveSynced,
+          message: `Senha de ${target.name} removida. No próximo acesso, o usuário poderá criar uma nova senha usando o nome "${target.name}" (aguardará sua aprovação).`,
+        });
+      }
+
+      const password = String(body.password || '');
+      if (password.length < 6 || password.length > 128) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'A senha deve ter entre 6 e 128 caracteres.',
+        });
+      }
+      if (isWeakDefaultPassword(password)) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Por segurança, escolha uma senha diferente da senha padrão.',
+        });
+      }
+
+      const activateIfPending = body.activateIfPending !== false;
+      const passwordHash = await hashPassword(password);
+      nextCredentials[target.id] = {
+        userId: target.id,
+        email: target.email || '',
+        passwordHash,
+        updatedAt: nowIso,
+      };
+
       const updatedUser: StoredAccount = {
         ...target,
-        role: nextRole,
-        status: nextStatus,
-        avatar: target.avatar || defaultAvatarForRole(nextRole),
-        studentId: body.studentId !== undefined ? body.studentId || undefined : target.studentId,
-        teacherId: body.teacherId !== undefined ? body.teacherId || undefined : target.teacherId,
-        colaboradorId:
-          body.colaboradorId !== undefined ? body.colaboradorId || undefined : target.colaboradorId,
-        linkedStudentIds: Array.isArray(body.linkedStudentIds)
-          ? body.linkedStudentIds
-          : target.linkedStudentIds,
-        approvedAt: nextStatus === 'ativo' ? nowIso : target.approvedAt,
-        approvedBy: nextStatus === 'ativo' ? actor.name : target.approvedBy,
+        status:
+          target.status === 'pendente' && activateIfPending ? 'ativo' : target.status,
+        approvedAt:
+          target.status === 'pendente' && activateIfPending ? nowIso : target.approvedAt,
+        approvedBy:
+          target.status === 'pendente' && activateIfPending ? actor.name : target.approvedBy,
+        allowFirstAccessPassword: false,
+        passwordPendingApproval: false,
+        passwordRequestedAt: undefined,
       };
 
       const nextStore: AuthStoreData = {
         ...store,
-        userAccounts: store.userAccounts.map((u) => (u.id === targetUserId ? updatedUser : u)),
+        userAccounts: store.userAccounts.map((u) => (u.id === target.id ? updatedUser : u)),
+        credentials: nextCredentials,
+        deviceTokens:
+          target.id === actor.id
+            ? store.deviceTokens
+            : (store.deviceTokens || []).filter((t) => t.userId !== target.id),
       };
 
       const { driveSynced } = await persistAuthState({
@@ -1954,34 +2893,540 @@ export default async function handler(req: any, res: any) {
 
       return res.status(200).json({
         status: 'success',
-        user: sanitizeAccount(updatedUser),
-        userAccounts: nextStore.userAccounts.map(sanitizeAccount),
+        user: sanitizeAccount(updatedUser, { store: nextStore, includeSensitivePending: true }),
+        userAccounts: sanitizeManagedAccounts(nextStore),
+        driveSynced,
+        message: `Senha de ${updatedUser.name} definida com sucesso! Login pelo nome: "${updatedUser.name}".`,
+      });
+    }
+
+    if (action === 'review_user') {
+      const targetUserId = String(body.userId || '').trim();
+      const decision = String(body.decision || '').trim(); // aprovar | aprovar_senha | recusar_senha | rejeitar | bloquear | ativar | alterar_perfil
+      const target = store.userAccounts.find((u) => u.id === targetUserId);
+      if (!target) {
+        return res.status(404).json({ status: 'error', message: 'Usuário não encontrado.' });
+      }
+
+      if (actor.role !== 'master' && (target.role === 'master' || body.role === 'master')) {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Apenas o Admin do Sistema pode alterar ou atribuir o perfil Admin (master).',
+        });
+      }
+      if (actor.role !== 'master' && body.role === 'socio' && target.role !== 'socio') {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Apenas o Admin do Sistema pode atribuir o perfil Sócio(a).',
+        });
+      }
+      if (actor.role !== 'master' && actor.role !== 'socio' && target.role === 'socio') {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Apenas o Admin do Sistema ou um Sócio pode alterar contas Sócio(a).',
+        });
+      }
+
+      if (target.id === actor.id && (decision === 'bloquear' || decision === 'rejeitar')) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Você não pode bloquear sua própria conta ativa.',
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const nextCredentials: AuthStoreData['credentials'] = { ...store.credentials };
+      const existingCred = findCredentialForAccount(store, target);
+      let revokeDevices = false;
+
+      if (decision === 'recusar_senha') {
+        if (existingCred) {
+          if (existingCred.passwordHash) {
+            nextCredentials[target.id] = {
+              userId: target.id,
+              email: target.email || '',
+              passwordHash: existingCred.passwordHash,
+              updatedAt: existingCred.updatedAt,
+            };
+          } else {
+            delete nextCredentials[target.id];
+          }
+        }
+        const updatedUser: StoredAccount = {
+          ...target,
+          passwordPendingApproval: false,
+          passwordRequestedAt: undefined,
+          allowFirstAccessPassword: !existingCred?.passwordHash ? true : target.allowFirstAccessPassword,
+        };
+        const nextStore: AuthStoreData = {
+          ...store,
+          userAccounts: store.userAccounts.map((u) => (u.id === targetUserId ? updatedUser : u)),
+          credentials: nextCredentials,
+        };
+        const { driveSynced } = await persistAuthState({
+          nextStore,
+          driveUrl,
+          driveDbSnapshot,
+        });
+        return res.status(200).json({
+          status: 'success',
+          user: sanitizeAccount(updatedUser, { store: nextStore, includeSensitivePending: true }),
+          userAccounts: sanitizeManagedAccounts(nextStore),
+          driveSynced,
+          message: existingCred?.passwordHash
+            ? `Solicitação de nova senha de ${target.name} recusada. A senha anterior foi mantida.`
+            : `Senha de 1º acesso de ${target.name} recusada. O usuário pode enviar outra ou você pode definir uma senha.`,
+        });
+      }
+
+      const overridePassword = body.overridePassword ? String(body.overridePassword) : '';
+      if (overridePassword) {
+        if (overridePassword.length < 6 || overridePassword.length > 128) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'A senha definida deve ter entre 6 e 128 caracteres.',
+          });
+        }
+        if (isWeakDefaultPassword(overridePassword)) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Por segurança, escolha uma senha diferente da senha padrão.',
+          });
+        }
+      }
+
+      const nextRole = ALL_ROLES.includes(body.role) ? (body.role as UserRole) : target.role;
+      let nextStatus: AccountStatus = target.status;
+      if (decision === 'aprovar' || decision === 'aprovar_senha' || decision === 'ativar') {
+        nextStatus = 'ativo';
+      } else if (decision === 'rejeitar') {
+        nextStatus = 'rejeitado';
+      } else if (decision === 'bloquear') {
+        nextStatus = 'bloqueado';
+        revokeDevices = true;
+      }
+
+      let nextAllowFirstAccess = Boolean(target.allowFirstAccessPassword);
+      let nextPwdPending = Boolean(target.passwordPendingApproval);
+      let nextPwdReqAt = target.passwordRequestedAt;
+
+      if (decision === 'aprovar' || decision === 'aprovar_senha') {
+        if (overridePassword) {
+          const hashed = await hashPassword(overridePassword);
+          nextCredentials[target.id] = {
+            userId: target.id,
+            email: target.email || '',
+            passwordHash: hashed,
+            updatedAt: nowIso,
+          };
+          nextAllowFirstAccess = false;
+          nextPwdPending = false;
+          nextPwdReqAt = undefined;
+          revokeDevices = target.id !== actor.id;
+        } else if (existingCred?.pendingPasswordHash) {
+          nextCredentials[target.id] = {
+            userId: target.id,
+            email: target.email || '',
+            passwordHash: existingCred.pendingPasswordHash,
+            updatedAt: nowIso,
+          };
+          nextAllowFirstAccess = false;
+          nextPwdPending = false;
+          nextPwdReqAt = undefined;
+          revokeDevices = target.id !== actor.id;
+        } else if (!existingCred?.passwordHash && decision === 'aprovar') {
+          // User registered full collaborator form without password — keep allowFirstAccessPassword so they can set it or admin defines it
+          nextAllowFirstAccess = true;
+          nextPwdPending = false;
+        }
+      }
+
+      const clearPendingColab = Boolean(body.clearPendingColaboradorData) || decision === 'rejeitar';
+
+      const nextSecondaryRoles =
+        body.secondaryRoles !== undefined
+          ? sanitizeSecondaryRoles(body.secondaryRoles, nextRole, {
+              allowPrivileged: actor.role === 'master',
+              existingAllowed: target.secondaryRoles,
+            })
+          : sanitizeSecondaryRoles(
+              target.secondaryRoles || target.pendingColaboradorData?.secondaryRoles,
+              nextRole,
+              {
+                allowPrivileged: actor.role === 'master',
+                existingAllowed: target.secondaryRoles,
+              }
+            );
+
+      const updatedUser: StoredAccount = {
+        ...target,
+        role: nextRole,
+        secondaryRoles: nextSecondaryRoles,
+        status: nextStatus,
+        avatar: resolvePublicAvatar(nextRole, target.avatar),
+        studentId: body.studentId !== undefined ? body.studentId || undefined : target.studentId,
+        teacherId: body.teacherId !== undefined ? body.teacherId || undefined : target.teacherId,
+        colaboradorId:
+          body.colaboradorId !== undefined ? body.colaboradorId || undefined : target.colaboradorId,
+        linkedStudentIds: Array.isArray(body.linkedStudentIds)
+          ? body.linkedStudentIds
+          : target.linkedStudentIds,
+        approvedAt: nextStatus === 'ativo' ? nowIso : target.approvedAt,
+        approvedBy: nextStatus === 'ativo' ? actor.name : target.approvedBy,
+        allowFirstAccessPassword: nextAllowFirstAccess,
+        passwordPendingApproval: nextPwdPending,
+        passwordRequestedAt: nextPwdReqAt,
+        ...(clearPendingColab ? { pendingColaboradorData: undefined } : {}),
+      };
+
+      const nextStore: AuthStoreData = {
+        ...store,
+        userAccounts: store.userAccounts.map((u) => (u.id === targetUserId ? updatedUser : u)),
+        credentials: nextCredentials,
+        deviceTokens: revokeDevices
+          ? (store.deviceTokens || []).filter((t) => t.userId !== targetUserId)
+          : store.deviceTokens,
+      };
+
+      const { driveSynced } = await persistAuthState({
+        nextStore,
+        driveUrl,
+        driveDbSnapshot,
+      });
+
+      return res.status(200).json({
+        status: 'success',
+        user: sanitizeAccount(updatedUser, { store: nextStore, includeSensitivePending: true }),
+        userAccounts: sanitizeManagedAccounts(nextStore),
         driveSynced,
         message:
-          nextStatus === 'ativo'
+          decision === 'aprovar_senha'
+            ? `Nova senha de ${updatedUser.name} aprovada! O usuário já pode entrar usando seu nome.`
+            : nextStatus === 'ativo'
             ? `Acesso de ${updatedUser.name} aprovado com perfil "${updatedUser.role}"!`
             : `Status de ${updatedUser.name} atualizado para "${nextStatus}".`,
       });
     }
 
+    // 7B. UPDATE USER (name, email, phone, role, optional newPassword — works for Admin master too!)
+    if (action === 'update_user') {
+      const targetUserId = String(body.userId || '').trim();
+      const target = store.userAccounts.find((u) => u.id === targetUserId);
+      if (!target) {
+        return res.status(404).json({ status: 'error', message: 'Usuário não encontrado.' });
+      }
+
+      const nextName =
+        body.name !== undefined
+          ? String(body.name || '').trim().replace(/\s+/g, ' ').slice(0, 120)
+          : target.name;
+      const nextEmail =
+        body.email !== undefined ? normalizeEmail(body.email || '') : normalizeEmail(target.email || '');
+      const nextPhone =
+        body.phone !== undefined ? String(body.phone || '').trim().slice(0, 40) : target.phone || '';
+      const requestedRole = ALL_ROLES.includes(body.role) ? (body.role as UserRole) : target.role;
+      const newPassword = body.newPassword !== undefined ? String(body.newPassword || '') : '';
+
+      if (actor.role !== 'master' && (target.role === 'master' || requestedRole === 'master')) {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Apenas o Admin do Sistema pode editar ou atribuir o perfil Admin (master).',
+        });
+      }
+      if (actor.role !== 'master' && requestedRole === 'socio' && target.role !== 'socio') {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Apenas o Admin do Sistema pode atribuir o perfil Sócio(a).',
+        });
+      }
+      if (actor.role !== 'master' && actor.role !== 'socio' && target.role === 'socio') {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Apenas o Admin do Sistema ou um Sócio pode editar contas Sócio(a).',
+        });
+      }
+
+      let nextAvatar = resolvePublicAvatar(requestedRole, target.avatar);
+      if (requestedRole !== 'master' && body.avatar !== undefined) {
+        const parsedAvatar = sanitizeAvatarInput(body.avatar);
+        if (!parsedAvatar.valid) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Foto inválida. Envie uma imagem PNG, JPG, WEBP ou link HTTPS (máx. 450 KB).',
+          });
+        }
+        nextAvatar = parsedAvatar.value;
+      }
+
+      if (nextName.length < 2) {
+        return res.status(400).json({ status: 'error', message: 'Informe um nome com pelo menos 2 caracteres.' });
+      }
+      if (nextEmail && !isValidEmail(nextEmail)) {
+        return res.status(400).json({ status: 'error', message: 'Formato de e-mail inválido.' });
+      }
+      if (newPassword) {
+        if (newPassword.length < 6 || newPassword.length > 128) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'A nova senha deve ter entre 6 e 128 caracteres.',
+          });
+        }
+        if (newPassword.trim().toLowerCase() === 'admin' || newPassword.trim() === '123456') {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Por segurança, escolha uma senha diferente da senha padrão.',
+          });
+        }
+      }
+
+      // Check duplicate name against other accounts (login is by name)
+      const dupName = store.userAccounts.find(
+        (u) =>
+          u.id !== target.id &&
+          !isPlaceholderAdmin(u) &&
+          normalizeNameLoose(u.name) === normalizeNameLoose(nextName)
+      );
+      if (dupName) {
+        return res.status(409).json({
+          status: 'error',
+          message: `Já existe outra conta com o nome "${dupName.name}". Como o login é feito pelo nome, informe um nome diferente.`,
+        });
+      }
+
+      // Check duplicate email against other active accounts
+      if (nextEmail) {
+        const dup = store.userAccounts.find(
+          (u) => u.id !== target.id && u.email && normalizeEmail(u.email) === nextEmail
+        );
+        if (dup) {
+          return res.status(409).json({
+            status: 'error',
+            message: `O e-mail ${nextEmail} já está em uso por ${dup.name}.`,
+          });
+        }
+      }
+
+      // Prevent removing master role from the last active administrator
+      if (target.role === 'master' && requestedRole !== 'master') {
+        const otherActiveMasters = store.userAccounts.filter(
+          (u) => u.id !== target.id && u.role === 'master' && u.status === 'ativo'
+        );
+        if (otherActiveMasters.length === 0) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Não é possível remover o perfil Administrador da única conta master ativa.',
+          });
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const promotingPlaceholder = isPlaceholderAdmin(target) && Boolean(newPassword);
+      const finalUserId = promotingPlaceholder
+        ? `usr-master-${crypto.randomBytes(4).toString('hex')}`
+        : target.id;
+
+      const nextSecondaryRoles =
+        body.secondaryRoles !== undefined
+          ? sanitizeSecondaryRoles(body.secondaryRoles, requestedRole, {
+              allowPrivileged: actor.role === 'master',
+              existingAllowed: target.secondaryRoles,
+            })
+          : sanitizeSecondaryRoles(target.secondaryRoles, requestedRole, {
+              allowPrivileged: true,
+            });
+
+      const updatedUser: StoredAccount = {
+        ...target,
+        id: finalUserId,
+        name: nextName,
+        email: nextEmail,
+        phone: nextPhone,
+        role: requestedRole,
+        secondaryRoles: nextSecondaryRoles,
+        avatar: nextAvatar,
+        ...(newPassword
+          ? {
+              allowFirstAccessPassword: false,
+              passwordPendingApproval: false,
+              passwordRequestedAt: undefined,
+            }
+          : {}),
+        ...(promotingPlaceholder
+          ? { isDefaultAdmin: false, approvedBy: 'Cadastro Administrativo Concluído', approvedAt: nowIso }
+          : {}),
+      };
+
+      const nextCredentials = { ...store.credentials };
+      if (newPassword) {
+        const passwordHash = await hashPassword(newPassword);
+        if (promotingPlaceholder) {
+          delete nextCredentials[DEFAULT_ADMIN_ID];
+          delete nextCredentials[DEV_MASTER_ID];
+        }
+        nextCredentials[finalUserId] = {
+          userId: finalUserId,
+          email: nextEmail,
+          passwordHash,
+          updatedAt: nowIso,
+        };
+      } else if (nextCredentials[target.id]) {
+        nextCredentials[target.id] = {
+          ...nextCredentials[target.id],
+          email: nextEmail,
+          updatedAt: nowIso,
+        };
+      }
+
+      let nextStore: AuthStoreData = {
+        ...store,
+        userAccounts: store.userAccounts
+          .filter((u) => !(promotingPlaceholder && isPlaceholderAdmin(u) && u.id !== target.id))
+          .map((u) => (u.id === target.id ? updatedUser : u)),
+        credentials: nextCredentials,
+        deviceTokens: promotingPlaceholder
+          ? (store.deviceTokens || []).filter((t) => t.userId !== DEFAULT_ADMIN_ID && t.userId !== DEV_MASTER_ID)
+          : newPassword && target.id !== actor.id
+          ? (store.deviceTokens || []).filter((t) => t.userId !== target.id)
+          : store.deviceTokens,
+      };
+
+      let refreshedToken: string | undefined;
+      if (target.id === actor.id) {
+        if (promotingPlaceholder) {
+          nextStore = issueTrustedDeviceToken(req, res, nextStore, finalUserId);
+        }
+        refreshedToken = signSessionToken(updatedUser);
+        setSessionCookie(req, res, refreshedToken);
+      }
+
+      const { driveSynced } = await persistAuthState({
+        nextStore,
+        driveUrl,
+        driveDbSnapshot,
+      });
+
+      return res.status(200).json({
+        status: 'success',
+        user: sanitizeAccount(updatedUser, { store: nextStore, includeSensitivePending: true }),
+        ...(refreshedToken ? { token: refreshedToken } : {}),
+        userAccounts: sanitizeManagedAccounts(nextStore),
+        driveSynced,
+        message: newPassword
+          ? `Dados e senha de ${updatedUser.name} atualizados com sucesso!`
+          : `Dados de ${updatedUser.name} atualizados com sucesso!`,
+      });
+    }
+
+    // 7C. DELETE USER (master-only, blocks self-delete and last-master delete)
+    if (action === 'delete_user') {
+      const targetUserId = String(body.userId || '').trim();
+      const target = store.userAccounts.find((u) => u.id === targetUserId);
+      if (!target) {
+        return res.status(404).json({ status: 'error', message: 'Usuário não encontrado.' });
+      }
+      if (actor.role !== 'master' && target.role === 'master') {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Apenas o Admin do Sistema pode excluir contas de perfil Admin (master).',
+        });
+      }
+      if (actor.role !== 'master' && actor.role !== 'socio' && target.role === 'socio') {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Apenas o Admin do Sistema ou um Sócio pode excluir contas Sócio(a).',
+        });
+      }
+      if (target.id === actor.id) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Você não pode excluir sua própria conta ativa. Use "Zerar Tudo" para reiniciar do zero.',
+        });
+      }
+      if (target.role === 'master' && target.status === 'ativo') {
+        const otherMasters = store.userAccounts.filter(
+          (u) => u.id !== target.id && u.role === 'master' && u.status === 'ativo'
+        );
+        if (otherMasters.length === 0) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Não é possível excluir o único Administrador ativo.',
+          });
+        }
+      }
+
+      const nextCredentials = { ...store.credentials };
+      delete nextCredentials[target.id];
+      const nextStore: AuthStoreData = {
+        ...store,
+        userAccounts: store.userAccounts.filter((u) => u.id !== target.id),
+        credentials: nextCredentials,
+        deviceTokens: (store.deviceTokens || []).filter((t) => t.userId !== target.id),
+        passkeys: (store.passkeys || []).filter((p) => p.userId !== target.id),
+      };
+
+      const { driveSynced } = await persistAuthState({
+        nextStore,
+        driveUrl,
+        driveDbSnapshot,
+      });
+
+      return res.status(200).json({
+        status: 'success',
+        userAccounts: sanitizeManagedAccounts(nextStore),
+        driveSynced,
+        message: `Conta de ${target.name} excluída permanentemente.`,
+      });
+    }
+
     if (action === 'create_invite') {
-      const label = String(body.label || 'Convite de Acesso Escolar').trim();
-      const defaultRole = ALLOWED_PUBLIC_ROLES.includes(body.defaultRole)
-        ? (body.defaultRole as UserRole)
-        : 'aluno';
+      const inviteType: 'acesso_simples' | 'colaborador_completo' =
+        body.inviteType === 'colaborador_completo' ? 'colaborador_completo' : 'acesso_simples';
+      const label = String(
+        body.label ||
+          (inviteType === 'colaborador_completo'
+            ? 'Cadastro Completo de Colaborador'
+            : 'Convite de Acesso Escolar')
+      )
+        .trim()
+        .slice(0, 120);
+
+      const rawDefaultRole = String(body.defaultRole || '').trim() as UserRole;
+      let defaultRole: UserRole =
+        inviteType === 'colaborador_completo' ? 'professor' : 'aluno';
+      if (ALLOWED_PUBLIC_ROLES.includes(rawDefaultRole)) {
+        defaultRole = rawDefaultRole;
+      } else if (
+        (rawDefaultRole === 'diretor' || rawDefaultRole === 'socio') &&
+        actor.role === 'master'
+      ) {
+        defaultRole = rawDefaultRole;
+      }
+
+      const rawDept = String(body.defaultDepartment || '').trim() as ColabDepartment;
+      const defaultDepartment = ALLOWED_DEPARTMENTS.includes(rawDept) ? rawDept : undefined;
+      const defaultJobTitle =
+        String(body.defaultJobTitle || '').trim().slice(0, 80) || undefined;
+      const targetColaboradorId =
+        String(body.targetColaboradorId || '').trim().slice(0, 80) || undefined;
+
       const allowRoleSelection = body.allowRoleSelection !== false;
       const expiresDays = Number(body.expiresInDays || 0);
       const expiresAt =
         expiresDays > 0
-          ? new Date(Date.now() + expiresDays * 24 * 60 * 60 * 1000).toISOString()
+          ? new Date(Date.now() + Math.min(expiresDays, 365) * 24 * 60 * 60 * 1000).toISOString()
           : undefined;
 
-      const code = `LU-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const prefix = inviteType === 'colaborador_completo' ? 'COL' : 'LU';
+      const code = `${prefix}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
       const newInvite: StoredInviteLink = {
         id: `inv-${Date.now()}`,
         code,
         label,
+        inviteType,
         defaultRole,
+        ...(defaultJobTitle ? { defaultJobTitle } : {}),
+        ...(defaultDepartment ? { defaultDepartment } : {}),
+        ...(targetColaboradorId ? { targetColaboradorId } : {}),
         allowRoleSelection,
         requiresApproval: true,
         createdBy: actor.name,
@@ -2007,7 +3452,10 @@ export default async function handler(req: any, res: any) {
         invite: newInvite,
         inviteLinks: nextStore.inviteLinks,
         driveSynced,
-        message: `Link de cadastro gerado (${code})!`,
+        message:
+          inviteType === 'colaborador_completo'
+            ? `Link de cadastro completo do colaborador gerado (${code})!`
+            : `Link de cadastro gerado (${code})!`,
       });
     }
 
@@ -2046,6 +3494,12 @@ export default async function handler(req: any, res: any) {
     }
 
     if (action === 'sync_to_drive') {
+      if (actor.role !== 'master') {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Apenas o Admin do Sistema pode acionar a sincronização manual do banco de dados.',
+        });
+      }
       const { driveSynced } = await persistAuthState({
         nextStore: store,
         driveUrl,
@@ -2054,7 +3508,7 @@ export default async function handler(req: any, res: any) {
       return res.status(200).json({
         status: 'success',
         driveSynced,
-        userAccounts: store.userAccounts.map(sanitizeAccount),
+        userAccounts: sanitizeManagedAccounts(store),
         inviteLinks: store.inviteLinks,
       });
     }

@@ -2105,6 +2105,19 @@ export const INITIAL_COLABORADORES: Colaborador[] = [
 
 export const INITIAL_CARGOS_RH: CargoRH[] = [
   {
+    id: 'cargo-basic-socio',
+    title: 'Sócio',
+    department: 'Direção',
+    contractModels: ['PJ'],
+    suggestedSalaryOrRate: 0,
+    rateType: 'mensal',
+    defaultRole: 'socio',
+    pontoExemptByDefault: true,
+    description:
+      'Proprietário / sócio da escola. Acesso total (como Diretor, exceto Motor BD), dispensado de bater ponto e pode acumular funções.',
+    active: true,
+  },
+  {
     id: 'cargo-1',
     title: 'Professor de Idiomas',
     department: 'Pedagógico',
