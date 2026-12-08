@@ -93,6 +93,7 @@ import {
 import {
   CloudResetResult,
   fetchFromGoogleDrive,
+  hasValidCloudUrl,
   hydrateRuntimeConfig,
   isCloudActive,
   pushToGoogleDrive,
@@ -181,6 +182,9 @@ let cloudState: CloudSyncState = {
 };
 
 let isApplyingCloudSnapshot = false;
+let demoSandboxActive = false;
+let savedStateBeforeDemo: any = null;
+let savedDirtyBeforeDemo: string[] = [];
 let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let liveSyncTimer: ReturnType<typeof setInterval> | null = null;
 let liveSyncListenersAttached = false;
@@ -259,6 +263,7 @@ function getStored<T>(key: string, fallback: T): T {
 }
 
 function setStored<T>(key: string, value: T, skipAutoSync = false): void {
+  if (demoSandboxActive) return;
   try {
     localStorage.setItem(PREFIX + key, JSON.stringify(value));
   } catch (e: any) {
@@ -294,6 +299,7 @@ function buildSnapshotFromState(): Record<string, any> {
 }
 
 function scheduleCloudAutoSync() {
+  if (demoSandboxActive) return;
   if (!isCloudActive()) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     markDatabaseSyncDirty(true);
@@ -867,10 +873,365 @@ export const SchoolStore = {
     };
   },
 
+  buildRichDemoCollections() {
+    const clone = <T,>(val: T): T => JSON.parse(JSON.stringify(val));
+    const colaboradores = clone(INITIAL_COLABORADORES);
+    if (colaboradores[0]) {
+      colaboradores[0] = {
+        ...colaboradores[0],
+        role: 'socio',
+        secondaryRoles: ['diretor'],
+        pontoEnabled: false,
+        jobTitle: 'Sócio(a) • Diretor(a) Geral',
+        funcoes: [
+          {
+            id: 'fn-demo-socio-1',
+            role: 'socio',
+            title: 'Sócio(a) Proprietário',
+            department: 'Direção',
+            contractType: 'PJ',
+            remunerationType: 'pro_labore',
+            amount: 6500,
+            notes: 'Retirada mensal de pró-labore (dispensado de ponto).',
+          },
+          {
+            id: 'fn-demo-diretor-1',
+            role: 'diretor',
+            title: 'Diretor(a) Geral',
+            department: 'Direção',
+            contractType: 'PJ',
+            remunerationType: 'mensal',
+            amount: 6000,
+            notes: 'Gestão executiva e pedagógica.',
+          },
+        ],
+      };
+    }
+    if (colaboradores[1]) {
+      colaboradores[1] = {
+        ...colaboradores[1],
+        secondaryRoles: ['coordenador'],
+        pontoEnabled: true,
+        jobTitle: 'Professor(a) de Inglês • Coordenador(a)',
+        funcoes: [
+          {
+            id: 'fn-demo-prof-2',
+            role: 'professor',
+            title: 'Professor(a) de Inglês',
+            department: 'Pedagógico',
+            contractType: 'Horista',
+            remunerationType: 'hora',
+            amount: 55,
+            expectedUnits: 40,
+            notes: 'Hora-aula turmas noturnas e sábados.',
+          },
+          {
+            id: 'fn-demo-coord-2',
+            role: 'coordenador',
+            title: 'Coordenador(a) Adjunto',
+            department: 'Pedagógico',
+            contractType: 'PJ',
+            remunerationType: 'mensal',
+            amount: 1200,
+            notes: 'Gratificação fixa de coordenação.',
+          },
+        ],
+      };
+    }
+
+    const pontos = clone(INITIAL_PONTOS);
+    if (pontos[0]) {
+      pontos[0] = {
+        ...pontos[0],
+        funcaoId: 'fn-demo-prof-2',
+        funcaoTitle: 'Professor(a) de Inglês',
+      };
+    }
+
+    const demoPontoAdjustments: PontoAdjustmentRequest[] = [
+      {
+        id: 'adj-demo-1',
+        pontoId: pontos[0]?.id || 'ponto-1',
+        colaboradorId: colaboradores[1]?.id || 'colab-2',
+        colaboradorNome: colaboradores[1]?.name || 'Prof. Carlos Alberto Silva',
+        userId: 'demo-acc-professor',
+        date: '2026-10-26',
+        requestType: 'correcao',
+        requestedStartTime: '19:00',
+        requestedEndTime: '20:40',
+        reason: 'Exemplo de solicitação de ajuste de horário (aula externa).',
+        locationNote: 'GPS (-23.56140, -46.65580) • 12m da escola',
+        latitude: -23.5614,
+        longitude: -46.6558,
+        distanceMeters: 12,
+        status: 'Aprovado',
+        createdAt: '2026-10-26T21:00:00.000Z',
+        reviewedBy: 'Roberto Fernandes',
+        reviewedAt: '2026-10-27T09:15:00.000Z',
+        reviewNotes: 'Registro validado conforme diário de classe.',
+      },
+    ];
+
+    const demoGuieSignAudits: GuieSignAuditEntry[] = [
+      {
+        id: 'gs-demo-1',
+        operationId: 'op-demo-0001',
+        contractId: INITIAL_CONTRACTS[0]?.id || 'ctr-1',
+        contractNumber: INITIAL_CONTRACTS[0]?.contractNumber || 'CTR-2026-001',
+        documentVersion: 1,
+        signerName: INITIAL_STUDENTS[0]?.name || 'Aluno Exemplo',
+        signerCpf: INITIAL_STUDENTS[0]?.cpf || '000.000.000-00',
+        method: 'qrcode',
+        status: 'concluido',
+        stepReached: 'finalizado',
+        consentAt: '2026-10-10T14:00:00.000Z',
+        otpValidatedAt: '2026-10-10T14:01:00.000Z',
+        signatureCapturedAt: '2026-10-10T14:02:00.000Z',
+        signerIp: '192.0.2.10',
+        signerDevice: 'Exemplo Mobile Browser',
+        finalPdfHash: 'demo-sha256-hash-exemplo-0001',
+        verificationCode: 'DEMO-GS-2026',
+        certificateNumber: 'CERT-DEMO-0001',
+        createdAt: '2026-10-10T14:00:00.000Z',
+        updatedAt: '2026-10-10T14:02:00.000Z',
+      },
+    ];
+
+    const demoData = {
+      schoolInfo: clone(INITIAL_SCHOOL_INFO),
+      courses: clone(INITIAL_COURSES),
+      teachers: clone(INITIAL_TEACHERS),
+      rooms: clone(INITIAL_ROOMS),
+      classes: clone(INITIAL_CLASSES),
+      students: clone(INITIAL_STUDENTS),
+      preEnrollments: clone(INITIAL_PRE_ENROLLMENTS),
+      billets: clone(INITIAL_BILLETS),
+      transactions: clone(INITIAL_TRANSACTIONS),
+      contracts: clone(INITIAL_CONTRACTS),
+      attendance: clone(INITIAL_ATTENDANCE),
+      grades: clone(INITIAL_GRADES),
+      lessonLogs: clone(INITIAL_LESSON_LOGS),
+      studyMaterials: clone(INITIAL_STUDY_MATERIALS),
+      announcements: clone(INITIAL_ANNOUNCEMENTS),
+      notifications: clone(INITIAL_NOTIFICATIONS),
+      documentRequests: clone(INITIAL_DOCUMENT_REQUESTS),
+      notificationLogs: clone(INITIAL_NOTIFICATION_LOGS),
+      leads: clone(INITIAL_LEADS),
+      campaigns: clone(INITIAL_CAMPAIGNS),
+      occurrences: clone(INITIAL_OCCURRENCES),
+      subjects: clone(INITIAL_SUBJECTS),
+      assignments: clone(INITIAL_ASSIGNMENTS),
+      submissions: clone(INITIAL_SUBMISSIONS),
+      contractDocs: clone(INITIAL_CONTRACT_DOCS),
+      financialAccounts: clone(INITIAL_FINANCIAL_ACCOUNTS),
+      planoContas: clone(INITIAL_PLANO_CONTAS),
+      metasFinanceiras: clone(INITIAL_METAS_FINANCEIRAS),
+      contractTemplates: clone(INITIAL_CONTRACT_TEMPLATES),
+      contractTemplateVersions: clone(INITIAL_CONTRACT_TEMPLATE_VERSIONS),
+      schoolRepresentatives: clone(INITIAL_REPRESENTATIVES),
+      defaultWitnesses: clone(INITIAL_DEFAULT_WITNESSES),
+      guieSignAudits: demoGuieSignAudits,
+      events: clone(INITIAL_CALENDAR_EVENTS),
+      colaboradores,
+      cargosRH: clone(INITIAL_CARGOS_RH),
+      pontos,
+      pontoAdjustments: demoPontoAdjustments,
+      ocorrenciasRH: clone(INITIAL_OCORRENCIAS_RH),
+      rbacConfig: getDefaultRbacConfig(),
+    };
+
+    const rehydrated = hydrateSeedContractsIfNeeded(demoData.contracts, {
+      templates: demoData.contractTemplates,
+      students: demoData.students,
+      classes: demoData.classes,
+      courses: demoData.courses,
+      schoolInfo: demoData.schoolInfo,
+      schoolRepresentatives: demoData.schoolRepresentatives,
+      defaultWitnesses: demoData.defaultWitnesses,
+    });
+    demoData.contracts = rehydrated.contracts;
+    return demoData;
+  },
+
+  getDemoSnapshotForExport(): Record<string, any> {
+    const rich = this.buildRichDemoCollections();
+    const demoAccounts: UserAccount[] = [
+      {
+        id: 'demo-acc-socio',
+        name: 'Roberto Fernandes (Demo)',
+        email: 'socio@escola-exemplo.local',
+        phone: '(11) 90000-0001',
+        role: 'socio',
+        secondaryRoles: ['diretor'],
+        status: 'ativo',
+        avatar: '',
+        createdAt: new Date().toISOString(),
+        hasPassword: true,
+      },
+      {
+        id: 'demo-acc-secretaria',
+        name: 'Secretaria Exemplo',
+        email: 'secretaria@escola-exemplo.local',
+        phone: '(11) 90000-0002',
+        role: 'secretaria',
+        secondaryRoles: ['comercial'],
+        status: 'ativo',
+        avatar: '',
+        createdAt: new Date().toISOString(),
+        hasPassword: true,
+      },
+      {
+        id: 'demo-acc-professor',
+        name: 'Prof. Carlos Alberto (Demo)',
+        email: 'docente@escola-exemplo.local',
+        phone: '(11) 90000-0003',
+        role: 'professor',
+        status: 'ativo',
+        avatar: '',
+        createdAt: new Date().toISOString(),
+        hasPassword: true,
+      },
+    ];
+    const demoInvites: InviteLinkRecord[] = [
+      {
+        id: 'inv-demo-1',
+        code: 'COL-DEMO01',
+        label: 'Convite Exemplo — Colaborador',
+        inviteType: 'colaborador_completo',
+        defaultRole: 'professor',
+        defaultJobTitle: 'Professor(a)',
+        defaultDepartment: 'Pedagógico',
+        allowRoleSelection: true,
+        requiresApproval: true,
+        createdBy: 'Administrador',
+        createdAt: new Date().toISOString(),
+        active: true,
+        usageCount: 0,
+      },
+    ];
+    return {
+      ...rich,
+      userAccounts: demoAccounts,
+      inviteLinks: demoInvites,
+    };
+  },
+
+  isDemoSandbox(): boolean {
+    return demoSandboxActive;
+  },
+
+  enterDemoSandbox(customRole?: UserProfile['role']): UserProfile {
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+    this.stopCloudLiveSync();
+
+    if (!demoSandboxActive) {
+      try {
+        savedStateBeforeDemo = JSON.parse(JSON.stringify(state));
+      } catch {
+        savedStateBeforeDemo = { ...state };
+      }
+      savedDirtyBeforeDemo = Array.from(dirtyCollections);
+    }
+
+    demoSandboxActive = true;
+    const safeRole: UserProfile['role'] =
+      customRole && customRole !== 'master' ? customRole : 'diretor';
+
+    const demoUser: UserProfile = {
+      id: 'demo-visitor-diretor',
+      name: 'Diretor(a) Demo',
+      email: 'demo@escola-exemplo.local',
+      role: safeRole,
+      avatar: '',
+    };
+
+    const demoUserAccounts: UserAccount[] = [
+      {
+        id: 'demo-acc-diretor',
+        name: 'Diretor(a) Demo',
+        email: 'direcao@escola-exemplo.local',
+        phone: '(11) 90000-0001',
+        role: 'diretor',
+        secondaryRoles: ['professor'],
+        status: 'ativo',
+        avatar: '',
+        createdAt: new Date().toISOString(),
+        hasPassword: true,
+      },
+      {
+        id: 'demo-acc-secretaria',
+        name: 'Secretaria Exemplo',
+        email: 'secretaria@escola-exemplo.local',
+        phone: '(11) 90000-0002',
+        role: 'secretaria',
+        secondaryRoles: ['comercial'],
+        status: 'ativo',
+        avatar: '',
+        createdAt: new Date().toISOString(),
+        hasPassword: true,
+      },
+      {
+        id: 'demo-acc-professor',
+        name: 'Professor(a) Exemplo',
+        email: 'docente@escola-exemplo.local',
+        phone: '(11) 90000-0003',
+        role: 'professor',
+        status: 'ativo',
+        avatar: '',
+        createdAt: new Date().toISOString(),
+        hasPassword: true,
+      },
+    ];
+
+    const rich = this.buildRichDemoCollections();
+
+    state = {
+      ...rich,
+      currentUser: demoUser,
+      userAccounts: demoUserAccounts,
+      inviteLinks: [],
+    };
+
+    dirtyCollections.clear();
+    deletedIdsByCollection.clear();
+    notify();
+    return demoUser;
+  },
+
+  exitDemoSandbox() {
+    if (!demoSandboxActive) return;
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+    demoSandboxActive = false;
+    if (savedStateBeforeDemo) {
+      state = savedStateBeforeDemo;
+      savedStateBeforeDemo = null;
+    }
+    dirtyCollections.clear();
+    for (const key of savedDirtyBeforeDemo) {
+      dirtyCollections.add(key);
+    }
+    savedDirtyBeforeDemo = [];
+    deletedIdsByCollection.clear();
+    notify();
+  },
+
   async seedDemoData(options?: { syncCloud?: boolean }): Promise<{
     cloudSynced: boolean;
     warning?: string;
+    collectionsSynced?: number;
+    rowsWritten?: number;
+    spreadsheetUrl?: string;
   }> {
+    if (demoSandboxActive) {
+      this.enterDemoSandbox(state.currentUser?.role);
+      return { cloudSynced: false };
+    }
     if (autoSyncTimer) {
       clearTimeout(autoSyncTimer);
       autoSyncTimer = null;
@@ -879,61 +1240,14 @@ export const SchoolStore = {
     const preservedAccounts = state.userAccounts || [];
     const preservedInvites = state.inviteLinks || [];
 
+    const rich = this.buildRichDemoCollections();
+
     state = {
-      schoolInfo: { ...INITIAL_SCHOOL_INFO },
-      courses: INITIAL_COURSES,
-      teachers: INITIAL_TEACHERS,
-      rooms: INITIAL_ROOMS,
-      classes: INITIAL_CLASSES,
-      students: INITIAL_STUDENTS,
-      preEnrollments: INITIAL_PRE_ENROLLMENTS,
-      billets: INITIAL_BILLETS,
-      transactions: INITIAL_TRANSACTIONS,
-      contracts: INITIAL_CONTRACTS,
-      attendance: INITIAL_ATTENDANCE,
-      grades: INITIAL_GRADES,
-      lessonLogs: INITIAL_LESSON_LOGS,
-      studyMaterials: INITIAL_STUDY_MATERIALS,
-      announcements: INITIAL_ANNOUNCEMENTS,
-      notifications: INITIAL_NOTIFICATIONS,
-      documentRequests: INITIAL_DOCUMENT_REQUESTS,
-      notificationLogs: INITIAL_NOTIFICATION_LOGS,
-      leads: INITIAL_LEADS,
-      campaigns: INITIAL_CAMPAIGNS,
-      occurrences: INITIAL_OCCURRENCES,
-      subjects: INITIAL_SUBJECTS,
-      assignments: INITIAL_ASSIGNMENTS,
-      submissions: INITIAL_SUBMISSIONS,
-      contractDocs: INITIAL_CONTRACT_DOCS,
+      ...rich,
       currentUser: preservedUser || NEUTRAL_ADMIN_PROFILE,
-      financialAccounts: INITIAL_FINANCIAL_ACCOUNTS,
-      planoContas: INITIAL_PLANO_CONTAS,
-      metasFinanceiras: INITIAL_METAS_FINANCEIRAS,
-      contractTemplates: INITIAL_CONTRACT_TEMPLATES,
-      contractTemplateVersions: INITIAL_CONTRACT_TEMPLATE_VERSIONS,
-      schoolRepresentatives: INITIAL_REPRESENTATIVES,
-      defaultWitnesses: INITIAL_DEFAULT_WITNESSES,
-      guieSignAudits: [],
-      events: INITIAL_CALENDAR_EVENTS,
-      colaboradores: INITIAL_COLABORADORES,
-      cargosRH: INITIAL_CARGOS_RH,
-      pontos: INITIAL_PONTOS,
-      pontoAdjustments: [],
-      ocorrenciasRH: INITIAL_OCORRENCIAS_RH,
       userAccounts: preservedAccounts,
       inviteLinks: preservedInvites,
-      rbacConfig: getDefaultRbacConfig(),
     };
-    const rehydrated = hydrateSeedContractsIfNeeded(state.contracts, {
-      templates: state.contractTemplates,
-      students: state.students,
-      classes: state.classes,
-      courses: state.courses,
-      schoolInfo: state.schoolInfo,
-      schoolRepresentatives: state.schoolRepresentatives,
-      defaultWitnesses: state.defaultWitnesses,
-    });
-    state.contracts = rehydrated.contracts;
 
     isApplyingCloudSnapshot = true;
     try {
@@ -951,16 +1265,30 @@ export const SchoolStore = {
 
     let cloudSynced = false;
     let warning: string | undefined;
-    if (options?.syncCloud !== false && isCloudActive()) {
-      try {
-        await this.pushToCloud({ silent: false });
-        cloudSynced = true;
-      } catch (err: any) {
-        warning = err?.message || 'Dados fictícios salvos localmente, mas houve falha ao enviar para a nuvem.';
+    let collectionsSynced: number | undefined;
+    let rowsWritten: number | undefined;
+    let spreadsheetUrl: string | undefined;
+
+    if (options?.syncCloud !== false) {
+      if (!hasValidCloudUrl()) {
+        await hydrateRuntimeConfig().catch(() => {});
+      }
+      if (hasValidCloudUrl()) {
+        try {
+          const pushRes = await this.pushToCloud({ silent: false, skipPreMerge: true });
+          cloudSynced = true;
+          collectionsSynced = pushRes?.collectionsSynced;
+          rowsWritten = pushRes?.rowsWritten;
+          spreadsheetUrl = pushRes?.spreadsheetUrl;
+        } catch (err: any) {
+          warning =
+            err?.message ||
+            'Dados fictícios salvos localmente, mas houve falha ao enviar para a nuvem.';
+        }
       }
     }
 
-    return { cloudSynced, warning };
+    return { cloudSynced, warning, collectionsSynced, rowsWritten, spreadsheetUrl };
   },
 
   async clearAllData(options: {
@@ -971,6 +1299,11 @@ export const SchoolStore = {
     wipeBackups?: boolean;
     wipeUsers?: boolean;
   }): Promise<CloudResetResult & { localCleared: boolean }> {
+    if (demoSandboxActive) {
+      throw new Error(
+        'Modo Demonstração ativo: os dados reais estão protegidos. Use "Restaurar Demo" para reiniciar os exemplos.'
+      );
+    }
     if (String(options.confirm || '').trim().toUpperCase() !== 'ZERAR TUDO') {
       throw new Error('Digite ZERAR TUDO para confirmar a limpeza completa.');
     }
@@ -1339,10 +1672,12 @@ export const SchoolStore = {
   },
 
   startCloudLiveSync(intervalMs = 30000) {
+    if (demoSandboxActive) return;
     if (typeof window === 'undefined') return;
     if (liveSyncTimer) clearInterval(liveSyncTimer);
 
     const runQuietPull = async () => {
+      if (demoSandboxActive) return;
       if (!isCloudActive()) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -1417,6 +1752,7 @@ export const SchoolStore = {
   },
 
   async bootstrapFromCloud(): Promise<boolean> {
+    if (demoSandboxActive) return false;
     if (bootstrapPromise) return bootstrapPromise;
 
     bootstrapPromise = (async () => {
@@ -1480,7 +1816,11 @@ export const SchoolStore = {
     return bootstrapPromise;
   },
 
-  async pushToCloud(options?: { silent?: boolean }): Promise<any> {
+  async pushToCloud(options?: { silent?: boolean; skipPreMerge?: boolean }): Promise<any> {
+    if (demoSandboxActive) {
+      if (options?.silent) return null;
+      throw new Error('Modo Demonstração ativo: as alterações de teste não são enviadas para a nuvem.');
+    }
     if (!isCloudActive() && options?.silent) return null;
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       markDatabaseSyncDirty(true);
@@ -1493,7 +1833,7 @@ export const SchoolStore = {
 
     try {
       // Revision-aware merge before push so another device's recent changes are not overwritten
-      if (lastKnownCloudRev > 0 && dirtyCollections.size > 0) {
+      if (!options?.skipPreMerge && lastKnownCloudRev > 0 && dirtyCollections.size > 0) {
         try {
           const check = await fetchFromGoogleDrive(undefined, undefined, { nocache: true });
           const remoteRev = extractCloudRev(check);
@@ -1540,6 +1880,9 @@ export const SchoolStore = {
   },
 
   async pullFromCloud(nocache = true): Promise<any> {
+    if (demoSandboxActive) {
+      throw new Error('Modo Demonstração ativo: saia do modo demo para puxar dados reais da nuvem.');
+    }
     cloudState = { ...cloudState, syncing: true, lastError: null };
     notify();
 
@@ -3811,6 +4154,9 @@ export function useSchoolStore() {
 
   return {
     ...SchoolStore.state,
+    isDemoMode: SchoolStore.isDemoSandbox(),
+    enterDemoSandbox: (role?: UserProfile['role']) => SchoolStore.enterDemoSandbox(role),
+    exitDemoSandbox: () => SchoolStore.exitDemoSandbox(),
     resetDefaults: () => SchoolStore.resetDefaults(),
     seedDemoData: (opts?: { syncCloud?: boolean }) => SchoolStore.seedDemoData(opts),
     clearAllData: (opts: {
@@ -4010,9 +4356,11 @@ export function useSchoolStore() {
     reconcileOverdueBillets: () => SchoolStore.reconcileOverdueBillets(),
     saveRbacConfig: (cfg: Partial<RbacConfig>) => SchoolStore.saveRbacConfig(cfg),
     bootstrapFromCloud: () => SchoolStore.bootstrapFromCloud(),
-    pushToCloud: (options?: { silent?: boolean }) => SchoolStore.pushToCloud(options),
+    pushToCloud: (options?: { silent?: boolean; skipPreMerge?: boolean }) =>
+      SchoolStore.pushToCloud(options),
     pullFromCloud: (nocache?: boolean) => SchoolStore.pullFromCloud(nocache),
     getFullDatabaseSnapshot: () => SchoolStore.getFullDatabaseSnapshot(),
+    getDemoSnapshotForExport: () => SchoolStore.getDemoSnapshotForExport(),
     applyDatabaseSnapshot: (raw: Record<string, any>) => SchoolStore.applyDatabaseSnapshot(raw),
     setAuthCollections: (
       payload: { userAccounts?: UserAccount[]; inviteLinks?: InviteLinkRecord[] },

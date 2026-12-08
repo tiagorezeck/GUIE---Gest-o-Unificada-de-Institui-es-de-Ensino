@@ -294,12 +294,15 @@ export function getEffectiveDriveUrl(): string {
   return normalizeGasUrl(localCfg.webappUrl || runtimeConfigState.webappUrl || GLOBAL_GAS_CONFIG.WEBAPP_URL || '');
 }
 
-export function isCloudActive(): boolean {
-  const cfg = getDriveConfig();
+export function hasValidCloudUrl(): boolean {
   const url = getEffectiveDriveUrl();
   if (!url) return false;
-  const check = validateGasUrlClient(url);
-  return check.valid && cfg.autoSync !== false;
+  return validateGasUrlClient(url).valid;
+}
+
+export function isCloudActive(): boolean {
+  const cfg = getDriveConfig();
+  return hasValidCloudUrl() && cfg.autoSync !== false;
 }
 
 export function saveDriveConfig(config: Partial<DriveEngineConfig>): DriveEngineConfig {

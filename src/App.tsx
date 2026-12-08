@@ -28,11 +28,14 @@ import { PontoEletronicoPortal } from './components/rh/PontoEletronicoPortal';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 import { FirstOpenInstallModal } from './components/pwa/FirstOpenInstallModal';
 import { AuthPortal } from './components/auth/AuthPortal';
+import { DemoPushAuthModal } from './components/auth/DemoPushAuthModal';
 import {
   DatabaseInstallerModal,
   OnboardingStep,
 } from './components/auth/DatabaseInstallerModal';
-import { Database, ShieldCheck } from 'lucide-react';
+import { CloudUpload, Database, FileSpreadsheet, ShieldCheck } from 'lucide-react';
+import { toast } from 'sonner';
+import { exportSnapshotToExcel } from './utils/sheetsTemplateExport';
 import {
   AuthBootstrapStatus,
   fetchAuthStatus,
@@ -166,6 +169,7 @@ export default function App() {
   );
 
   const [activeBillet, setActiveBillet] = useState<Billet | null>(null);
+  const [demoPushModalOpen, setDemoPushModalOpen] = useState(false);
   const [activeContract, setActiveContract] = useState<Contract | null>(null);
   const [guieSignContract, setGuieSignContract] = useState<Contract | null>(null);
   const [selectedStudentForDetails, setSelectedStudentForDetails] = useState<Student | null>(null);
@@ -353,7 +357,27 @@ export default function App() {
     navigate('/configuracoes');
   };
 
+  const handleEnterDemo = () => {
+    setSessionExpiredBanner(null);
+    setOnboardingOpen(false);
+    const demoUser = store.enterDemoSandbox('diretor');
+    setSessionUser(demoUser);
+    const portalMeta = getPortalAppMeta(activePortalApp);
+    if (activePortalApp !== 'sistema' && ALL_SCHOOL_ROUTES.includes(portalMeta.route)) {
+      navigate(portalMeta.route);
+    } else {
+      navigate('/');
+    }
+  };
+
   const handleLogout = async () => {
+    if (store.isDemoMode) {
+      store.exitDemoSandbox();
+      setOnboardingOpen(false);
+      setSessionUser(null);
+      navigate('/');
+      return;
+    }
     store.resetBootstrapLock();
     setOnboardingOpen(false);
     try {
@@ -431,7 +455,9 @@ export default function App() {
           gasLinkedFromUrl={urlInviteInfo.gasLinkedFromUrl}
           onRefreshStatus={refreshAuthStatus}
           onNavigateExternalEnroll={() => navigate('/estudante/matricula')}
+          onEnterDemo={handleEnterDemo}
           onAuthenticated={({ user, needsAdminSetup, driveConnected, userAccounts, inviteLinks }) => {
+            if (store.isDemoMode) store.exitDemoSandbox();
             setSessionExpiredBanner(null);
             setSessionUser(user);
             store.setCurrentUser(user);
@@ -563,6 +589,60 @@ export default function App() {
       />
 
       <div className="flex-1 flex flex-col pl-14 md:pl-16 min-w-0 overflow-x-hidden">
+        {store.isDemoMode && (
+          <div className="no-print bg-indigo-600 text-white px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs">
+            <span className="font-medium">
+              <strong>Modo Demonstração:</strong> dados fictícios isolados. Para ver todos os cabeçalhos do Sheets, baixe o Excel ou faça Push autenticado como Admin.
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    const demoSnap = store.getDemoSnapshotForExport();
+                    const { tabsExported, rowsExported } = exportSnapshotToExcel(demoSnap);
+                    toast.success(
+                      `Planilha modelo baixada (${tabsExported} abas, ${rowsExported} linhas demo + índice de cabeçalhos)!`
+                    );
+                  } catch (err: any) {
+                    toast.error(err?.message || 'Erro ao gerar planilha Excel.');
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition whitespace-nowrap inline-flex items-center gap-1"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Modelo Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDemoPushModalOpen(true)}
+                className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold transition whitespace-nowrap inline-flex items-center gap-1"
+              >
+                <CloudUpload className="w-3.5 h-3.5" />
+                <span>Push Demo p/ Nuvem</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const freshUser = store.enterDemoSandbox('diretor');
+                  setSessionUser(freshUser);
+                  navigate('/');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold border border-white/25 transition whitespace-nowrap"
+              >
+                Restaurar Demo
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="px-3 py-1 rounded-lg bg-white text-indigo-700 hover:bg-indigo-50 font-bold transition whitespace-nowrap"
+              >
+                Fazer Login
+              </button>
+            </div>
+          </div>
+        )}
+
         <OfflineIndicator />
 
         {isSimulatingOtherRole && (
@@ -1154,6 +1234,58 @@ export default function App() {
               store.setAuthCollections({ userAccounts, inviteLinks }, true);
             }
             await refreshAuthStatus();
+          }}
+        />
+      )}
+      {demoPushModalOpen && store.isDemoMode && (
+        <DemoPushAuthModal
+          onClose={() => setDemoPushModalOpen(false)}
+          onDownloadExcel={() => {
+            try {
+              const demoSnap = store.getDemoSnapshotForExport();
+              const { tabsExported, rowsExported } = exportSnapshotToExcel(demoSnap);
+              toast.success(
+                `Modelo Excel baixado (${tabsExported} abas, ${rowsExported} linhas demo + índice de cabeçalhos)!`
+              );
+            } catch (err: any) {
+              toast.error(err?.message || 'Erro ao gerar planilha Excel.');
+            }
+          }}
+          onAuthenticatedAndPush={async ({
+            user,
+            userAccounts,
+            inviteLinks,
+            driveConnected,
+            hasUrl,
+          }) => {
+            store.exitDemoSandbox();
+            setDemoPushModalOpen(false);
+            setSessionExpiredBanner(null);
+            setSessionUser(user);
+            store.setCurrentUser(user);
+            if (userAccounts || inviteLinks) {
+              store.setAuthCollections({ userAccounts, inviteLinks }, true);
+            }
+            const connected = Boolean(driveConnected || hasUrl || getEffectiveDriveUrl());
+            setLocalDriveConnected(connected);
+
+            const res = await store.seedDemoData({ syncCloud: connected });
+            if (res.cloudSynced) {
+              toast.success(
+                `Dados demo enviados para o Google Sheets! ${res.collectionsSynced || 42} abas (${res.rowsWritten || 0} linhas) preenchidas com cabeçalhos.`
+              );
+            } else if (res.warning) {
+              toast.warning(
+                `Dados demo carregados localmente. Aviso da nuvem: ${res.warning}`
+              );
+            } else {
+              toast.info(
+                'Dados demo carregados! Cole a URL do Google Apps Script abaixo e clique em "Enviar para Nuvem (Push Agora)".'
+              );
+            }
+
+            setConfigInitialTab('dados');
+            navigate('/configuracoes');
           }}
         />
       )}

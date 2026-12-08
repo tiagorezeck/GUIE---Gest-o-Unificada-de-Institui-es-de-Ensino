@@ -21,6 +21,7 @@ import {
   ChevronDown,
   ChevronUp,
   Database,
+  Sparkles,
 } from 'lucide-react';
 import { SchoolInfo, UserAccount, UserProfile } from '../../types';
 import {
@@ -55,6 +56,7 @@ interface AuthPortalProps {
   }) => void;
   onRefreshStatus: (inviteCode?: string) => Promise<void>;
   onNavigateExternalEnroll: () => void;
+  onEnterDemo?: () => void;
 }
 
 const PUBLIC_ROLE_OPTIONS: { value: UserProfile['role']; label: string; desc: string }[] = [
@@ -80,6 +82,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   onAuthenticated,
   onRefreshStatus,
   onNavigateExternalEnroll,
+  onEnterDemo,
 }) => {
   const defaultAdminActive = Boolean(
     authStatus && (authStatus.defaultAdminActive ?? !authStatus.hasAdmin)
@@ -707,6 +710,30 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                       )}
                     </div>
                   </form>
+
+                  {onEnterDemo && (
+                    <div className="pt-2 space-y-2">
+                      <div className="relative flex items-center justify-center">
+                        <div className="border-t border-slate-200 w-full" />
+                        <span className="bg-white px-2.5 text-[11px] font-medium text-slate-400 uppercase tracking-wider shrink-0">
+                          ou
+                        </span>
+                        <div className="border-t border-slate-200 w-full" />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={onEnterDemo}
+                        className="w-full py-2.5 px-4 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-semibold rounded-xl text-sm transition flex items-center justify-center gap-2 disabled:opacity-50"
+                      >
+                        <Sparkles className="w-4 h-4 text-indigo-600 shrink-0" />
+                        <span>Acessar Dados Demo (sem cadastro)</span>
+                      </button>
+                      <p className="text-[11px] text-center text-slate-500">
+                        Ambiente de demonstração isolado — navegue livremente sem alterar dados reais.
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
 

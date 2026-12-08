@@ -45,6 +45,7 @@ import {
 } from 'lucide-react';
 import { useSchoolStore } from '../../services/store';
 import { APPS_SCRIPT_SOURCE_CODE } from '../../services/appsScriptTemplate';
+import { exportSnapshotToExcel } from '../../utils/sheetsTemplateExport';
 import {
   configureDriveApiSecret,
   createDriveCheckpoint,
@@ -136,6 +137,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
   const [isSeedConfirmOpen, setIsSeedConfirmOpen] = useState(false);
+  const [isEmptyPushPromptOpen, setIsEmptyPushPromptOpen] = useState(false);
   const [isSeedingDemo, setIsSeedingDemo] = useState(false);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
@@ -656,18 +658,25 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
     }
   };
 
-  const handlePushNow = async () => {
+  const isLocalDatabaseEmpty =
+    store.students.length === 0 &&
+    store.courses.length === 0 &&
+    store.leads.length === 0 &&
+    store.colaboradores.length === 0;
+
+  const executeRawPushNow = async () => {
     const validation = validateGasUrlClient(appsScriptUrl);
     if (!validation.valid) {
       showNotification(validation.error || 'Configure uma URL /exec válida antes de enviar.', 'error');
       return;
     }
+    setIsEmptyPushPromptOpen(false);
     saveDriveConfig({ webappUrl: validation.normalizedUrl, apiToken: apiTokenInput.trim() });
     setIsSyncingSheets(true);
     try {
-      const res = await store.pushToCloud();
+      const res = await store.pushToCloud({ silent: false });
       showNotification(
-        `Sincronizado! ${res?.collectionsSynced || 36} tabelas (${res?.rowsWritten || 0} linhas) espelhadas no Drive e Sheets.`,
+        `Sincronizado! ${res?.collectionsSynced || 42} abas (${res?.rowsWritten || 0} linhas) espelhadas no Drive e Google Sheets.`,
         'success'
       );
       await handleRefreshFiles(validation.normalizedUrl, apiTokenInput.trim());
@@ -675,6 +684,32 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
       showNotification(err?.message || 'Falha ao sincronizar com a nuvem.', 'error');
     } finally {
       setIsSyncingSheets(false);
+    }
+  };
+
+  const handlePushNow = async () => {
+    const validation = validateGasUrlClient(appsScriptUrl);
+    if (!validation.valid) {
+      showNotification(validation.error || 'Configure uma URL /exec válida antes de enviar.', 'error');
+      return;
+    }
+    if (isLocalDatabaseEmpty) {
+      setIsEmptyPushPromptOpen(true);
+      return;
+    }
+    await executeRawPushNow();
+  };
+
+  const handleDownloadDemoExcel = () => {
+    try {
+      const demoSnap = store.getDemoSnapshotForExport();
+      const { tabsExported, rowsExported } = exportSnapshotToExcel(demoSnap);
+      showNotification(
+        `Modelo Excel baixado! ${tabsExported} abas (${rowsExported} linhas demo) + aba índice com todos os cabeçalhos do Google Sheets.`,
+        'success'
+      );
+    } catch (err: any) {
+      showNotification(err?.message || 'Erro ao gerar planilha Excel modelo.', 'error');
     }
   };
 
@@ -771,13 +806,25 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
 
   const handleSeedDemoData = async () => {
     setIsSeedingDemo(true);
+    setIsEmptyPushPromptOpen(false);
     try {
+      const validation = validateGasUrlClient(appsScriptUrl);
+      if (validation.valid) {
+        saveDriveConfig({ webappUrl: validation.normalizedUrl, apiToken: apiTokenInput.trim() });
+      }
       const res = await store.seedDemoData({ syncCloud: true });
       setIsSeedConfirmOpen(false);
       if (res.cloudSynced) {
-        await handleRefreshFiles().catch(() => {});
+        await handleRefreshFiles(
+          validation.valid ? validation.normalizedUrl : undefined,
+          validation.valid ? apiTokenInput.trim() : undefined
+        ).catch(() => {});
+        const detail =
+          res.collectionsSynced !== undefined
+            ? ` ${res.collectionsSynced} abas (${res.rowsWritten || 0} linhas) preenchidas com cabeçalhos no Google Sheets!`
+            : '';
         showNotification(
-          'Dados fictícios carregados com sucesso e sincronizados com o Google Drive & Sheets!',
+          `Dados demo carregados e enviados para a nuvem!${detail}`,
           'success'
         );
       } else if (res.warning) {
@@ -1424,7 +1471,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={isSyncingSheets || !urlCheck?.valid}
+                  disabled={isSyncingSheets || isSeedingDemo || !urlCheck?.valid}
                   onClick={handlePushNow}
                   className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl text-xs flex items-center gap-2 transition whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
@@ -1432,10 +1479,31 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                   <span>{isSyncingSheets ? 'Sincronizando...' : 'Enviar para Nuvem (Push Agora)'}</span>
                 </button>
 
+                <button
+                  type="button"
+                  disabled={isSyncingSheets || isSeedingDemo || !urlCheck?.valid}
+                  onClick={() => setIsSeedConfirmOpen(true)}
+                  className="px-3.5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs flex items-center gap-1.5 transition whitespace-nowrap shrink-0 disabled:opacity-50"
+                  title="Carrega dados demo completos e sobe todas as abas e cabeçalhos para o Google Sheets"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>{isSeedingDemo ? 'Enviando Demo...' : 'Subir Demo p/ Sheets'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadDemoExcel}
+                  className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 font-semibold rounded-xl text-xs flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+                  title="Baixa planilha Excel (.xlsx) com todas as 42 abas, cabeçalhos exatos e exemplos para importação"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                  <span>Modelo Excel (.xlsx)</span>
+                </button>
+
                 {!isPullConfirmOpen ? (
                   <button
                     type="button"
-                    disabled={isSyncingSheets || !urlCheck?.valid}
+                    disabled={isSyncingSheets || isSeedingDemo || !urlCheck?.valid}
                     onClick={() => setIsPullConfirmOpen(true)}
                     className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl text-xs flex items-center gap-2 transition whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
@@ -1462,6 +1530,45 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                   </div>
                 )}
               </div>
+
+              {isEmptyPushPromptOpen && (
+                <div className="w-full p-3.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                  <div className="space-y-0.5">
+                    <p className="font-bold text-amber-200">
+                      Seu banco local está vazio — sem dados, o Sheets exibe “Sem registros” nas abas.
+                    </p>
+                    <p className="text-[11px] text-amber-100/90">
+                      Deseja subir os <strong>Dados Demo completos</strong> agora para preencher todas as abas e visualizar todos os cabeçalhos para importação?
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isSeedingDemo || isSyncingSheets}
+                      onClick={handleSeedDemoData}
+                      className="px-3.5 py-1.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-1.5 transition"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{isSeedingDemo ? 'Enviando...' : 'Subir Dados Demo no Sheets'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSeedingDemo || isSyncingSheets}
+                      onClick={executeRawPushNow}
+                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 font-semibold rounded-lg text-xs transition"
+                    >
+                      Enviar Vazio Mesmo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsEmptyPushPromptOpen(false)}
+                      className="px-2 py-1.5 text-slate-300 hover:text-white text-xs"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-2">
                 {driveConfig.spreadsheetUrl && (
