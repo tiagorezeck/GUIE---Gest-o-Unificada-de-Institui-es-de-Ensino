@@ -219,7 +219,7 @@ export const Marketing: React.FC<Props> = ({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-x-auto subtle-scrollbar md:overflow-visible">
+      <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl border border-slate-200 shadow-sm overflow-x-auto subtle-scrollbar md:overflow-visible">
         <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap">
           {[
             { id: 'campanhas', label: 'Campanhas de Captação', icon: Megaphone },
@@ -232,7 +232,7 @@ export const Marketing: React.FC<Props> = ({
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as any)}
-                className={`py-3 sm:py-3.5 px-4 sm:px-6 flex items-center space-x-2 text-xs font-semibold border-b-2 transition whitespace-nowrap ${
+                className={`py-3 sm:py-3.5 px-4 sm:px-6 flex items-center space-x-2 text-xs font-semibold border-b-2 transition whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'border-purple-600 text-purple-600 bg-purple-50/40'
                     : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'

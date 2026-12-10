@@ -20,14 +20,28 @@ import {
   TrendingUp,
   Tag,
 } from 'lucide-react';
-import { Lead, LeadStage, ClassItem, Course, Student, UserProfile } from '../../types';
+import {
+  Lead,
+  LeadStage,
+  ClassItem,
+  Course,
+  Student,
+  UserProfile,
+  Colaborador,
+  UserAccount,
+  SaleParticipantSplit,
+} from '../../types';
 import { CRMCard, calculateLeadSLA } from './CRMCard';
 import { LeadDetailDrawer } from './LeadDetailDrawer';
+import { LeadClosingSplitModal, LeadClosingConfirmPayload } from './LeadClosingSplitModal';
+import { useSchoolStore } from '../../services/store';
 
 export interface CRMKanbanProps {
   leads: Lead[];
   classes: ClassItem[];
   courses: Course[];
+  colaboradores?: Colaborador[];
+  userAccounts?: UserAccount[];
   busca?: string;
   isGestaoAVista?: boolean;
   currentUser?: UserProfile;
@@ -42,7 +56,25 @@ export interface CRMKanbanProps {
       user: string;
     }
   ) => void;
-  onConvertLeadToStudent: (leadId: string, classId: string) => Student | null;
+  onConvertLeadToStudent: (
+    leadId: string,
+    classId: string,
+    closingData?: {
+      closedValue?: number;
+      splits?: SaleParticipantSplit[];
+      closedBy?: string;
+    }
+  ) => Student | null;
+  onCloseLeadAsWon?: (
+    leadId: string,
+    closingData: {
+      closedValue: number;
+      splits: SaleParticipantSplit[];
+      closedBy?: string;
+      enrollNow?: boolean;
+      classId?: string;
+    }
+  ) => Student | null;
   onOpenWhatsApp: (recipient: string, phone: string, email: string, message: string) => void;
   onOpenNewLeadModal?: () => void;
 }
@@ -111,6 +143,8 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
   leads,
   classes,
   courses,
+  colaboradores,
+  userAccounts,
   busca = '',
   isGestaoAVista = false,
   currentUser,
@@ -118,9 +152,14 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
   onUpdateLead,
   onAddLeadInteraction,
   onConvertLeadToStudent,
+  onCloseLeadAsWon,
   onOpenWhatsApp,
   onOpenNewLeadModal,
 }) => {
+  const store = useSchoolStore();
+  const resolvedColaboradores = colaboradores ?? store.colaboradores ?? [];
+  const resolvedUserAccounts = userAccounts ?? store.userAccounts ?? [];
+
   // Kanban display mode: 'cards' (Colunas) or 'lista' (Tabela Lista)
   const [kanbanMode, setKanbanMode] = useState<'cards' | 'lista'>('cards');
   const [selectedStageFilter, setSelectedStageFilter] = useState<'todos' | LeadStage | 'macro'>('todos');
@@ -142,15 +181,26 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
   const [scheduleTitle, setScheduleTitle] = useState('Visita Presencial & Aula Experimental');
   const [scheduleNotes, setScheduleNotes] = useState('');
 
-  // Conversion Modal State
-  const [conversionLead, setConversionLead] = useState<Lead | null>(null);
-  const [targetClassId, setTargetClassId] = useState(classes[0]?.id || '');
+  // Closing / Conversion Split Modal State
+  const [closingModalState, setClosingModalState] = useState<{
+    lead: Lead;
+    initialEnroll: boolean;
+  } | null>(null);
 
   // Detail Drawer State
   const [detailDrawer, setDetailDrawer] = useState<{ isOpen: boolean; lead: Lead | null }>({
     isOpen: false,
     lead: null,
   });
+
+  // Keep detailDrawer lead synced with latest store updates
+  useEffect(() => {
+    if (!detailDrawer.isOpen || !detailDrawer.lead) return;
+    const latest = leads.find((l) => l.id === detailDrawer.lead?.id);
+    if (latest && latest !== detailDrawer.lead) {
+      setDetailDrawer((prev) => ({ ...prev, lead: latest }));
+    }
+  }, [leads, detailDrawer.isOpen, detailDrawer.lead]);
 
   // Collapsed Stages State
   const [collapsedStages, setCollapsedStages] = useState<Record<string, boolean>>({});
@@ -202,7 +252,19 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
     setCollapsedStages((prev) => ({ ...prev, [stageId]: !prev[stageId] }));
   };
 
+  const openClosingModal = (lead: Lead, initialEnroll = !lead.convertedStudentId) => {
+    setClosingModalState({ lead, initialEnroll });
+  };
+
   const handleCompleteMove = (leadId: string, stageId: LeadStage, timelineNoteText?: string) => {
+    if (stageId === 'matriculado') {
+      const targetLead = leads.find((l) => l.id === leadId);
+      if (targetLead) {
+        openClosingModal(targetLead, !targetLead.convertedStudentId);
+      }
+      return;
+    }
+
     onUpdateLeadStage(leadId, stageId);
 
     const stageLabel = sortedStages.find((s) => s.id === stageId)?.label || stageId;
@@ -212,16 +274,8 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
       date: now,
       type: stageId === 'visita' ? 'Visita Presencial' : 'WhatsApp',
       notes: timelineNoteText || `Mudança de Etapa: Movido para ${stageLabel}`,
-      user: 'Equipe Comercial',
+      user: currentUser?.name || 'Equipe Comercial',
     });
-
-    // If moved to enrollment, suggest direct enrollment conversion
-    if (stageId === 'matriculado') {
-      const targetLead = leads.find((l) => l.id === leadId);
-      if (targetLead) {
-        setConversionLead(targetLead);
-      }
-    }
   };
 
   const onDrop = (stageId: LeadStage) => {
@@ -233,6 +287,13 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
     // Trigger scheduling modal if moving to 'visita'
     if (stageId === 'visita') {
       setSchedulingModal({ isOpen: true, lead, stageId });
+      setDraggedItem(null);
+      return;
+    }
+
+    // Trigger closing & sale split modal if moving to 'matriculado' (Ganho)
+    if (stageId === 'matriculado') {
+      openClosingModal(lead, !lead.convertedStudentId);
       setDraggedItem(null);
       return;
     }
@@ -253,10 +314,26 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
     setScheduleNotes('');
   };
 
-  const handleExecuteConversion = () => {
-    if (!conversionLead || !targetClassId) return;
-    onConvertLeadToStudent(conversionLead.id, targetClassId);
-    setConversionLead(null);
+  const handleConfirmClosingSplit = (payload: LeadClosingConfirmPayload) => {
+    const closingHandler = onCloseLeadAsWon ?? store.closeLeadAsWon;
+    if (closingHandler) {
+      closingHandler(payload.leadId, {
+        closedValue: payload.closedValue,
+        splits: payload.splits,
+        closedBy: currentUser?.name || 'Equipe Comercial',
+        enrollNow: payload.enrollNow,
+        classId: payload.classId,
+      });
+    } else if (payload.enrollNow && payload.classId) {
+      onConvertLeadToStudent(payload.leadId, payload.classId, {
+        closedValue: payload.closedValue,
+        splits: payload.splits,
+        closedBy: currentUser?.name || 'Equipe Comercial',
+      });
+    } else {
+      onUpdateLeadStage(payload.leadId, 'matriculado');
+    }
+    setClosingModalState(null);
   };
 
   return (
@@ -717,21 +794,42 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
                           </div>
                         </td>
 
-                        {/* Consultor */}
+                        {/* Consultor / Vendedores */}
                         <td className="p-3">
-                          <span className="text-[11px] font-medium text-slate-700 flex items-center gap-1">
-                            <UserCheck className="w-3 h-3 text-indigo-500" />
-                            {lead.assignedTo || 'Geral'}
-                          </span>
+                          {lead.closingSplits && lead.closingSplits.length > 0 ? (
+                            <div className="space-y-0.5">
+                              {lead.closingSplits.map((sp, sIdx) => (
+                                <span
+                                  key={`${sp.name}-${sIdx}`}
+                                  className="text-[10.5px] font-bold text-emerald-700 flex items-center gap-1"
+                                >
+                                  <UserCheck className="w-3 h-3 text-emerald-600 shrink-0" />
+                                  {sp.name} ({Math.round(sp.computedPercent ?? 0)}%)
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-[11px] font-medium text-slate-700 flex items-center gap-1">
+                              <UserCheck className="w-3 h-3 text-indigo-500" />
+                              {lead.assignedTo || 'Geral'}
+                            </span>
+                          )}
                           <span className="text-[9.5px] text-slate-400 block truncate">{lead.source}</span>
                         </td>
 
                         {/* Valor */}
                         <td className="p-3 text-right">
                           <span className="font-bold font-mono text-emerald-700 text-[11px] block">
-                            R$ {lead.estimatedValue ? lead.estimatedValue.toLocaleString('pt-BR', { minimumFractionDigits: 0 }) : '0'}
+                            R${' '}
+                            {(lead.closedValue || lead.estimatedValue)
+                              ? (lead.closedValue || lead.estimatedValue).toLocaleString('pt-BR', {
+                                  minimumFractionDigits: 0,
+                                })
+                              : '0'}
                           </span>
-                          <span className="text-[9px] text-slate-400">Anuidade est.</span>
+                          <span className="text-[9px] text-slate-400">
+                            {lead.closedValue ? 'Valor fechado' : 'Anuidade est.'}
+                          </span>
                         </td>
 
                         {/* Ações */}
@@ -743,13 +841,21 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
                           >
                             Ficha
                           </button>
-                          {!isEnrolled && (
+                          {!isEnrolled ? (
                             <button
                               type="button"
-                              onClick={() => setConversionLead(lead)}
+                              onClick={() => openClosingModal(lead, true)}
                               className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10.5px] font-bold transition shadow-2xs"
                             >
                               Matricular
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openClosingModal(lead, !lead.convertedStudentId)}
+                              className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-[10.5px] font-bold transition"
+                            >
+                              Divisão
                             </button>
                           )}
                         </td>
@@ -772,13 +878,18 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
         currentUser={currentUser}
         onUpdateLead={onUpdateLead}
         onUpdateStage={(id, stage) => {
+          if (stage === 'matriculado') {
+            const target = leads.find((l) => l.id === id) || detailDrawer.lead;
+            if (target) openClosingModal(target, !target.convertedStudentId);
+            return;
+          }
           onUpdateLeadStage(id, stage);
           if (detailDrawer.lead) {
             setDetailDrawer({ isOpen: true, lead: { ...detailDrawer.lead, stage } });
           }
         }}
         onAddInteraction={onAddLeadInteraction}
-        onOpenConversionModal={(l) => setConversionLead(l)}
+        onOpenConversionModal={(l) => openClosingModal(l, !l.convertedStudentId)}
         onOpenScheduleModal={(l) => setSchedulingModal({ isOpen: true, lead: l, stageId: 'visita' })}
         onOpenWhatsApp={onOpenWhatsApp}
       />
@@ -873,69 +984,19 @@ export const CRMKanban: React.FC<CRMKanbanProps> = ({
         </div>
       )}
 
-      {/* 5. Modal de Conversão para Matrícula */}
-      {conversionLead && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-              <div>
-                <h3 className="font-bold text-base text-slate-900">Converter Lead em Matrícula</h3>
-                <p className="text-xs text-emerald-600 font-medium">Integração Automática com a Secretaria</p>
-              </div>
-              <button
-                onClick={() => setConversionLead(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-100 text-xs text-emerald-900 space-y-1">
-              <p className="font-bold">Aluno: {conversionLead.name}</p>
-              <p>Telefone: {conversionLead.phone} • E-mail: {conversionLead.email}</p>
-              <p>Curso: {conversionLead.courseOfInterest}</p>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Selecione a Turma de Destino *</label>
-                <select
-                  value={targetClassId}
-                  onChange={(e) => setTargetClassId(e.target.value)}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-1 focus:ring-emerald-500 font-medium text-slate-800"
-                >
-                  {classes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} - {c.courseName} ({c.scheduleDays.join(', ')} {c.scheduleTime})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                Ao confirmar, o sistema criará o cadastro oficial do aluno na Secretaria, gerará o contrato educacional e emitirá o primeiro boleto de mensalidade.
-              </p>
-            </div>
-
-            <div className="pt-3 border-t border-slate-200 flex justify-end space-x-2">
-              <button
-                type="button"
-                onClick={() => setConversionLead(null)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-medium text-xs"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleExecuteConversion}
-                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold shadow-xs text-xs"
-              >
-                Confirmar Matrícula
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* 5. Modal de Fechamento (Ganho) com Divisão de Venda */}
+      <LeadClosingSplitModal
+        isOpen={Boolean(closingModalState)}
+        lead={closingModalState?.lead || null}
+        classes={classes}
+        courses={courses}
+        colaboradores={resolvedColaboradores}
+        userAccounts={resolvedUserAccounts}
+        currentUser={currentUser}
+        initialEnrollChecked={closingModalState?.initialEnroll ?? true}
+        onClose={() => setClosingModalState(null)}
+        onConfirm={handleConfirmClosingSplit}
+      />
     </div>
   );
 };

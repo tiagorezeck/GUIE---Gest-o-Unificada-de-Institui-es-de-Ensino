@@ -269,7 +269,7 @@ export const PortalAluno: React.FC<Props> = ({
       </div>
 
       {/* Tabs Bar */}
-      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-x-auto subtle-scrollbar md:overflow-visible">
+      <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl shadow-sm border border-slate-200 overflow-x-auto subtle-scrollbar md:overflow-visible">
         <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap text-xs font-semibold">
           {[
             { id: 'boletim', label: 'Boletim & Notas', icon: GraduationCap },
@@ -301,7 +301,7 @@ export const PortalAluno: React.FC<Props> = ({
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as any)}
-                className={`py-3 sm:py-3.5 px-3.5 sm:px-5 flex items-center space-x-2 border-b-2 transition whitespace-nowrap ${
+                className={`py-3 sm:py-3.5 px-3.5 sm:px-5 flex items-center space-x-2 border-b-2 transition whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'border-indigo-600 text-indigo-600 bg-indigo-50/40'
                     : 'border-transparent text-slate-600 hover:text-slate-900'

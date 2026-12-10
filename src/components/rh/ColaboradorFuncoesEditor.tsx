@@ -93,6 +93,14 @@ export const ColaboradorFuncoesEditor: React.FC<ColaboradorFuncoesEditorProps> =
         matchingCargo?.suggestedSalaryOrRate && matchingCargo.suggestedSalaryOrRate > 0
           ? matchingCargo.suggestedSalaryOrRate
           : 0,
+      commissionPercent:
+        matchingCargo?.commissionPercent && matchingCargo.commissionPercent > 0
+          ? matchingCargo.commissionPercent
+          : undefined,
+      closingBonusPerEnrollment:
+        matchingCargo?.closingBonusPerEnrollment && matchingCargo.closingBonusPerEnrollment > 0
+          ? matchingCargo.closingBonusPerEnrollment
+          : undefined,
       remunerationType:
         role === 'socio'
           ? 'pro_labore'
@@ -100,6 +108,12 @@ export const ColaboradorFuncoesEditor: React.FC<ColaboradorFuncoesEditorProps> =
           ? 'hora'
           : matchingCargo?.rateType === 'diaria'
           ? 'diaria'
+          : matchingCargo?.rateType === 'comissao'
+          ? 'comissao'
+          : matchingCargo?.rateType === 'fixo_comissao'
+          ? 'fixo_comissao'
+          : matchingCargo?.rateType === 'fixo_fechamento'
+          ? 'fixo_fechamento'
           : getCatalogItemForRole(role).defaultRemunerationType,
     });
     const next = [...funcoes, created];
@@ -134,8 +148,22 @@ export const ColaboradorFuncoesEditor: React.FC<ColaboradorFuncoesEditorProps> =
           ? 'hora'
           : cargo.rateType === 'diaria'
           ? 'diaria'
+          : cargo.rateType === 'comissao'
+          ? 'comissao'
+          : cargo.rateType === 'fixo_comissao'
+          ? 'fixo_comissao'
+          : cargo.rateType === 'fixo_fechamento'
+          ? 'fixo_fechamento'
           : 'mensal',
       amount: Number(cargo.suggestedSalaryOrRate || 0),
+      commissionPercent:
+        cargo.commissionPercent && cargo.commissionPercent > 0
+          ? Number(cargo.commissionPercent)
+          : undefined,
+      closingBonusPerEnrollment:
+        cargo.closingBonusPerEnrollment && cargo.closingBonusPerEnrollment > 0
+          ? Number(cargo.closingBonusPerEnrollment)
+          : undefined,
     });
     onChangeFuncoes([...funcoes, created]);
     if (inferredRole === 'socio' || cargo.pontoExemptByDefault) {
@@ -172,10 +200,33 @@ export const ColaboradorFuncoesEditor: React.FC<ColaboradorFuncoesEditorProps> =
         f.expectedUnits !== undefined && Number.isFinite(Number(f.expectedUnits))
           ? Math.max(0, Number(f.expectedUnits))
           : 0;
-      if (f.remunerationType === 'mensal') fixed += amt;
-      else if (f.remunerationType === 'pro_labore') proLabore += amt;
-      else if (f.remunerationType === 'comissao') commission += amt;
-      else if (f.remunerationType === 'hora' || f.remunerationType === 'diaria') {
+      const pct =
+        f.commissionPercent !== undefined && Number.isFinite(Number(f.commissionPercent))
+          ? Math.max(0, Number(f.commissionPercent))
+          : 0;
+      const closingBonus =
+        f.closingBonusPerEnrollment !== undefined &&
+        Number.isFinite(Number(f.closingBonusPerEnrollment))
+          ? Math.max(0, Number(f.closingBonusPerEnrollment))
+          : 0;
+
+      if (f.remunerationType === 'mensal') {
+        fixed += amt;
+      } else if (f.remunerationType === 'pro_labore') {
+        proLabore += amt;
+      } else if (f.remunerationType === 'comissao') {
+        commission += amt;
+        if (pct > 0 && units > 0) estimatedVar += (units * pct) / 100;
+        else if (pct > 0) hasUnestimatedVar = true;
+      } else if (f.remunerationType === 'fixo_comissao') {
+        fixed += amt;
+        if (pct > 0 && units > 0) estimatedVar += (units * pct) / 100;
+        else if (pct > 0) hasUnestimatedVar = true;
+      } else if (f.remunerationType === 'fixo_fechamento') {
+        fixed += amt;
+        if (closingBonus > 0 && units > 0) estimatedVar += closingBonus * units;
+        else if (closingBonus > 0) hasUnestimatedVar = true;
+      } else if (f.remunerationType === 'hora' || f.remunerationType === 'diaria') {
         if (units > 0) estimatedVar += amt * units;
         else if (amt > 0) hasUnestimatedVar = true;
       }
@@ -298,9 +349,23 @@ export const ColaboradorFuncoesEditor: React.FC<ColaboradorFuncoesEditorProps> =
 
         {funcoes.map((fn, idx) => {
           const cat = getCatalogItemForRole(fn.role);
-          const typeInfo = REMUNERACAO_TIPO_LABELS[fn.remunerationType];
-          const showUnits = fn.remunerationType === 'hora' || fn.remunerationType === 'diaria';
+          const typeInfo = REMUNERACAO_TIPO_LABELS[fn.remunerationType] || REMUNERACAO_TIPO_LABELS.mensal;
+          const isHourlyOrDaily = fn.remunerationType === 'hora' || fn.remunerationType === 'diaria';
+          const isFixoComissao = fn.remunerationType === 'fixo_comissao';
+          const isFixoFechamento = fn.remunerationType === 'fixo_fechamento';
+          const isOnlyComissao = fn.remunerationType === 'comissao';
+          const isCommercialContext = fn.role === 'comercial' || fn.department === 'Comercial';
+
           const amt = Number.isFinite(Number(fn.amount)) ? Math.max(0, Number(fn.amount)) : 0;
+          const pct =
+            fn.commissionPercent !== undefined && Number.isFinite(Number(fn.commissionPercent))
+              ? Math.max(0, Number(fn.commissionPercent))
+              : 0;
+          const closingBonus =
+            fn.closingBonusPerEnrollment !== undefined &&
+            Number.isFinite(Number(fn.closingBonusPerEnrollment))
+              ? Math.max(0, Number(fn.closingBonusPerEnrollment))
+              : 0;
           const units =
             fn.expectedUnits !== undefined && Number.isFinite(Number(fn.expectedUnits))
               ? Math.max(0, Number(fn.expectedUnits))
@@ -327,6 +392,11 @@ export const ColaboradorFuncoesEditor: React.FC<ColaboradorFuncoesEditorProps> =
                   {fn.role === 'diretor' && (
                     <span className="text-[10px] font-semibold text-indigo-700 truncate">
                       Acesso total (exceto BD)
+                    </span>
+                  )}
+                  {isCommercialContext && (
+                    <span className="text-[10px] font-semibold text-sky-700 truncate">
+                      Suporta Fixo + Comissão (%) ou Fixo + Fechamento (R$/matrícula)
                     </span>
                   )}
                 </div>
@@ -403,12 +473,16 @@ export const ColaboradorFuncoesEditor: React.FC<ColaboradorFuncoesEditorProps> =
 
               <div
                 className={`grid grid-cols-1 ${
-                  showUnits ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+                  isHourlyOrDaily || isFixoComissao || isFixoFechamento
+                    ? 'sm:grid-cols-2 lg:grid-cols-4'
+                    : isOnlyComissao
+                    ? 'sm:grid-cols-3'
+                    : 'sm:grid-cols-2'
                 } gap-2.5 text-xs`}
               >
-                <div>
+                <div className={isHourlyOrDaily || isFixoComissao || isFixoFechamento ? 'lg:col-span-1' : ''}>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Tipo de Remuneração
+                    Forma de Pagamento
                   </label>
                   <select
                     value={fn.remunerationType}
@@ -429,7 +503,11 @@ export const ColaboradorFuncoesEditor: React.FC<ColaboradorFuncoesEditorProps> =
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Valor ({typeInfo.unit === '/mês' ? 'R$ / mês' : `R$ ${typeInfo.unit}`})
+                    {isFixoComissao || isFixoFechamento
+                      ? 'Valor Fixo Mensal (R$)'
+                      : isOnlyComissao
+                      ? 'Bônus Base (R$ opc.)'
+                      : `Valor (${typeInfo.unit === '/mês' ? 'R$ / mês' : `R$ ${typeInfo.unit}`})`}
                   </label>
                   <input
                     type="number"
@@ -446,18 +524,77 @@ export const ColaboradorFuncoesEditor: React.FC<ColaboradorFuncoesEditorProps> =
                   />
                 </div>
 
-                {showUnits && (
+                {(isFixoComissao || isOnlyComissao) && (
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      {fn.remunerationType === 'hora'
-                        ? 'Horas prev./mês (opc.)'
-                        : 'Diárias/mês (opc.)'}
+                    <label className="block text-[11px] font-semibold text-sky-800 mb-1">
+                      % de Comissão (%)
                     </label>
                     <input
                       type="number"
                       min="0"
-                      step={fn.remunerationType === 'hora' ? '0.5' : '1'}
-                      placeholder={fn.remunerationType === 'hora' ? 'Ex: 20' : 'Ex: 4'}
+                      max="100"
+                      step="0.1"
+                      placeholder="Ex: 5"
+                      value={fn.commissionPercent && fn.commissionPercent > 0 ? String(fn.commissionPercent) : ''}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const parsed = raw === '' ? undefined : Math.max(0, Number(raw) || 0);
+                        handleUpdateFuncao(fn.id, { commissionPercent: parsed });
+                      }}
+                      className="w-full border border-sky-300 bg-sky-50/40 rounded-xl px-2.5 py-2 text-xs font-mono font-bold text-sky-900"
+                    />
+                  </div>
+                )}
+
+                {isFixoFechamento && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-emerald-800 mb-1">
+                      Ganho por Matrícula (R$)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="Ex: 50,00"
+                      value={
+                        fn.closingBonusPerEnrollment && fn.closingBonusPerEnrollment > 0
+                          ? String(fn.closingBonusPerEnrollment)
+                          : ''
+                      }
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const parsed = raw === '' ? undefined : Math.max(0, Number(raw) || 0);
+                        handleUpdateFuncao(fn.id, { closingBonusPerEnrollment: parsed });
+                      }}
+                      className="w-full border border-emerald-300 bg-emerald-50/40 rounded-xl px-2.5 py-2 text-xs font-mono font-bold text-emerald-900"
+                    />
+                  </div>
+                )}
+
+                {(isHourlyOrDaily || isFixoComissao || isFixoFechamento) && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      {fn.remunerationType === 'hora'
+                        ? 'Horas prev./mês (opc.)'
+                        : fn.remunerationType === 'diaria'
+                        ? 'Diárias/mês (opc.)'
+                        : isFixoComissao
+                        ? 'Vendas prev./mês R$ (opc.)'
+                        : 'Matrículas prev./mês (opc.)'}
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step={fn.remunerationType === 'hora' ? '0.5' : isFixoComissao ? '100' : '1'}
+                      placeholder={
+                        fn.remunerationType === 'hora'
+                          ? 'Ex: 20'
+                          : fn.remunerationType === 'diaria'
+                          ? 'Ex: 4'
+                          : isFixoComissao
+                          ? 'Ex: 10000'
+                          : 'Ex: 10'
+                      }
                       value={fn.expectedUnits && fn.expectedUnits > 0 ? String(fn.expectedUnits) : ''}
                       onChange={(e) => {
                         const raw = e.target.value;
@@ -470,11 +607,41 @@ export const ColaboradorFuncoesEditor: React.FC<ColaboradorFuncoesEditorProps> =
                 )}
               </div>
 
-              {showUnits && amt > 0 && units > 0 && (
+              {isHourlyOrDaily && amt > 0 && units > 0 && (
                 <p className="text-[11px] text-emerald-700 font-semibold text-right">
                   Previsto nesta função: {units}
                   {fn.remunerationType === 'hora' ? 'h' : ' diária(s)'} × {formatCurrencyBRL(amt)}{' '}
                   = <span className="font-mono font-extrabold">{formatCurrencyBRL(amt * units)}</span>
+                </p>
+              )}
+
+              {isFixoComissao && (amt > 0 || pct > 0) && (
+                <p className="text-[11px] text-sky-800 font-semibold text-right">
+                  Regra: {formatCurrencyBRL(amt)} fixo + {pct}% de comissão
+                  {units > 0 && (
+                    <>
+                      {' '}
+                      • Previsto s/ {formatCurrencyBRL(units)}:{' '}
+                      <span className="font-mono font-extrabold text-emerald-800">
+                        {formatCurrencyBRL(amt + (units * pct) / 100)}
+                      </span>
+                    </>
+                  )}
+                </p>
+              )}
+
+              {isFixoFechamento && (amt > 0 || closingBonus > 0) && (
+                <p className="text-[11px] text-emerald-800 font-semibold text-right">
+                  Regra: {formatCurrencyBRL(amt)} fixo + {formatCurrencyBRL(closingBonus)} por matrícula fechada
+                  {units > 0 && (
+                    <>
+                      {' '}
+                      • Previsto ({units} matr.):{' '}
+                      <span className="font-mono font-extrabold">
+                        {formatCurrencyBRL(amt + closingBonus * units)}
+                      </span>
+                    </>
+                  )}
                 </p>
               )}
             </div>
@@ -500,23 +667,31 @@ export const ColaboradorFuncoesEditor: React.FC<ColaboradorFuncoesEditorProps> =
           {funcoes.length > 1 && (
             <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-emerald-900/90 pt-1 border-t border-emerald-200/70">
               {funcoes.map((fn) => {
-                const t = REMUNERACAO_TIPO_LABELS[fn.remunerationType];
+                const t = REMUNERACAO_TIPO_LABELS[fn.remunerationType] || REMUNERACAO_TIPO_LABELS.mensal;
                 const amt = Number(fn.amount || 0);
+                const pct = Number(fn.commissionPercent || 0);
+                const closingBonus = Number(fn.closingBonusPerEnrollment || 0);
+                let labelValue = 'a definir';
+                if (fn.remunerationType === 'fixo_comissao') {
+                  labelValue = `${formatCurrencyBRL(amt)} + ${pct}%`;
+                } else if (fn.remunerationType === 'fixo_fechamento') {
+                  labelValue = `${formatCurrencyBRL(amt)} + ${formatCurrencyBRL(closingBonus)}/matr.`;
+                } else if (fn.remunerationType === 'comissao' && pct > 0) {
+                  labelValue = `${pct}%${amt > 0 ? ` + ${formatCurrencyBRL(amt)}` : ''}`;
+                } else if (amt > 0) {
+                  labelValue = `${formatCurrencyBRL(amt)}${t.unit === '/mês' ? '' : t.unit}`;
+                }
                 return (
                   <span key={fn.id} className="inline-flex items-center gap-1">
                     <strong>{fn.title || getCatalogItemForRole(fn.role).shortLabel}:</strong>
-                    <span className="font-mono">
-                      {amt > 0
-                        ? `${formatCurrencyBRL(amt)}${t.unit === '/mês' ? '' : t.unit}`
-                        : 'a definir'}
-                    </span>
+                    <span className="font-mono">{labelValue}</span>
                   </span>
                 );
               })}
             </div>
           )}
           <p className="text-[10px] text-emerald-800/80">
-            No <strong>Fechamento Mensal</strong>, as horas registradas no ponto são somadas automaticamente aos valores fixos/pró-labore e diárias, exibindo cada função separada e o total unificado.
+            No <strong>Fechamento Mensal</strong>, as horas registradas no ponto, comissões sobre contratos e bônus por matrícula fechada são somados automaticamente ao fixo/pró-labore, exibindo cada função separada e o total unificado.
           </p>
         </div>
       </div>

@@ -1,5 +1,4 @@
 import { useState, useEffect } from 'react';
-import { toast } from 'sonner';
 import {
   Student,
   ClassItem,
@@ -23,6 +22,7 @@ import {
   Lead,
   LeadInteraction,
   LeadStage,
+  SaleParticipantSplit,
   MarketingCampaign,
   PedagogicalOccurrence,
   CourseSubject,
@@ -102,15 +102,22 @@ import {
 } from './driveDatabase';
 import {
   clearAllOfflineStorage,
+  flushOfflineQueue,
+  getOfflineStorageStatus,
   initOfflineConnectivityWatcher,
+  loadAllCollectionsFromIndexedDB,
   markDatabaseSyncDirty,
   PatchRecordTarget,
+  readDatabaseSnapshotFromLocal,
   registerOfflineSyncBridge,
+  saveCollectionToIndexedDB,
   saveMediaOfflineFirst,
   scheduleDatabaseSnapshotMirror,
+  writeDatabaseSnapshotToLocal,
 } from './offlineStorage';
 import { buildDataReplacementMap, renderContractFromTemplate } from '../utils/contractEngine';
 import { generateRandomWitnesses } from '../utils/witnessUtils';
+import { formatRoomList, parseRoomList, sortClassesByWeekday, sortScheduleDays } from '../utils/classSorting';
 
 const PREFIX = 'sistema_escolar_v2_';
 
@@ -189,12 +196,104 @@ let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let liveSyncTimer: ReturnType<typeof setInterval> | null = null;
 let liveSyncListenersAttached = false;
 let bootstrapPromise: Promise<boolean> | null = null;
-let lastQuotaToastAt = 0;
 let lastKnownCloudRev = 0;
 let lastBackgroundPullAt = 0;
 
 const dirtyCollections = new Set<string>();
 const deletedIdsByCollection = new Map<string, Set<string>>();
+const liveWrittenKeys = new Set<string>();
+
+const PENDING_KEYS_STORAGE_KEY = PREFIX + '_pending_keys_v1';
+const FAST_OUTBOX_STORAGE_KEY = PREFIX + '_fast_outbox_v1';
+const MAX_FAST_OUTBOX_BYTES = 180 * 1024;
+
+function serializeDeletedIdsMap(): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  deletedIdsByCollection.forEach((set, col) => {
+    if (set.size > 0) out[col] = Array.from(set);
+  });
+  return out;
+}
+
+function restoreDeletedIdsMap(raw?: Record<string, string[]>) {
+  if (!raw || typeof raw !== 'object') return;
+  Object.entries(raw).forEach(([col, ids]) => {
+    if (Array.isArray(ids)) {
+      ids.forEach((id) => trackDeletedId(col, id));
+    }
+  });
+}
+
+function persistPendingSyncMetadata() {
+  if (typeof localStorage === 'undefined' || demoSandboxActive) return;
+  try {
+    if (dirtyCollections.size === 0) {
+      localStorage.removeItem(PENDING_KEYS_STORAGE_KEY);
+      localStorage.removeItem(FAST_OUTBOX_STORAGE_KEY);
+      return;
+    }
+    const keysArr = Array.from(dirtyCollections);
+    localStorage.setItem(PENDING_KEYS_STORAGE_KEY, JSON.stringify(keysArr));
+
+    // Buffer rápido e temporário em localStorage apenas para edições pendentes pequenas (zerado após envio)
+    if (typeof state !== 'undefined') {
+      const fastOutbox: Record<string, any> = {};
+      for (const k of keysArr) {
+        fastOutbox[k] = (state as any)[k];
+      }
+      const serialized = JSON.stringify(fastOutbox);
+      if (serialized.length <= MAX_FAST_OUTBOX_BYTES) {
+        localStorage.setItem(FAST_OUTBOX_STORAGE_KEY, serialized);
+      } else {
+        localStorage.removeItem(FAST_OUTBOX_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // Caso não caiba no buffer rápido, IndexedDB e Pasta Local já garantem a persistência
+    try {
+      localStorage.removeItem(FAST_OUTBOX_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function clearPendingSyncMetadata() {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(PENDING_KEYS_STORAGE_KEY);
+      localStorage.removeItem(FAST_OUTBOX_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+  markDatabaseSyncDirty(false);
+}
+
+function readPendingFastOutbox(): { pendingKeys: string[]; outbox: Record<string, any> } {
+  let pendingKeys: string[] = [];
+  let outbox: Record<string, any> = {};
+  if (typeof localStorage === 'undefined') return { pendingKeys, outbox };
+  try {
+    const rawKeys = localStorage.getItem(PENDING_KEYS_STORAGE_KEY);
+    if (rawKeys) {
+      const parsed = JSON.parse(rawKeys);
+      if (Array.isArray(parsed)) pendingKeys = parsed.filter((x) => typeof x === 'string');
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    const rawOutbox = localStorage.getItem(FAST_OUTBOX_STORAGE_KEY);
+    if (rawOutbox) {
+      const parsed = JSON.parse(rawOutbox);
+      if (parsed && typeof parsed === 'object') outbox = parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return { pendingKeys, outbox };
+}
 
 function trackDeletedId(collection: string, id: string) {
   if (!id) return;
@@ -249,14 +348,42 @@ function getDefaultRbacConfig(): RbacConfig {
 
 function isProfessorLike(colab: Partial<Colaborador>): boolean {
   if (colab.role === 'professor' || colab.role === 'instrutor') return true;
-  if (colab.jobTitle && /prof|docent|instrut|tutor/i.test(colab.jobTitle)) return true;
+  if (
+    Array.isArray(colab.secondaryRoles) &&
+    colab.secondaryRoles.some((r) => r === 'professor' || r === 'instrutor')
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(colab.funcoes) &&
+    colab.funcoes.some(
+      (f) =>
+        f.role === 'professor' ||
+        f.role === 'instrutor' ||
+        (f.role === 'freelancer' && f.department === 'Pedagógico') ||
+        (f.title && /prof|docent|instrut|tutor|palestr/i.test(f.title))
+    )
+  ) {
+    return true;
+  }
+  if (colab.role === 'freelancer' && colab.department === 'Pedagógico') return true;
+  if (colab.jobTitle && /prof|docent|instrut|tutor|palestr/i.test(colab.jobTitle)) return true;
   return false;
 }
 
 function getStored<T>(key: string, fallback: T): T {
   try {
-    const item = localStorage.getItem(PREFIX + key);
-    return item ? JSON.parse(item) : fallback;
+    if (key === 'currentUser') {
+      const item = localStorage.getItem(PREFIX + key);
+      return item ? JSON.parse(item) : fallback;
+    }
+    const { outbox } = readPendingFastOutbox();
+    if (outbox[key] !== undefined) {
+      return outbox[key] as T;
+    }
+    // Migração única de chaves legadas que possam existir em localStorage (serão limpas logo em seguida)
+    const legacy = localStorage.getItem(PREFIX + key);
+    return legacy ? JSON.parse(legacy) : fallback;
   } catch {
     return fallback;
   }
@@ -264,29 +391,37 @@ function getStored<T>(key: string, fallback: T): T {
 
 function setStored<T>(key: string, value: T, skipAutoSync = false): void {
   if (demoSandboxActive) return;
-  try {
-    localStorage.setItem(PREFIX + key, JSON.stringify(value));
-  } catch (e: any) {
-    console.error('Storage error', e);
-    const now = Date.now();
-    if (now - lastQuotaToastAt > 15000) {
-      lastQuotaToastAt = now;
-      const isQuota = e?.name === 'QuotaExceededError' || e?.code === 22;
-      toast.warning(
-        isQuota
-          ? 'Armazenamento local do navegador cheio. Os dados continuarão sendo sincronizados com o Google Drive.'
-          : 'Aviso: não foi possível gravar cópia local no navegador. Mantenha a sincronização na nuvem ativa.'
-      );
+  liveWrittenKeys.add(key);
+
+  if (key === 'currentUser') {
+    try {
+      localStorage.setItem(PREFIX + key, JSON.stringify(value));
+    } catch {
+      // ignore
     }
+    return;
   }
-  if (key !== 'currentUser') {
-    // Always mirror database_root.json locally (PC C:\... or mobile OPFS)
-    scheduleDatabaseSnapshotMirror(buildSnapshotFromState());
+
+  // Não mantém coleções pesadas no localStorage (evita cota de 5MB); grava no Cofre/Pasta Local + IndexedDB
+  try {
+    localStorage.removeItem(PREFIX + key);
+  } catch {
+    // ignore
   }
-  if (!skipAutoSync && !isApplyingCloudSnapshot && key !== 'currentUser') {
+  void saveCollectionToIndexedDB(key, value);
+
+  if (!skipAutoSync && !isApplyingCloudSnapshot) {
     dirtyCollections.add(key);
+    persistPendingSyncMetadata();
+    markDatabaseSyncDirty(true);
     scheduleCloudAutoSync();
   }
+
+  // Sempre espelha database_root.json localmente na Pasta PC / OPFS
+  scheduleDatabaseSnapshotMirror(buildSnapshotFromState(), {
+    dirtyCollections: Array.from(dirtyCollections),
+    deletedIds: serializeDeletedIdsMap(),
+  });
 }
 
 function buildSnapshotFromState(): Record<string, any> {
@@ -311,7 +446,7 @@ function scheduleCloudAutoSync() {
     SchoolStore.pushToCloud({ silent: true }).catch(() => {
       markDatabaseSyncDirty(true);
     });
-  }, 1500);
+  }, 1000);
 }
 
 function migrateContractTemplatesIfNeeded(
@@ -361,8 +496,8 @@ function migrateContractTemplatesIfNeeded(
   return { templates: list, versions: verList, changed: false };
 }
 
-function hydrateSeedContractsIfNeeded(
-  contracts: Contract[],
+function buildContractHtmlFromDeps(
+  c: Contract,
   deps: {
     templates: ContractTemplate[];
     students: Student[];
@@ -370,114 +505,133 @@ function hydrateSeedContractsIfNeeded(
     courses: Course[];
     schoolInfo: SchoolInfo;
     schoolRepresentatives: SchoolRepresentative[];
-    defaultWitnesses: DefaultWitness[];
+    resolvedLogoUrl?: string;
   }
-): { contracts: Contract[]; changed: boolean } {
-  if (!Array.isArray(contracts) || contracts.length === 0) {
-    return { contracts: contracts || [], changed: false };
-  }
+): string {
   const officialTemplate =
+    (c.templateId && deps.templates.find((t) => t.id === c.templateId)) ||
     deps.templates.find((t) => t.id === 'tmpl-padrao') ||
     deps.templates.find((t) => t.isDefault) ||
     deps.templates[0] ||
     INITIAL_CONTRACT_TEMPLATES[0];
 
-  if (!officialTemplate) {
-    return { contracts, changed: false };
+  if (!officialTemplate) return c.renderedText || '';
+
+  const defaultRep =
+    deps.schoolRepresentatives.find((r) => r.name === c.schoolRepresentativeName) ||
+    deps.schoolRepresentatives.find((r) => r.isDefault) ||
+    deps.schoolRepresentatives[0];
+
+  const student =
+    deps.students.find((s) => s.id === c.studentId) ||
+    ({
+      id: c.studentId,
+      name: c.studentName,
+      cpf: c.studentCpf,
+      email: '',
+      phone: '',
+      courseName: c.courseName,
+      className: c.className,
+      enrollmentDate: c.startDate,
+      monthlyFee: c.installmentValue,
+      dueDay: c.dueDay || 10,
+      status: 'Ativo',
+      academicHistory: [],
+    } as unknown as Student);
+
+  const cls = deps.classes.find((cl) => cl.name === c.className || cl.id === student.classId);
+  const course = deps.courses.find((cr) => cr.name === c.courseName || cr.id === cls?.courseId);
+  const dataMap = {
+    schoolInfo: deps.schoolInfo,
+    student,
+    classItem: cls,
+    course,
+    contractNumber: c.contractNumber,
+    totalAmount: c.totalAmount,
+    enrollmentFee: c.enrollmentFee ?? 0,
+    installments: c.installments,
+    installmentValue: c.installmentValue,
+    dueDay: c.dueDay || student.dueDay || 10,
+    startDate: c.startDate,
+    endDate: c.endDate,
+    sellerName: c.sellerName || '',
+    representative: defaultRep,
+    studentProfession: c.studentProfession || student.profession || 'Estudante',
+    paymentMethod: c.paymentMethod || 'PIX / Boleto',
+    entryPaymentDate: c.entryPaymentDate || c.startDate,
+    administrativeFee: c.administrativeFee ?? 0,
+    punctualityDiscountPercent: c.punctualityDiscountPercent ?? 10,
+    workbooksCount: c.workbooksCount ?? 4,
+    materialPaymentMethod: c.materialPaymentMethod || 'Isento',
+    materialInstallments: c.materialInstallments ?? 0,
+    customClassName: c.className,
+    customScheduleTime: c.classScheduleOverride,
+    customNotes: c.notes,
+    resolvedLogoUrl: deps.resolvedLogoUrl,
+  };
+  const repMap = buildDataReplacementMap(dataMap);
+  return renderContractFromTemplate(officialTemplate, repMap, dataMap);
+}
+
+/**
+ * Strips bulky auto-generated HTML (`renderedText`) from unlocked, standard contracts so
+ * large contract lists stay a few KBs in localStorage/JSON/Sheets and render on-demand in modals/PDFs.
+ */
+function compactContractsForStorage(contracts: Contract[]): { contracts: Contract[]; changed: boolean } {
+  if (!Array.isArray(contracts) || contracts.length === 0) {
+    return { contracts: contracts || [], changed: false };
+  }
+  let changed = false;
+  const compacted = contracts.map((c) => {
+    if (!c) return c;
+    const isFrozen = Boolean(c.isLockedSigned || c.status === 'Assinado' || c.hasCustomClauses);
+    if (!isFrozen && c.renderedText && c.renderedText.includes('data-ficha-matricula="true"')) {
+      changed = true;
+      const { renderedText: _discarded, ...rest } = c;
+      return rest as Contract;
+    }
+    return c;
+  });
+  return { contracts: compacted, changed };
+}
+
+export function resolveContractRenderedText(
+  contract: Contract | null | undefined,
+  options?: { resolvedLogoUrl?: string }
+): string {
+  if (!contract) return '';
+  const raw = contract.renderedText || '';
+  const isLocked = Boolean(contract.isLockedSigned || contract.status === 'Assinado');
+  const effectiveLogoUrl =
+    options?.resolvedLogoUrl ||
+    (state.schoolInfo?.logoUrl && !state.schoolInfo.logoUrl.startsWith('offline-media://')
+      ? state.schoolInfo.logoUrl
+      : '');
+
+  if (
+    raw &&
+    (isLocked ||
+      contract.hasCustomClauses ||
+      (raw.includes('data-ficha-matricula="true"') && raw.includes('data-contract-header="v2"')))
+  ) {
+    if (!isLocked && effectiveLogoUrl && !raw.includes('data-school-logo="true"') && raw.includes('data-contract-header="v2"')) {
+      return raw.replace(
+        /<div class="w-16 h-16 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-800 flex items-center justify-center font-black text-lg tracking-tight">[^<]*<\/div>/,
+        `<div class="w-20 h-20 rounded-xl border border-slate-200 bg-white p-1.5 flex items-center justify-center shadow-2xs"><img data-school-logo="true" src="${effectiveLogoUrl}" alt="Logo da Instituição" class="max-h-full max-w-full object-contain" /></div>`
+      );
+    }
+    return raw;
   }
 
-  let changed = false;
-  const defaultRep = deps.schoolRepresentatives.find((r) => r.isDefault) || deps.schoolRepresentatives[0];
-  const defaultWits = deps.defaultWitnesses.filter((w) => w.isDefault).slice(0, 2);
-  const fallbackWits = defaultWits.length >= 2 ? defaultWits : deps.defaultWitnesses.slice(0, 2);
-
-  const hydrated = contracts.map((c) => {
-    const isUnlocked = !c.isLockedSigned && c.status !== 'Assinado';
-    const hasOldHeaderOrCheckboxes =
-      isUnlocked &&
-      (!c.renderedText?.includes('data-contract-header="v2"') ||
-        Boolean(c.renderedText?.includes('<strong>Dia:</strong>') && c.renderedText?.includes('SEG')));
-    const needsRender =
-      !c.renderedText || !c.renderedText.includes('data-ficha-matricula="true"') || hasOldHeaderOrCheckboxes;
-    if (!needsRender) return c;
-
-    const student =
-      deps.students.find((s) => s.id === c.studentId) ||
-      ({
-        id: c.studentId,
-        name: c.studentName,
-        cpf: c.studentCpf,
-        email: '',
-        phone: '',
-        courseName: c.courseName,
-        className: c.className,
-        enrollmentDate: c.startDate,
-        monthlyFee: c.installmentValue,
-        dueDay: c.dueDay || 10,
-        status: 'Ativo',
-        academicHistory: [],
-      } as unknown as Student);
-
-    const cls = deps.classes.find((cl) => cl.name === c.className || cl.id === student.classId);
-    const course = deps.courses.find((cr) => cr.name === c.courseName || cr.id === cls?.courseId);
-    const dataMap = {
-      schoolInfo: deps.schoolInfo,
-      student,
-      classItem: cls,
-      course,
-      contractNumber: c.contractNumber,
-      totalAmount: c.totalAmount,
-      enrollmentFee: c.enrollmentFee ?? 0,
-      installments: c.installments,
-      installmentValue: c.installmentValue,
-      dueDay: c.dueDay || student.dueDay || 10,
-      startDate: c.startDate,
-      endDate: c.endDate,
-      sellerName: c.sellerName || '',
-      representative: defaultRep,
-      studentProfession: c.studentProfession || student.profession || 'Estudante',
-      paymentMethod: c.paymentMethod || 'PIX / Boleto',
-      entryPaymentDate: c.entryPaymentDate || c.startDate,
-      administrativeFee: c.administrativeFee ?? 0,
-      punctualityDiscountPercent: c.punctualityDiscountPercent ?? 10,
-      workbooksCount: c.workbooksCount ?? 4,
-      materialPaymentMethod: c.materialPaymentMethod || 'Isento',
-      materialInstallments: c.materialInstallments ?? 0,
-    };
-    const repMap = buildDataReplacementMap(dataMap);
-    const renderedText = renderContractFromTemplate(officialTemplate, repMap, dataMap);
-    changed = true;
-
-    return {
-      ...c,
-      templateId: c.templateId || officialTemplate.id,
-      templateVersion: c.templateVersion || officialTemplate.version || 2,
-      documentVersion: c.documentVersion || 1,
-      schoolRepresentativeName: c.schoolRepresentativeName || defaultRep?.name || deps.schoolInfo.directorName,
-      schoolSignatureDataUrl:
-        c.status === 'Assinado' && !c.schoolSignatureDataUrl ? defaultRep?.signatureDataUrl : c.schoolSignatureDataUrl,
-      schoolSignedByName:
-        c.status === 'Assinado' && !c.schoolSignedByName ? defaultRep?.name : c.schoolSignedByName,
-      schoolSignedAt: c.status === 'Assinado' && !c.schoolSignedAt ? c.signedAt : c.schoolSignedAt,
-      witnessSnapshots:
-        c.witnessSnapshots && c.witnessSnapshots.length > 0
-          ? c.witnessSnapshots
-          : fallbackWits.map((w) => ({
-              id: w.id,
-              name: w.name,
-              cpf: w.cpf,
-              rg: w.rg,
-              signatureDataUrl: w.signatureDataUrl,
-            })),
-      selectedWitnessIds:
-        c.selectedWitnessIds && c.selectedWitnessIds.length > 0
-          ? c.selectedWitnessIds
-          : fallbackWits.map((w) => w.id),
-      renderedText,
-    };
+  return buildContractHtmlFromDeps(contract, {
+    templates: state.contractTemplates || INITIAL_CONTRACT_TEMPLATES,
+    students: state.students || [],
+    classes: state.classes || [],
+    courses: state.courses || [],
+    schoolInfo: state.schoolInfo || EMPTY_SCHOOL_INFO,
+    schoolRepresentatives: state.schoolRepresentatives || [],
+    resolvedLogoUrl: effectiveLogoUrl,
   });
-
-  return { contracts: hydrated, changed };
 }
 
 export const EMPTY_SCHOOL_INFO: SchoolInfo = {
@@ -493,6 +647,81 @@ export const EMPTY_SCHOOL_INFO: SchoolInfo = {
   pedagogicalCoordinator: '',
   logoUrl: '',
 };
+
+export function formatSequentialNumber(
+  prefix: string | undefined,
+  num: number,
+  padding: number | undefined = 4
+): string {
+  const safeNum = Math.max(1, Math.floor(Number(num) || 1));
+  const safePad = Math.max(1, Math.min(10, Math.floor(Number(padding ?? 4) || 4)));
+  return `${prefix || ''}${String(safeNum).padStart(safePad, '0')}`;
+}
+
+export function detectSequenceFromExisting(
+  values: Array<string | undefined>
+): { prefix: string; nextNumber: number; padding: number } {
+  let bestNum = 0;
+  let bestPrefix = '';
+  let bestPadding = 4;
+
+  for (const raw of values) {
+    const val = (raw || '').trim();
+    if (!val) continue;
+    const match = val.match(/^(.*?)(\d+)$/);
+    if (!match) continue;
+    const num = Number(match[2]);
+    if (Number.isFinite(num) && num >= bestNum) {
+      bestNum = num;
+      bestPrefix = match[1];
+      bestPadding = Math.max(1, match[2].length);
+    }
+  }
+
+  return {
+    prefix: bestPrefix,
+    nextNumber: bestNum + 1,
+    padding: bestPadding,
+  };
+}
+
+export function previewNextEnrollmentNumber(
+  schoolInfo?: Partial<SchoolInfo>,
+  students?: Student[]
+): string {
+  if (schoolInfo?.enrollmentSeqNext && schoolInfo.enrollmentSeqNext > 0) {
+    return formatSequentialNumber(
+      schoolInfo.enrollmentSeqPrefix,
+      schoolInfo.enrollmentSeqNext,
+      schoolInfo.enrollmentSeqPadding ?? 4
+    );
+  }
+  const detected = detectSequenceFromExisting((students || []).map((s) => s.enrollmentNumber));
+  return formatSequentialNumber(
+    schoolInfo?.enrollmentSeqPrefix !== undefined ? schoolInfo.enrollmentSeqPrefix : detected.prefix,
+    detected.nextNumber,
+    schoolInfo?.enrollmentSeqPadding ?? detected.padding
+  );
+}
+
+export function previewNextContractNumber(
+  schoolInfo?: Partial<SchoolInfo>,
+  contracts?: Contract[]
+): string {
+  if (schoolInfo?.contractSeqNext && schoolInfo.contractSeqNext > 0) {
+    return formatSequentialNumber(
+      schoolInfo.contractSeqPrefix,
+      schoolInfo.contractSeqNext,
+      schoolInfo.contractSeqPadding ?? 4
+    );
+  }
+  const year = new Date().getFullYear();
+  const detected = detectSequenceFromExisting((contracts || []).map((c) => c.contractNumber));
+  if (detected.nextNumber > 1 && detected.prefix) {
+    return formatSequentialNumber(detected.prefix, detected.nextNumber, detected.padding);
+  }
+  return `CTR-${year}-${String((contracts?.length || 0) + 1).padStart(4, '0')}`;
+}
 
 const NEUTRAL_ADMIN_PROFILE: UserProfile = {
   id: 'usr-default-admin',
@@ -572,7 +801,7 @@ export const DEFAULT_BASIC_CARGOS_RH: CargoRH[] = [
     id: 'cargo-basic-professor',
     title: 'Professor',
     department: 'Pedagógico',
-    contractModels: ['Horista', 'CLT', 'PJ'],
+    contractModels: ['Horista', 'CLT', 'PJ', 'Freelancer'],
     suggestedSalaryOrRate: 0,
     rateType: 'hora',
     description: 'Planejamento e ministração de aulas, diário de classe, notas, chamadas e acompanhamento.',
@@ -582,7 +811,7 @@ export const DEFAULT_BASIC_CARGOS_RH: CargoRH[] = [
     id: 'cargo-basic-instrutor',
     title: 'Instrutor',
     department: 'Pedagógico',
-    contractModels: ['Horista', 'CLT', 'PJ'],
+    contractModels: ['Horista', 'CLT', 'PJ', 'Freelancer'],
     suggestedSalaryOrRate: 0,
     rateType: 'hora',
     description: 'Instrução prática, oficinas, monitoria, laboratórios e apoio pedagógico às turmas.',
@@ -700,18 +929,7 @@ const initialClasses = getStored<ClassItem[]>('classes', []);
 const initialStudents = getStored<Student[]>('students', []);
 const initialReps = getStored<import('../types').SchoolRepresentative[]>('schoolRepresentatives', []);
 const initialWitnesses = getStored<DefaultWitness[]>('defaultWitnesses', []);
-const initialContractsHydration = hydrateSeedContractsIfNeeded(
-  getStored<Contract[]>('contracts', []),
-  {
-    templates: initialTemplatesMigration.templates,
-    students: initialStudents,
-    classes: initialClasses,
-    courses: initialCourses,
-    schoolInfo: initialSchoolInfo,
-    schoolRepresentatives: initialReps,
-    defaultWitnesses: initialWitnesses,
-  }
-);
+const initialContractsCompaction = compactContractsForStorage(getStored<Contract[]>('contracts', []));
 
 let state = {
   schoolInfo: initialSchoolInfo,
@@ -723,7 +941,7 @@ let state = {
   preEnrollments: getStored<PreEnrollment[]>('preEnrollments', []),
   billets: getStored<Billet[]>('billets', []),
   transactions: getStored<Transaction[]>('transactions', []),
-  contracts: initialContractsHydration.contracts,
+  contracts: initialContractsCompaction.contracts,
   attendance: getStored<AttendanceRecord[]>('attendance', []),
   grades: getStored<GradeRecord[]>('grades', []),
   lessonLogs: getStored<LessonLog[]>('lessonLogs', []),
@@ -850,8 +1068,31 @@ if (initialTemplatesMigration.changed) {
   setStored('contractTemplates', state.contractTemplates, true);
   setStored('contractTemplateVersions', state.contractTemplateVersions, true);
 }
-if (initialContractsHydration.changed) {
+if (initialContractsCompaction.changed) {
   setStored('contracts', state.contracts, true);
+}
+
+// Limpa chaves legadas de coleções no localStorage, migrando-as antes para o IndexedDB + Pasta Local
+if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+  try {
+    let migratedLegacy = false;
+    for (const key of PERSISTED_COLLECTIONS) {
+      const storageKey = PREFIX + key;
+      if (localStorage.getItem(storageKey) !== null) {
+        void saveCollectionToIndexedDB(key, (state as any)[key]);
+        localStorage.removeItem(storageKey);
+        migratedLegacy = true;
+      }
+    }
+    if (migratedLegacy) {
+      scheduleDatabaseSnapshotMirror(buildSnapshotFromState(), {
+        dirtyCollections: Array.from(dirtyCollections),
+        deletedIds: serializeDeletedIdsMap(),
+      });
+    }
+  } catch {
+    // ignore cleanup errors
+  }
 }
 
 type Listener = () => void;
@@ -1040,16 +1281,6 @@ export const SchoolStore = {
       rbacConfig: getDefaultRbacConfig(),
     };
 
-    const rehydrated = hydrateSeedContractsIfNeeded(demoData.contracts, {
-      templates: demoData.contractTemplates,
-      students: demoData.students,
-      classes: demoData.classes,
-      courses: demoData.courses,
-      schoolInfo: demoData.schoolInfo,
-      schoolRepresentatives: demoData.schoolRepresentatives,
-      defaultWitnesses: demoData.defaultWitnesses,
-    });
-    demoData.contracts = rehydrated.contracts;
     return demoData;
   },
 
@@ -1260,7 +1491,11 @@ export const SchoolStore = {
 
     dirtyCollections.clear();
     deletedIdsByCollection.clear();
-    scheduleDatabaseSnapshotMirror(this.getFullDatabaseSnapshot());
+    clearPendingSyncMetadata();
+    scheduleDatabaseSnapshotMirror(this.getFullDatabaseSnapshot(), {
+      dirtyCollections: [],
+      deletedIds: {},
+    });
     notify();
 
     let cloudSynced = false;
@@ -1336,7 +1571,7 @@ export const SchoolStore = {
       wipeUsers: options.wipeUsers === true,
     });
 
-    // 2. Zera estado em memória e localStorage (gravando [] explícito para nunca recarregar mock no reload)
+    // 2. Zera estado em memória, localStorage, IndexedDB e Pasta Local
     isApplyingCloudSnapshot = true;
     try {
       state = cleanState;
@@ -1359,8 +1594,11 @@ export const SchoolStore = {
         // ignore
       }
 
+      // 3. Limpa cache de mídias offline / coleções (IndexedDB) e fila de uploads antes de regravar base limpa
+      await clearAllOfflineStorage();
+
       for (const key of PERSISTED_COLLECTIONS) {
-        setStored(key, (state as any)[key], true);
+        await saveCollectionToIndexedDB(key, (state as any)[key]);
       }
       if (!options.wipeUsers) {
         setStored('currentUser', state.currentUser, true);
@@ -1377,10 +1615,12 @@ export const SchoolStore = {
 
     dirtyCollections.clear();
     deletedIdsByCollection.clear();
+    clearPendingSyncMetadata();
 
-    // 3. Limpa cache de mídias offline (IndexedDB) e fila de uploads pendentes
-    await clearAllOfflineStorage();
-    scheduleDatabaseSnapshotMirror(this.getFullDatabaseSnapshot());
+    await writeDatabaseSnapshotToLocal(this.getFullDatabaseSnapshot(), {
+      dirtyCollections: [],
+      deletedIds: {},
+    });
 
     cloudState = {
       ...cloudState,
@@ -1447,17 +1687,9 @@ export const SchoolStore = {
         setStored('contractTemplates', state.contractTemplates, true);
         setStored('contractTemplateVersions', state.contractTemplateVersions, true);
       }
-      const hydratedContractsAfterSnapshot = hydrateSeedContractsIfNeeded(state.contracts, {
-        templates: state.contractTemplates,
-        students: state.students,
-        classes: state.classes,
-        courses: state.courses,
-        schoolInfo: state.schoolInfo,
-        schoolRepresentatives: state.schoolRepresentatives,
-        defaultWitnesses: state.defaultWitnesses || INITIAL_DEFAULT_WITNESSES,
-      });
-      if (hydratedContractsAfterSnapshot.changed) {
-        state.contracts = hydratedContractsAfterSnapshot.contracts;
+      const compactedContracts = compactContractsForStorage(state.contracts);
+      if (compactedContracts.changed) {
+        state.contracts = compactedContracts.contracts;
         setStored('contracts', state.contracts, true);
       }
       const overdueAfterSnapshot = reconcileOverdueBilletsInMemory(state.billets);
@@ -1544,6 +1776,13 @@ export const SchoolStore = {
       if (overdueMerged.changed) {
         state.billets = overdueMerged.billets;
         setStored('billets', state.billets, true);
+      }
+      const teacherSyncAfterMerge = syncTeachersFromColaboradoresInMemory(state.colaboradores, state.teachers);
+      if (teacherSyncAfterMerge.changed) {
+        state.colaboradores = teacherSyncAfterMerge.colaboradores;
+        state.teachers = teacherSyncAfterMerge.teachers;
+        setStored('colaboradores', state.colaboradores, true);
+        setStored('teachers', state.teachers, true);
       }
       if (appliedCount > 0) {
         notify();
@@ -1676,15 +1915,22 @@ export const SchoolStore = {
     if (typeof window === 'undefined') return;
     if (liveSyncTimer) clearInterval(liveSyncTimer);
 
-    const runQuietPull = async () => {
+    const runQuietPull = async (force = false) => {
       if (demoSandboxActive) return;
       if (!isCloudActive()) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (cloudState.syncing || cloudState.bootstrapping) return;
       const now = Date.now();
-      if (now - lastBackgroundPullAt < 10000) return;
+      if (!force && now - lastBackgroundPullAt < 10000) return;
       lastBackgroundPullAt = now;
+
+      const offlineStatus = getOfflineStorageStatus();
+      const hasPendingLocal =
+        dirtyCollections.size > 0 ||
+        offlineStatus.pendingDatabaseSync ||
+        offlineStatus.pendingUploadsCount > 0;
+
       try {
         const res = await fetchFromGoogleDrive(undefined, undefined, { nocache: true });
         const remoteRev = extractCloudRev(res);
@@ -1696,16 +1942,34 @@ export const SchoolStore = {
           if (isNewRemoteReset) {
             dirtyCollections.clear();
             deletedIdsByCollection.clear();
+            clearPendingSyncMetadata();
+            markDatabaseSyncDirty(false);
             this.applyDatabaseSnapshot(cloudData);
             setStoredLastResetAt(remoteResetAt);
             if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
           } else if (remoteRev === 0 || remoteRev > lastKnownCloudRev) {
-            if (dirtyCollections.size > 0) {
+            if (dirtyCollections.size > 0 || offlineStatus.pendingDatabaseSync) {
               this.mergeRemoteSnapshot(cloudData);
+              if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
+              await flushOfflineQueue();
+              await this.pushToCloud({ silent: true, skipPreMerge: true });
             } else {
               this.applyDatabaseSnapshot(cloudData);
+              if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
+              if (offlineStatus.pendingUploadsCount > 0) {
+                await flushOfflineQueue();
+              }
             }
-            if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
+          } else if (hasPendingLocal) {
+            await flushOfflineQueue();
+            if (dirtyCollections.size > 0 || getOfflineStorageStatus().pendingDatabaseSync) {
+              await this.pushToCloud({ silent: true, skipPreMerge: true });
+            }
+          }
+        } else if (hasPendingLocal) {
+          await flushOfflineQueue();
+          if (dirtyCollections.size > 0 || getOfflineStorageStatus().pendingDatabaseSync) {
+            await this.pushToCloud({ silent: true, skipPreMerge: true });
           }
         }
         cloudState = {
@@ -1717,22 +1981,41 @@ export const SchoolStore = {
         };
         notify();
       } catch {
-        // silent background check
+        // Mesmo se a leitura inicial falhar logo ao reconectar, tenta subir fila pendente local
+        if (hasPendingLocal && (typeof navigator === 'undefined' || navigator.onLine)) {
+          try {
+            await flushOfflineQueue();
+            if (dirtyCollections.size > 0 || getOfflineStorageStatus().pendingDatabaseSync) {
+              await this.pushToCloud({ silent: true, skipPreMerge: true });
+            }
+          } catch {
+            // silent background retry on next 30s tick
+          }
+        }
       }
     };
 
-    liveSyncTimer = setInterval(runQuietPull, intervalMs);
+    liveSyncTimer = setInterval(() => {
+      void runQuietPull(false);
+    }, intervalMs);
 
     if (!liveSyncListenersAttached) {
       liveSyncListenersAttached = true;
       const onVisibilityOrFocus = () => {
         if (document.visibilityState === 'visible') {
-          runQuietPull();
+          void runQuietPull(false);
         }
+      };
+      const onOnline = () => {
+        setTimeout(() => {
+          void runQuietPull(true);
+        }, 600);
       };
       window.addEventListener('focus', onVisibilityOrFocus);
       document.addEventListener('visibilitychange', onVisibilityOrFocus);
+      window.addEventListener('online', onOnline);
       (window as any).__guieLiveSyncHandler = onVisibilityOrFocus;
+      (window as any).__guieLiveSyncOnlineHandler = onOnline;
     }
   },
 
@@ -1747,6 +2030,10 @@ export const SchoolStore = {
         window.removeEventListener('focus', handler);
         document.removeEventListener('visibilitychange', handler);
       }
+      const onlineHandler = (window as any).__guieLiveSyncOnlineHandler;
+      if (onlineHandler) {
+        window.removeEventListener('online', onlineHandler);
+      }
       liveSyncListenersAttached = false;
     }
   },
@@ -1756,12 +2043,18 @@ export const SchoolStore = {
     if (bootstrapPromise) return bootstrapPromise;
 
     bootstrapPromise = (async () => {
+      await hydrateFromLocalFolderAndIndexedDB();
       await hydrateRuntimeConfig();
-      scheduleDatabaseSnapshotMirror(this.getFullDatabaseSnapshot());
+      scheduleDatabaseSnapshotMirror(this.getFullDatabaseSnapshot(), {
+        dirtyCollections: Array.from(dirtyCollections),
+        deletedIds: serializeDeletedIdsMap(),
+      });
       if (!isCloudActive()) {
+        bootstrapPromise = null;
         return false;
       }
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        bootstrapPromise = null;
         return false;
       }
 
@@ -1779,12 +2072,17 @@ export const SchoolStore = {
           if (isNewRemoteReset) {
             dirtyCollections.clear();
             deletedIdsByCollection.clear();
+            clearPendingSyncMetadata();
             this.applyDatabaseSnapshot(cloudData);
             setStoredLastResetAt(remoteResetAt);
           } else if (dirtyCollections.size > 0) {
+            // Havia edições feitas localmente offline: mescla com a nuvem, envia tudo e limpa fila temporária
             this.mergeRemoteSnapshot(cloudData);
+            if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
+            await this.pushToCloud({ silent: true, skipPreMerge: true });
           } else {
             this.applyDatabaseSnapshot(cloudData);
+            clearPendingSyncMetadata();
           }
         }
         if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
@@ -1856,7 +2154,10 @@ export const SchoolStore = {
       }
       dirtyCollections.clear();
       deletedIdsByCollection.clear();
+      // Dados enviados para a nuvem: zera fila temporária do localStorage e atualiza Pasta Local
+      clearPendingSyncMetadata();
       markDatabaseSyncDirty(false);
+      await writeDatabaseSnapshotToLocal(snapshot, { dirtyCollections: [], deletedIds: {} });
       cloudState = {
         ...cloudState,
         syncing: false,
@@ -1961,6 +2262,65 @@ export const SchoolStore = {
     notify();
   },
 
+  allocateNextEnrollmentNumber(): string {
+    const existingSet = new Set(
+      (state.students || []).map((s) => (s.enrollmentNumber || '').trim()).filter(Boolean)
+    );
+    const detected = detectSequenceFromExisting(
+      (state.students || []).map((s) => s.enrollmentNumber)
+    );
+    const prefix =
+      state.schoolInfo.enrollmentSeqPrefix !== undefined
+        ? state.schoolInfo.enrollmentSeqPrefix
+        : detected.prefix;
+    const padding = state.schoolInfo.enrollmentSeqPadding ?? detected.padding ?? 4;
+    let nextNum =
+      state.schoolInfo.enrollmentSeqNext && state.schoolInfo.enrollmentSeqNext > 0
+        ? state.schoolInfo.enrollmentSeqNext
+        : detected.nextNumber;
+
+    let candidate = formatSequentialNumber(prefix, nextNum, padding);
+    while (existingSet.has(candidate)) {
+      nextNum += 1;
+      candidate = formatSequentialNumber(prefix, nextNum, padding);
+    }
+
+    state.schoolInfo = {
+      ...state.schoolInfo,
+      enrollmentSeqPrefix: prefix,
+      enrollmentSeqPadding: padding,
+      enrollmentSeqNext: nextNum + 1,
+    };
+    setStored('schoolInfo', state.schoolInfo);
+    return candidate;
+  },
+
+  allocateNextContractNumber(): string {
+    if (state.schoolInfo.contractSeqNext && state.schoolInfo.contractSeqNext > 0) {
+      const existingSet = new Set(
+        (state.contracts || []).map((c) => (c.contractNumber || '').trim()).filter(Boolean)
+      );
+      const prefix = state.schoolInfo.contractSeqPrefix ?? '';
+      const padding = state.schoolInfo.contractSeqPadding ?? 4;
+      let nextNum = state.schoolInfo.contractSeqNext;
+      let candidate = formatSequentialNumber(prefix, nextNum, padding);
+      while (existingSet.has(candidate)) {
+        nextNum += 1;
+        candidate = formatSequentialNumber(prefix, nextNum, padding);
+      }
+      state.schoolInfo = {
+        ...state.schoolInfo,
+        contractSeqPrefix: prefix,
+        contractSeqPadding: padding,
+        contractSeqNext: nextNum + 1,
+      };
+      setStored('schoolInfo', state.schoolInfo);
+      return candidate;
+    }
+    const year = new Date().getFullYear();
+    return `CTR-${year}-${Math.floor(1000 + Math.random() * 9000)}`;
+  },
+
   createOfficialContractForStudent(
     student: Student,
     opts?: {
@@ -1968,7 +2328,13 @@ export const SchoolStore = {
       enrollmentFee?: number;
       paymentMethod?: string;
       sellerName?: string;
+      saleSplits?: SaleParticipantSplit[];
+      leadId?: string;
+      totalAmountOverride?: number;
       persist?: boolean;
+      contractNumber?: string;
+      manualSigned?: boolean;
+      status?: Contract['status'];
     }
   ): Contract {
     const cls = state.classes.find((c) => c.id === student.classId || c.name === student.className);
@@ -1988,15 +2354,26 @@ export const SchoolStore = {
 
     const installments = Math.max(1, Number(opts?.installments || course?.durationMonths || 12));
     const enrollmentFee = Math.max(0, Number(opts?.enrollmentFee ?? 0));
-    const installmentValue = Number(student.monthlyFee || course?.monthlyFee || 0);
-    const totalAmount = installmentValue * installments + enrollmentFee;
+    const hasOverrideTotal =
+      typeof opts?.totalAmountOverride === 'number' && opts.totalAmountOverride > 0;
+    const installmentValue = hasOverrideTotal
+      ? Number((Math.max(0, opts!.totalAmountOverride! - enrollmentFee) / installments).toFixed(2))
+      : Number(student.monthlyFee || course?.monthlyFee || 0);
+    const totalAmount = hasOverrideTotal
+      ? Number(opts!.totalAmountOverride!.toFixed(2))
+      : installmentValue * installments + enrollmentFee;
     const startDate = student.enrollmentDate || new Date().toISOString().split('T')[0];
     const endDateObj = new Date(startDate + 'T12:00:00');
     endDateObj.setMonth(endDateObj.getMonth() + installments);
     const endDate = endDateObj.toISOString().split('T')[0];
-    const year = new Date().getFullYear();
-    const contractNum = `CTR-${year}-${Math.floor(1000 + Math.random() * 9000)}`;
-    const sellerName = opts?.sellerName || state.currentUser?.name || 'Secretaria';
+    const contractNum =
+      opts?.contractNumber?.trim() || this.allocateNextContractNumber();
+    const splitsList = opts?.saleSplits && opts.saleSplits.length > 0 ? opts.saleSplits : undefined;
+    const sellerName =
+      opts?.sellerName ||
+      (splitsList ? splitsList.map((s) => s.name).join(' / ') : undefined) ||
+      state.currentUser?.name ||
+      'Secretaria';
 
     const dataMap = {
       schoolInfo: state.schoolInfo,
@@ -2022,8 +2399,10 @@ export const SchoolStore = {
       materialPaymentMethod: 'Isento',
       materialInstallments: 0,
     };
+    const isManualSigned = Boolean(opts?.manualSigned);
     const repMap = buildDataReplacementMap(dataMap);
-    const renderedText = template ? renderContractFromTemplate(template, repMap, dataMap) : '';
+    const renderedText =
+      !isManualSigned && template ? renderContractFromTemplate(template, repMap, dataMap) : undefined;
 
     const hasResponsible = Boolean(student.parent?.isFinancialResponsible && student.parent?.name);
     const newContract: Contract = {
@@ -2043,23 +2422,31 @@ export const SchoolStore = {
       dueDay: student.dueDay || 10,
       startDate,
       endDate,
-      status: 'Pendente',
+      status: isManualSigned ? 'Assinado' : opts?.status || 'Pendente',
+      manualSigned: isManualSigned || undefined,
       isLockedSigned: false,
-      templateId: template?.id,
-      templateVersion: template?.version || 2,
+      templateId: isManualSigned ? undefined : template?.id,
+      templateVersion: isManualSigned ? undefined : template?.version || 2,
       documentVersion: 1,
       paymentMethod: opts?.paymentMethod || 'PIX / Boleto',
       entryPaymentDate: startDate,
       sellerName,
+      saleSplits: splitsList,
+      leadId: opts?.leadId,
       schoolRepresentativeName: defaultRep?.name || state.schoolInfo.directorName,
-      witnessSnapshots: fallbackWits.map((w) => ({
-        id: w.id,
-        name: w.name,
-        cpf: w.cpf,
-        signatureDataUrl: w.signatureDataUrl,
-      })),
-      selectedWitnessIds: fallbackWits.map((w) => w.id),
+      witnessSnapshots: isManualSigned
+        ? undefined
+        : fallbackWits.map((w) => ({
+            id: w.id,
+            name: w.name,
+            cpf: w.cpf,
+            signatureDataUrl: w.signatureDataUrl,
+          })),
+      selectedWitnessIds: isManualSigned ? undefined : fallbackWits.map((w) => w.id),
       renderedText,
+      signedByName: isManualSigned ? (hasResponsible ? student.parent?.name : student.name) : undefined,
+      signedAt: isManualSigned ? startDate : undefined,
+      notes: isManualSigned ? 'Contrato assinado manualmente fora do sistema (legado).' : undefined,
       createdAt: new Date().toISOString(),
       createdBy: state.currentUser?.name || 'Secretaria',
     };
@@ -2080,13 +2467,21 @@ export const SchoolStore = {
       installments?: number;
       enrollmentFee?: number;
       paymentMethod?: string;
+      sellerName?: string;
+      saleSplits?: SaleParticipantSplit[];
+      leadId?: string;
+      totalAmountOverride?: number;
     }
   ): Student {
     const id = 'student-' + Date.now();
     const nowYear = new Date().getFullYear();
     const semester = `${nowYear}.${new Date().getMonth() < 6 ? 1 : 2}`;
+    const manualMatricula = (studentData.enrollmentNumber || '').trim();
+    const enrollmentNumber = manualMatricula || this.allocateNextEnrollmentNumber();
+
     const newStudent: Student = {
       ...studentData,
+      enrollmentNumber,
       id,
       academicHistory: [
         {
@@ -2120,6 +2515,10 @@ export const SchoolStore = {
         installments: totalInstallments,
         enrollmentFee,
         paymentMethod: options?.paymentMethod,
+        sellerName: options?.sellerName,
+        saleSplits: options?.saleSplits,
+        leadId: options?.leadId,
+        totalAmountOverride: options?.totalAmountOverride,
         persist: true,
       });
     }
@@ -2207,19 +2606,57 @@ export const SchoolStore = {
   },
 
   addClass(classData: Omit<ClassItem, 'id' | 'enrolledStudentIds'>): ClassItem {
+    const regTeacher = (state.teachers || []).find(
+      (t) =>
+        (classData.teacherId && t.id === classData.teacherId) ||
+        (classData.teacherName && t.name.trim().toLowerCase() === classData.teacherName.trim().toLowerCase())
+    );
+    if (!regTeacher) {
+      throw new Error('Selecione um professor cadastrado no sistema (inclusive Freelancer).');
+    }
+    const normalizedRooms = parseRoomList(classData.room, classData.rooms);
     const newClass: ClassItem = {
       ...classData,
+      teacherId: regTeacher.id,
+      teacherName: regTeacher.name,
+      rooms: normalizedRooms,
+      room: normalizedRooms.length > 0 ? formatRoomList(normalizedRooms) : classData.room,
+      scheduleDays: sortScheduleDays(classData.scheduleDays || []),
       id: 'class-' + Date.now(),
       enrolledStudentIds: [],
     };
-    state.classes = [newClass, ...state.classes];
+    state.classes = sortClassesByWeekday([newClass, ...state.classes]);
     setStored('classes', state.classes);
     notify();
     return newClass;
   },
 
   updateClass(id: string, updates: Partial<ClassItem>) {
-    state.classes = state.classes.map((c) => (c.id === id ? { ...c, ...updates } : c));
+    const normalizedUpdates: Partial<ClassItem> = { ...updates };
+    if (updates.teacherId !== undefined || updates.teacherName !== undefined) {
+      const regTeacher = (state.teachers || []).find(
+        (t) =>
+          (updates.teacherId && t.id === updates.teacherId) ||
+          (updates.teacherName && t.name.trim().toLowerCase() === updates.teacherName.trim().toLowerCase())
+      );
+      if (!regTeacher) {
+        throw new Error('Selecione um professor cadastrado no sistema (inclusive Freelancer).');
+      }
+      normalizedUpdates.teacherId = regTeacher.id;
+      normalizedUpdates.teacherName = regTeacher.name;
+    }
+    if (updates.rooms !== undefined || updates.room !== undefined) {
+      const normalizedRooms = parseRoomList(updates.room, updates.rooms);
+      normalizedUpdates.rooms = normalizedRooms;
+      normalizedUpdates.room =
+        normalizedRooms.length > 0 ? formatRoomList(normalizedRooms) : updates.room || '';
+    }
+    if (updates.scheduleDays !== undefined) {
+      normalizedUpdates.scheduleDays = sortScheduleDays(updates.scheduleDays);
+    }
+    state.classes = sortClassesByWeekday(
+      state.classes.map((c) => (c.id === id ? { ...c, ...normalizedUpdates } : c))
+    );
     setStored('classes', state.classes);
     notify();
   },
@@ -2432,10 +2869,21 @@ export const SchoolStore = {
   },
 
   addCourse(courseData: Omit<Course, 'id'>) {
-    const newCourse: Course = { ...courseData, id: 'course-' + Date.now() };
+    const cleanModules = Array.isArray(courseData.modules)
+      ? Array.from(
+          new Map(
+            courseData.modules
+              .map((m) => String(m || '').trim())
+              .filter(Boolean)
+              .map((m) => [m.toLowerCase(), m])
+          ).values()
+        )
+      : [];
+    const newCourse: Course = { ...courseData, modules: cleanModules, id: 'course-' + Date.now() };
     state.courses = [...state.courses, newCourse];
     setStored('courses', state.courses);
     notify();
+    return newCourse;
   },
 
   deleteCourse(id: string) {
@@ -2446,9 +2894,64 @@ export const SchoolStore = {
   },
 
   updateCourse(id: string, updates: Partial<Course>) {
-    state.courses = state.courses.map((c) => (c.id === id ? { ...c, ...updates } : c));
+    const normalizedUpdates: Partial<Course> = { ...updates };
+    if (updates.modules !== undefined) {
+      normalizedUpdates.modules = Array.from(
+        new Map(
+          (Array.isArray(updates.modules) ? updates.modules : [])
+            .map((m) => String(m || '').trim())
+            .filter(Boolean)
+            .map((m) => [m.toLowerCase(), m])
+        ).values()
+      );
+    }
+    state.courses = state.courses.map((c) => (c.id === id ? { ...c, ...normalizedUpdates } : c));
     setStored('courses', state.courses);
     notify();
+  },
+
+  addCourseModule(courseIdOrName: string, moduleName: string): { course: Course; added: boolean } | null {
+    const trimmedMod = String(moduleName || '').trim();
+    const targetKey = String(courseIdOrName || '').trim();
+    if (!trimmedMod || !targetKey) return null;
+
+    const normalizedKey = targetKey.toLowerCase();
+    const existingCourse = state.courses.find(
+      (c) => c.id === targetKey || (c.name || '').trim().toLowerCase() === normalizedKey
+    );
+
+    if (existingCourse) {
+      const currentMods = Array.isArray(existingCourse.modules) ? existingCourse.modules : [];
+      const duplicate = currentMods.some(
+        (m) => String(m || '').trim().toLowerCase() === trimmedMod.toLowerCase()
+      );
+      if (duplicate) {
+        return { course: existingCourse, added: false };
+      }
+      const updatedCourse: Course = {
+        ...existingCourse,
+        modules: [...currentMods, trimmedMod],
+      };
+      state.courses = state.courses.map((c) => (c.id === existingCourse.id ? updatedCourse : c));
+      setStored('courses', state.courses);
+      notify();
+      return { course: updatedCourse, added: true };
+    }
+
+    const createdCourse: Course = {
+      id: 'course-' + Date.now(),
+      name: targetKey,
+      level: 'Livre',
+      workloadHours: 40,
+      monthlyFee: 0,
+      durationMonths: 6,
+      description: '',
+      modules: [trimmedMod],
+    };
+    state.courses = [...state.courses, createdCourse];
+    setStored('courses', state.courses);
+    notify();
+    return { course: createdCourse, added: true };
   },
 
   addRoom(roomData: Omit<Room, 'id'>) {
@@ -2749,50 +3252,130 @@ export const SchoolStore = {
     notify();
   },
 
-  convertLeadToStudent(leadId: string, classId: string): Student | null {
+  convertLeadToStudent(
+    leadId: string,
+    classId: string,
+    closingData?: {
+      closedValue?: number;
+      splits?: SaleParticipantSplit[];
+      closedBy?: string;
+    }
+  ): Student | null {
     const lead = state.leads.find((l) => l.id === leadId);
     const cls = state.classes.find((c) => c.id === classId);
     const course = cls ? state.courses.find((co) => co.id === cls.courseId) : null;
     if (!lead || !cls || !course) return null;
 
-    const student = this.addStudent({
-      name: lead.name,
-      cpf: '',
-      rg: '',
-      birthDate: '',
-      gender: 'Outro',
-      email: lead.email || '',
-      phone: lead.phone || '',
-      address: {
-        street: '',
-        number: '',
-        neighborhood: '',
-        city: state.schoolInfo?.city || '',
-        state: state.schoolInfo?.state || '',
-        zip: '',
-      },
-      parent: {
+    const baseClosedVal =
+      typeof closingData?.closedValue === 'number' && closingData.closedValue > 0
+        ? closingData.closedValue
+        : lead.closedValue || lead.estimatedValue || course.monthlyFee * (course.durationMonths || 12);
+
+    const normalizedSplits: SaleParticipantSplit[] | undefined =
+      closingData?.splits && closingData.splits.length > 0
+        ? closingData.splits.map((s) => {
+            const pct =
+              s.computedPercent ??
+              (s.shareType === 'percent'
+                ? s.value
+                : baseClosedVal > 0
+                ? Number(((s.value / baseClosedVal) * 100).toFixed(2))
+                : 0);
+            const amt =
+              s.computedAmount ??
+              (s.shareType === 'amount'
+                ? s.value
+                : Number(((baseClosedVal * pct) / 100).toFixed(2)));
+            return {
+              ...s,
+              computedPercent: pct,
+              computedAmount: amt,
+            };
+          })
+        : undefined;
+
+    const primarySellerName =
+      normalizedSplits && normalizedSplits.length > 0
+        ? normalizedSplits.map((s) => s.name).join(' / ')
+        : lead.assignedTo || state.currentUser?.name || 'Equipe Comercial';
+
+    const student = this.addStudent(
+      {
         name: lead.name,
         cpf: '',
-        relationship: 'Próprio',
-        phone: lead.phone || '',
+        rg: '',
+        birthDate: '',
+        gender: 'Outro',
         email: lead.email || '',
-        isFinancialResponsible: true,
+        phone: lead.phone || '',
+        address: {
+          street: '',
+          number: '',
+          neighborhood: '',
+          city: state.schoolInfo?.city || '',
+          state: state.schoolInfo?.state || '',
+          zip: '',
+        },
+        parent: {
+          name: lead.name,
+          cpf: '',
+          relationship: 'Próprio',
+          phone: lead.phone || '',
+          email: lead.email || '',
+          isFinancialResponsible: true,
+        },
+        classId: cls.id,
+        className: cls.name,
+        courseId: course.id,
+        courseName: course.name,
+        enrollmentDate: new Date().toISOString().split('T')[0],
+        monthlyFee: course.monthlyFee,
+        dueDay: 10,
+        status: 'Ativo',
+        notes: `Convertido do funil comercial em ${new Date().toLocaleDateString('pt-BR')}. PENDENTE: completar CPF/endereço antes da assinatura do contrato.`,
+        documents: [],
       },
-      classId: cls.id,
-      className: cls.name,
-      courseId: course.id,
-      courseName: course.name,
-      enrollmentDate: new Date().toISOString().split('T')[0],
-      monthlyFee: course.monthlyFee,
-      dueDay: 10,
-      status: 'Ativo',
-      notes: `Convertido do funil comercial em ${new Date().toLocaleDateString('pt-BR')}. PENDENTE: completar CPF/endereço antes da assinatura do contrato.`,
-      documents: [],
-    });
+      {
+        sellerName: primarySellerName,
+        saleSplits: normalizedSplits,
+        leadId: lead.id,
+        totalAmountOverride: baseClosedVal > 0 ? baseClosedVal : undefined,
+      }
+    );
+
+    const todayStr = new Date().toISOString().split('T')[0];
+    const closedBy = closingData?.closedBy || state.currentUser?.name || primarySellerName;
+    const splitSummary = normalizedSplits
+      ? normalizedSplits
+          .map(
+            (s) =>
+              `${s.name} (${(s.computedPercent ?? 0).toFixed(1)}% / R$ ${(s.computedAmount ?? 0).toFixed(2)})`
+          )
+          .join(', ')
+      : primarySellerName;
+
+    const closingInteraction: LeadInteraction = {
+      id: 'inter-' + Date.now(),
+      date: new Date().toISOString().replace('T', ' ').slice(0, 16),
+      type: 'Visita Presencial',
+      notes: `Matrícula Fechada (Ganho) na turma ${cls.name}. Valor: R$ ${baseClosedVal.toFixed(2)}. Envolvidos: ${splitSummary}.`,
+      user: closedBy,
+    };
 
     state.leads = state.leads.map((l) =>
-      l.id === leadId ? { ...l, stage: 'matriculado' as LeadStage, convertedStudentId: student.id } : l
+      l.id === leadId
+        ? {
+            ...l,
+            stage: 'matriculado' as LeadStage,
+            convertedStudentId: student.id,
+            assignedTo: normalizedSplits?.[0]?.name || l.assignedTo,
+            closingSplits: normalizedSplits || l.closingSplits,
+            closedValue: baseClosedVal,
+            closedAt: todayStr,
+            closedBy,
+            interactions: [closingInteraction, ...l.interactions],
+          }
+        : l
     );
     setStored('leads', state.leads);
 
@@ -2805,6 +3388,116 @@ export const SchoolStore = {
 
     notify();
     return student;
+  },
+
+  closeLeadAsWon(
+    leadId: string,
+    closingData: {
+      closedValue: number;
+      splits: SaleParticipantSplit[];
+      closedBy?: string;
+      enrollNow?: boolean;
+      classId?: string;
+    }
+  ): Student | null {
+    const lead = state.leads.find((l) => l.id === leadId);
+    if (!lead) return null;
+
+    if (closingData.enrollNow && closingData.classId && !lead.convertedStudentId) {
+      return this.convertLeadToStudent(leadId, closingData.classId, {
+        closedValue: closingData.closedValue,
+        splits: closingData.splits,
+        closedBy: closingData.closedBy,
+      });
+    }
+
+    const baseClosedVal = Number((closingData.closedValue || 0).toFixed(2));
+    const normalizedSplits: SaleParticipantSplit[] = closingData.splits.map((s) => {
+      const pct =
+        s.computedPercent ??
+        (s.shareType === 'percent'
+          ? s.value
+          : baseClosedVal > 0
+          ? Number(((s.value / baseClosedVal) * 100).toFixed(2))
+          : 0);
+      const amt =
+        s.computedAmount ??
+        (s.shareType === 'amount'
+          ? s.value
+          : Number(((baseClosedVal * pct) / 100).toFixed(2)));
+      return {
+        ...s,
+        computedPercent: pct,
+        computedAmount: amt,
+      };
+    });
+
+    const sellerLabel = normalizedSplits.map((s) => s.name).join(' / ') || lead.assignedTo;
+    const closedBy = closingData.closedBy || state.currentUser?.name || sellerLabel;
+    const todayStr = lead.closedAt || new Date().toISOString().split('T')[0];
+
+    const splitSummary = normalizedSplits
+      .map(
+        (s) =>
+          `${s.name} (${(s.computedPercent ?? 0).toFixed(1)}% / R$ ${(s.computedAmount ?? 0).toFixed(2)})`
+      )
+      .join(', ');
+
+    const closingInteraction: LeadInteraction = {
+      id: 'inter-' + Date.now(),
+      date: new Date().toISOString().replace('T', ' ').slice(0, 16),
+      type: 'Visita Presencial',
+      notes: `${lead.stage === 'matriculado' ? 'Divisão de Venda Atualizada' : 'Venda Fechada (Ganho)'}. Valor: R$ ${baseClosedVal.toFixed(2)}. Envolvidos: ${splitSummary}.`,
+      user: closedBy,
+    };
+
+    state.leads = state.leads.map((l) =>
+      l.id === leadId
+        ? {
+            ...l,
+            stage: 'matriculado' as LeadStage,
+            assignedTo: normalizedSplits[0]?.name || l.assignedTo,
+            closingSplits: normalizedSplits,
+            closedValue: baseClosedVal,
+            closedAt: todayStr,
+            closedBy,
+            interactions: [closingInteraction, ...l.interactions],
+          }
+        : l
+    );
+    setStored('leads', state.leads);
+
+    // Sync any linked contract with the updated split and seller names
+    let contractsChanged = false;
+    state.contracts = (state.contracts || []).map((c) => {
+      if (
+        c.status !== 'Cancelado' &&
+        (c.leadId === leadId || (lead.convertedStudentId && c.studentId === lead.convertedStudentId))
+      ) {
+        contractsChanged = true;
+        return {
+          ...c,
+          sellerName: sellerLabel,
+          saleSplits: normalizedSplits,
+          leadId: c.leadId || leadId,
+          totalAmount: baseClosedVal > 0 ? baseClosedVal : c.totalAmount,
+        };
+      }
+      return c;
+    });
+    if (contractsChanged) {
+      setStored('contracts', state.contracts);
+    }
+
+    this.addNotification({
+      title: 'Fechamento Comercial Registrado!',
+      message: `${lead.name} fechado por ${splitSummary}.`,
+      type: 'success',
+      link: '/comercial',
+    });
+
+    notify();
+    return null;
   },
 
   addCampaign(campData: Omit<MarketingCampaign, 'id'>): MarketingCampaign {
@@ -3297,7 +3990,7 @@ export const SchoolStore = {
     const idx = existing.findIndex((c) => c.id === contract.id);
     if (idx >= 0) {
       const current = existing[idx];
-      if (current.isLockedSigned) {
+      if (current.isLockedSigned && !current.manualSigned) {
         // Documento assinado via GUIE SIGN é imutável: apenas logs de e-mail podem ser atualizados
         const nextWithEmailsOnly: Contract = {
           ...current,
@@ -3321,6 +4014,24 @@ export const SchoolStore = {
         existing[idx] = contract;
       }
     } else {
+      if (
+        !contract.manualSigned &&
+        state.schoolInfo.contractSeqNext &&
+        state.schoolInfo.contractSeqNext > 0
+      ) {
+        const expectedNext = formatSequentialNumber(
+          state.schoolInfo.contractSeqPrefix,
+          state.schoolInfo.contractSeqNext,
+          state.schoolInfo.contractSeqPadding ?? 4
+        );
+        if (contract.contractNumber === expectedNext) {
+          state.schoolInfo = {
+            ...state.schoolInfo,
+            contractSeqNext: state.schoolInfo.contractSeqNext + 1,
+          };
+          setStored('schoolInfo', state.schoolInfo);
+        }
+      }
       existing.unshift({ ...contract, documentVersion: contract.documentVersion || 1 });
     }
     state.contracts = existing;
@@ -3412,10 +4123,12 @@ export const SchoolStore = {
       certificatePdfBase64: undefined,
     };
 
+    const frozenRenderedText = current.renderedText || resolveContractRenderedText(current);
     const updated: Contract = {
       ...current,
       status: 'Assinado',
       isLockedSigned: true,
+      renderedText: frozenRenderedText || current.renderedText,
       documentVersion: record.version || current.documentVersion || 1,
       signatureDataUrl,
       signedAt: record.completedAt,
@@ -3568,12 +4281,17 @@ export const SchoolStore = {
       const target = existing[idx];
       if (target.isLockedSigned) return;
       const isSchoolSigned = !!target.schoolSignatureDataUrl;
+      const nextStatus = isSchoolSigned ? 'Assinado' : 'Pendente';
       const updated: Contract = {
         ...target,
+        renderedText:
+          nextStatus === 'Assinado'
+            ? target.renderedText || resolveContractRenderedText(target)
+            : target.renderedText,
         signatureDataUrl,
         signedAt: new Date().toISOString(),
         signedByName,
-        status: isSchoolSigned ? 'Assinado' : 'Pendente',
+        status: nextStatus,
       };
       existing[idx] = updated;
       state.contracts = existing;
@@ -3588,12 +4306,17 @@ export const SchoolStore = {
     if (idx >= 0) {
       const target = existing[idx];
       const isClientSigned = !!target.signatureDataUrl;
+      const nextStatus = isClientSigned ? 'Assinado' : 'Pendente';
       const updated: Contract = {
         ...target,
+        renderedText:
+          nextStatus === 'Assinado'
+            ? target.renderedText || resolveContractRenderedText(target)
+            : target.renderedText,
         schoolSignatureDataUrl: signatureDataUrl,
         schoolSignedAt: new Date().toISOString(),
         schoolSignedByName,
-        status: isClientSigned ? 'Assinado' : 'Pendente',
+        status: nextStatus,
       };
       existing[idx] = updated;
       state.contracts = existing;
@@ -4133,6 +4856,80 @@ export const SchoolStore = {
   },
 };
 
+let localHydrationPromise: Promise<void> | null = null;
+
+async function hydrateFromLocalFolderAndIndexedDB(): Promise<void> {
+  if (typeof window === 'undefined' || demoSandboxActive) return;
+  if (localHydrationPromise) return localHydrationPromise;
+  localHydrationPromise = (async () => {
+    try {
+      const { pendingKeys, outbox } = readPendingFastOutbox();
+      pendingKeys.forEach((k) => dirtyCollections.add(k));
+
+      const [storedIdbMap, localFolderData] = await Promise.all([
+        loadAllCollectionsFromIndexedDB(),
+        readDatabaseSnapshotFromLocal(),
+      ]);
+
+      const folderSnapshot = localFolderData?.snapshot || {};
+      const folderMeta = localFolderData?.meta;
+      if (Array.isArray(folderMeta?.dirtyCollections)) {
+        folderMeta.dirtyCollections.forEach((k) => dirtyCollections.add(k));
+      }
+      if (folderMeta?.deletedIds) {
+        restoreDeletedIdsMap(folderMeta.deletedIds);
+      }
+
+      let updatedAny = false;
+      for (const key of PERSISTED_COLLECTIONS) {
+        if (liveWrittenKeys.has(key)) continue;
+
+        // Prioridade local: 1) buffer rápido pendente, 2) IndexedDB, 3) Pasta Local database_root.json
+        let candidate: any = undefined;
+        if (outbox[key] !== undefined) {
+          candidate = outbox[key];
+        } else if (storedIdbMap[key] !== undefined && storedIdbMap[key] !== null) {
+          candidate = storedIdbMap[key];
+        } else if (folderSnapshot[key] !== undefined && folderSnapshot[key] !== null) {
+          candidate = folderSnapshot[key];
+        }
+
+        if (candidate !== undefined && candidate !== null) {
+          (state as any)[key] =
+            key === 'contracts' ? compactContractsForStorage(candidate).contracts : candidate;
+          if (outbox[key] !== undefined || storedIdbMap[key] === undefined) {
+            void saveCollectionToIndexedDB(key, (state as any)[key]);
+          }
+          updatedAny = true;
+        }
+      }
+
+      if (dirtyCollections.size > 0 || folderMeta?.pendingSync) {
+        markDatabaseSyncDirty(true);
+      }
+
+      if (updatedAny) {
+        const overdue = reconcileOverdueBilletsInMemory(state.billets);
+        if (overdue.changed) {
+          state.billets = overdue.billets;
+          void saveCollectionToIndexedDB('billets', state.billets);
+        }
+        const teacherSync = syncTeachersFromColaboradoresInMemory(state.colaboradores, state.teachers);
+        if (teacherSync.changed) {
+          state.colaboradores = teacherSync.colaboradores;
+          state.teachers = teacherSync.teachers;
+          void saveCollectionToIndexedDB('colaboradores', state.colaboradores);
+          void saveCollectionToIndexedDB('teachers', state.teachers);
+        }
+        notify();
+      }
+    } catch {
+      // ignore local folder/IndexedDB read errors
+    }
+  })();
+  return localHydrationPromise;
+}
+
 if (typeof window !== 'undefined') {
   registerOfflineSyncBridge({
     getSnapshot: () => SchoolStore.getFullDatabaseSnapshot(),
@@ -4141,6 +4938,7 @@ if (typeof window !== 'undefined') {
       SchoolStore.patchRecordMediaUrl(target, fileUrl, downloadUrl, driveFileId),
   });
   initOfflineConnectivityWatcher();
+  void hydrateFromLocalFolderAndIndexedDB();
 }
 
 export function useSchoolStore() {
@@ -4154,6 +4952,7 @@ export function useSchoolStore() {
 
   return {
     ...SchoolStore.state,
+    classes: sortClassesByWeekday(SchoolStore.state.classes || []),
     isDemoMode: SchoolStore.isDemoSandbox(),
     enterDemoSandbox: (role?: UserProfile['role']) => SchoolStore.enterDemoSandbox(role),
     exitDemoSandbox: () => SchoolStore.exitDemoSandbox(),
@@ -4177,6 +4976,10 @@ export function useSchoolStore() {
         installments?: number;
         enrollmentFee?: number;
         paymentMethod?: string;
+        sellerName?: string;
+        saleSplits?: SaleParticipantSplit[];
+        leadId?: string;
+        totalAmountOverride?: number;
       }
     ) => SchoolStore.addStudent(s, options),
     createOfficialContractForStudent: (
@@ -4186,6 +4989,9 @@ export function useSchoolStore() {
         enrollmentFee?: number;
         paymentMethod?: string;
         sellerName?: string;
+        saleSplits?: SaleParticipantSplit[];
+        leadId?: string;
+        totalAmountOverride?: number;
         persist?: boolean;
       }
     ) => SchoolStore.createOfficialContractForStudent(student, opts),
@@ -4208,6 +5014,8 @@ export function useSchoolStore() {
     ) => SchoolStore.writeOffBillet(bId, method, amount, contaId),
     addCourse: (c: Omit<Course, 'id'>) => SchoolStore.addCourse(c),
     updateCourse: (id: string, c: Partial<Course>) => SchoolStore.updateCourse(id, c),
+    addCourseModule: (courseIdOrName: string, moduleName: string) =>
+      SchoolStore.addCourseModule(courseIdOrName, moduleName),
     deleteCourse: (id: string) => SchoolStore.deleteCourse(id),
     addRoom: (r: Omit<Room, 'id'>) => SchoolStore.addRoom(r),
     updateRoom: (id: string, r: Partial<Room>) => SchoolStore.updateRoom(id, r),
@@ -4240,7 +5048,25 @@ export function useSchoolStore() {
     updateLead: (id: string, u: Partial<Lead>) => SchoolStore.updateLead(id, u),
     updateLeadStage: (id: string, s: LeadStage) => SchoolStore.updateLeadStage(id, s),
     addLeadInteraction: (leadId: string, i: Omit<LeadInteraction, 'id'>) => SchoolStore.addLeadInteraction(leadId, i),
-    convertLeadToStudent: (leadId: string, classId: string) => SchoolStore.convertLeadToStudent(leadId, classId),
+    convertLeadToStudent: (
+      leadId: string,
+      classId: string,
+      closingData?: {
+        closedValue?: number;
+        splits?: SaleParticipantSplit[];
+        closedBy?: string;
+      }
+    ) => SchoolStore.convertLeadToStudent(leadId, classId, closingData),
+    closeLeadAsWon: (
+      leadId: string,
+      closingData: {
+        closedValue: number;
+        splits: SaleParticipantSplit[];
+        closedBy?: string;
+        enrollNow?: boolean;
+        classId?: string;
+      }
+    ) => SchoolStore.closeLeadAsWon(leadId, closingData),
     addCampaign: (c: Omit<MarketingCampaign, 'id'>) => SchoolStore.addCampaign(c),
     updateCampaign: (id: string, u: Partial<MarketingCampaign>) => SchoolStore.updateCampaign(id, u),
     addOccurrence: (o: Omit<PedagogicalOccurrence, 'id'>) => SchoolStore.addOccurrence(o),

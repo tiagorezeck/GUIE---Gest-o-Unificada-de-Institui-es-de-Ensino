@@ -39,11 +39,12 @@ import { CaixaVendasView } from './CaixaVendasView';
 interface Props {
   externalDates?: { inicio: string; fim: string };
   onBackToDashboard?: () => void;
+  embeddedInAdmin?: boolean;
 }
 
 type Tab = 'caixa_vendas' | 'resumo' | 'fluxo_caixa' | 'metas' | 'dre' | 'dre_gerencial' | 'balanco';
 
-export function FinanceiroPage({ externalDates, onBackToDashboard }: Props) {
+export function FinanceiroPage({ externalDates, onBackToDashboard, embeddedInAdmin }: Props) {
   const store = useSchoolStore();
   const [tab, setTab] = useState<Tab>('caixa_vendas');
 
@@ -226,12 +227,16 @@ export function FinanceiroPage({ externalDates, onBackToDashboard }: Props) {
       </div>
 
       {/* Navegação por Abas */}
-      <div className="flex gap-1.5 bg-slate-100 rounded-2xl p-1.5 overflow-x-auto subtle-scrollbar md:overflow-visible md:flex-wrap border border-slate-200">
+      <div
+        className={`${
+          embeddedInAdmin ? 'md:sticky md:top-[116px] md:z-10' : 'sticky top-[65px] z-20'
+        } flex gap-1.5 bg-slate-100/95 backdrop-blur-sm rounded-2xl p-1.5 shadow-sm overflow-x-auto subtle-scrollbar md:overflow-visible md:flex-wrap border border-slate-200`}
+      >
         {tabs.map((t) => (
           <button
             key={t.key}
             onClick={() => setTab(t.key)}
-            className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+            className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap shrink-0 ${
               tab === t.key
                 ? 'bg-white text-indigo-600 shadow-xs font-black'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'

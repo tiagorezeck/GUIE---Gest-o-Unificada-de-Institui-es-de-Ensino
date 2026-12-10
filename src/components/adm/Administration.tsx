@@ -175,7 +175,7 @@ export const Administration: React.FC<Props> = ({
   return (
     <div className="space-y-6">
       {/* Tab Navigation: Dashboard, DRE, Contratos, Financeiro, Boletos, Checkpoints */}
-      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-x-auto subtle-scrollbar md:overflow-visible">
+      <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl shadow-sm border border-slate-200 overflow-x-auto subtle-scrollbar md:overflow-visible">
         <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap">
           {[
             { label: 'Dashboard', icon: Home, idx: 0 },
@@ -207,7 +207,7 @@ export const Administration: React.FC<Props> = ({
               <button
                 key={tab.label}
                 onClick={() => setActiveTab(tab.idx)}
-                className={`py-3.5 px-5 flex items-center space-x-2 text-xs font-semibold border-b-2 transition ${
+                className={`py-3.5 px-5 flex items-center space-x-2 text-xs font-semibold border-b-2 transition whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'border-indigo-600 text-indigo-600 bg-indigo-50/40'
                     : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
@@ -715,7 +715,7 @@ export const Administration: React.FC<Props> = ({
 
       {/* Tab 7: Gestão Financeira Completa & Produtividade */}
       {activeTab === 7 && (
-        <FinanceiroPage onBackToDashboard={() => setActiveTab(0)} />
+        <FinanceiroPage embeddedInAdmin onBackToDashboard={() => setActiveTab(0)} />
       )}
 
       {/* Quick Write-off Modal */}

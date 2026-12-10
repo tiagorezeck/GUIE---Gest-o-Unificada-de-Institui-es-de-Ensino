@@ -124,12 +124,7 @@ export const ColaboradorInviteModal: React.FC<ColaboradorInviteModalProps> = ({
   const colabLinks = inviteLinks.filter((i) => i.inviteType === 'colaborador_completo');
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/55 backdrop-blur-xs"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !creating) onClose();
-      }}
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/55 backdrop-blur-xs">
       <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[calc(100dvh-1.5rem)] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
         {/* Pinned Header */}
         <div className="shrink-0 px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">

@@ -114,10 +114,11 @@ export interface OfflineStorageStatus {
 }
 
 const IDB_NAME = 'sistema_escolar_offline_db';
-const IDB_VERSION = 1;
+const IDB_VERSION = 2;
 const STORE_HANDLES = 'handles';
 const STORE_MEDIA = 'media_blobs';
 const STORE_QUEUE = 'sync_queue';
+const STORE_COLLECTIONS = 'collections_cache';
 const DIR_HANDLE_KEY = 'desktop_dir_handle';
 const DB_DIRTY_KEY = 'sistema_escolar_offline_db_dirty_v1';
 const LAST_FLUSH_KEY = 'sistema_escolar_offline_last_flush_v1';
@@ -235,6 +236,9 @@ function openOfflineDB(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_QUEUE)) {
         db.createObjectStore(STORE_QUEUE, { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains(STORE_COLLECTIONS)) {
+        db.createObjectStore(STORE_COLLECTIONS);
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('Erro ao abrir IndexedDB offline.'));
@@ -284,6 +288,47 @@ async function idbGetAll<T>(storeName: string): Promise<T[]> {
     req.onsuccess = () => resolve((req.result as T[]) || []);
     req.onerror = () => reject(req.error);
   });
+}
+
+export async function saveCollectionToIndexedDB(key: string, value: any): Promise<void> {
+  try {
+    await idbPut(STORE_COLLECTIONS, value, key);
+  } catch {
+    // ignore if IndexedDB is unavailable
+  }
+}
+
+export async function deleteCollectionFromIndexedDB(key: string): Promise<void> {
+  try {
+    await idbDelete(STORE_COLLECTIONS, key);
+  } catch {
+    // ignore if IndexedDB is unavailable
+  }
+}
+
+export async function loadAllCollectionsFromIndexedDB(): Promise<Record<string, any>> {
+  try {
+    const db = await openOfflineDB();
+    if (!db.objectStoreNames.contains(STORE_COLLECTIONS)) return {};
+    return await new Promise<Record<string, any>>((resolve) => {
+      const tx = db.transaction(STORE_COLLECTIONS, 'readonly');
+      const store = tx.objectStore(STORE_COLLECTIONS);
+      const out: Record<string, any> = {};
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          out[String(cursor.key)] = cursor.value;
+          cursor.continue();
+        } else {
+          resolve(out);
+        }
+      };
+      req.onerror = () => resolve(out);
+    });
+  } catch {
+    return {};
+  }
 }
 
 // =========================================================================
@@ -484,6 +529,13 @@ export async function pickLocalDesktopFolder(): Promise<{
     if (err?.name === 'AbortError') {
       return { success: false, error: 'Seleção de pasta cancelada.' };
     }
+    if (err?.name === 'SecurityError') {
+      return {
+        success: false,
+        error:
+          'Este ambiente incorporado bloqueia o seletor de pastas do sistema. Abra o app em nova aba/PWA instalado para escolher uma pasta (ex: C:\\); enquanto isso, o Cofre Local Automático (OPFS + IndexedDB) já está gravando seus dados localmente.',
+      };
+    }
     return {
       success: false,
       error: err?.message || 'Não foi possível vincular a pasta selecionada.',
@@ -513,31 +565,42 @@ export async function disconnectDesktopFolder(): Promise<void> {
 }
 
 // =========================================================================
-// Database & Sync Queue Disk Mirroring
+// Database & Sync Queue Disk Mirroring (Pasta Local / OPFS -> database_root.json)
 // =========================================================================
 let dbWriteTimer: ReturnType<typeof setTimeout> | null = null;
+let latestPendingMetaExtra: { dirtyCollections?: string[]; deletedIds?: Record<string, string[]> } | undefined;
 
-export function scheduleDatabaseSnapshotMirror(snapshot: Record<string, any>) {
+export function scheduleDatabaseSnapshotMirror(
+  snapshot: Record<string, any>,
+  metaExtra?: { dirtyCollections?: string[]; deletedIds?: Record<string, string[]> }
+) {
+  latestPendingMetaExtra = metaExtra;
   if (dbWriteTimer) clearTimeout(dbWriteTimer);
   dbWriteTimer = setTimeout(() => {
     dbWriteTimer = null;
-    writeDatabaseSnapshotToLocal(snapshot).catch(() => {});
-  }, 250);
+    writeDatabaseSnapshotToLocal(snapshot, latestPendingMetaExtra).catch(() => {});
+  }, 200);
 }
 
-export async function writeDatabaseSnapshotToLocal(snapshot: Record<string, any>): Promise<void> {
+export async function writeDatabaseSnapshotToLocal(
+  snapshot: Record<string, any>,
+  metaExtra?: { dirtyCollections?: string[]; deletedIds?: Record<string, string[]> }
+): Promise<void> {
   try {
     const target = await getActiveWritableRoot();
     if (!target.rootDir) return;
+    const dirtyList = metaExtra?.dirtyCollections ?? [];
     const payload = {
       _meta: {
         updatedAt: new Date().toISOString(),
         storageMode: target.mode,
-        pendingSync: statusSnapshot.pendingDatabaseSync,
+        pendingSync: statusSnapshot.pendingDatabaseSync || dirtyList.length > 0,
+        dirtyCollections: dirtyList,
+        deletedIds: metaExtra?.deletedIds || {},
       },
       ...snapshot,
     };
-    await writeFileInDirectory(target.rootDir, 'database_root.json', JSON.stringify(payload, null, 2));
+    await writeFileInDirectory(target.rootDir, 'database_root.json', JSON.stringify(payload));
     statusSnapshot = {
       ...statusSnapshot,
       lastLocalWriteTimestamp: Date.now(),
@@ -545,6 +608,32 @@ export async function writeDatabaseSnapshotToLocal(snapshot: Record<string, any>
     notifyStatusListeners();
   } catch (err: any) {
     console.warn('[OfflineStorage] Falha ao gravar database_root.json local:', err);
+  }
+}
+
+export async function readDatabaseSnapshotFromLocal(): Promise<{
+  snapshot: Record<string, any>;
+  meta?: {
+    updatedAt?: string;
+    storageMode?: string;
+    pendingSync?: boolean;
+    dirtyCollections?: string[];
+    deletedIds?: Record<string, string[]>;
+  };
+} | null> {
+  try {
+    const target = await getActiveWritableRoot();
+    if (!target.rootDir) return null;
+    const fileHandle = await target.rootDir.getFileHandle('database_root.json');
+    const file = await fileHandle.getFile();
+    const text = await file.text();
+    if (!text) return null;
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const { _meta, ...snapshot } = parsed;
+    return { snapshot, meta: _meta };
+  } catch {
+    return null;
   }
 }
 
@@ -1144,9 +1233,15 @@ export async function clearAllOfflineStorage(): Promise<void> {
   try {
     const db = await openOfflineDB();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_MEDIA, STORE_QUEUE], 'readwrite');
+      const stores = db.objectStoreNames.contains(STORE_COLLECTIONS)
+        ? [STORE_MEDIA, STORE_QUEUE, STORE_COLLECTIONS]
+        : [STORE_MEDIA, STORE_QUEUE];
+      const tx = db.transaction(stores, 'readwrite');
       tx.objectStore(STORE_MEDIA).clear();
       tx.objectStore(STORE_QUEUE).clear();
+      if (db.objectStoreNames.contains(STORE_COLLECTIONS)) {
+        tx.objectStore(STORE_COLLECTIONS).clear();
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });

@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import { Contract, GuieSignContractRecord, SchoolInfo } from '../types';
 import { resolveMediaUrl } from '../services/offlineStorage';
+import { resolveContractRenderedText } from '../services/store';
 
 export const MANDATORY_CONSENT_TEXT =
   'Declaro que tive acesso ao conteúdo integral deste contrato, realizei sua leitura, compreendi suas condições e concordo livremente com todas as cláusulas, obrigações e disposições nele estabelecidas.';
@@ -191,8 +192,9 @@ export async function generateContractPdf(
   doc.text(`Status: ${contract.status}`, pageWidth - margin - 4, y + 10.5, { align: 'right' });
   y += 25;
 
-  // Conteúdo integral extraído do renderedText
-  const lines = extractReadableLinesFromHtml(contract.renderedText);
+  // Conteúdo integral extraído do renderedText (ou renderizado sob demanda do modelo oficial)
+  const resolvedHtml = contract.renderedText || resolveContractRenderedText(contract);
+  const lines = extractReadableLinesFromHtml(resolvedHtml);
   if (lines.length > 0) {
     lines.forEach((line) => {
       const isHeading =

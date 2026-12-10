@@ -1,0 +1,11 @@
+﻿id,name,courseId,courseName,teacherId,teacherName,room,scheduleDays,scheduleTime,maxCapacity,status,startDate,endDate,enrolledStudentIds
+PF01,PF01 - 06 vagas disponíveis,,,,,,Terça,13h
+PF15,PF15 - 8 disponíveis,,,,,,Quarta,15h
+PF08,PF08 - 06 vagas disponíveis,,,,,,Quarta,19h
+PF03,PF03 - 0 disponíveis,,,,,,Quinta,14h
+PF04,PF04 - 02 vagas disponíveis,,,,,,Sexta,09h
+PF16,PF16 - 10 Vagas disponíveis,,,,,,Sexta,15h
+PF07,PF07 - 00 vagas disponíveis,,,,,,Sábado,08h
+PF10,PF10 - 02 vagas disponíveis,,,,,,Sábado,10h
+PF12,PF12 - 01 vaga disponíveis,,,,,,Sábado,12h
+PF14,PF14 - 16 vagas disponíveis,,,,,,Sabado,14h

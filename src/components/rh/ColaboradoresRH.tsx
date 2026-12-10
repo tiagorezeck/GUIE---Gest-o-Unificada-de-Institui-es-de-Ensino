@@ -52,6 +52,8 @@ import {
   FinancialAccount,
   UserAccount,
   InviteLinkRecord,
+  Contract,
+  Lead,
 } from '../../types';
 import { maskCPF, maskPhone, formatCurrencyBRL } from '../../utils/masks';
 import {
@@ -109,6 +111,8 @@ interface ColaboradoresRHProps {
   cargosRH?: CargoRH[];
   schoolInfo?: SchoolInfo;
   classes: ClassItem[];
+  contracts?: Contract[];
+  leads?: Lead[];
   currentUser: { name: string; role: string };
   onAddColaborador: (c: Omit<Colaborador, 'id'>) => Colaborador | void;
   onUpdateColaborador: (id: string, updates: Partial<Colaborador>) => void;
@@ -182,6 +186,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     pedagogicalCoordinator: 'Coordenação Pedagógica',
   },
   classes,
+  contracts = [],
+  leads = [],
   currentUser,
   onAddColaborador,
   onUpdateColaborador,
@@ -314,8 +320,12 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   const [editingCargoId, setEditingCargoId] = useState<string | null>(null);
   const [cargoTitle, setCargoTitle] = useState('');
   const [cargoDept, setCargoDept] = useState<CargoRH['department']>('Pedagógico');
-  const [cargoRateType, setCargoRateType] = useState<'hora' | 'mensal' | 'diaria'>('hora');
+  const [cargoRateType, setCargoRateType] = useState<
+    'hora' | 'mensal' | 'diaria' | 'comissao' | 'fixo_comissao' | 'fixo_fechamento'
+  >('hora');
   const [cargoSuggestedRate, setCargoSuggestedRate] = useState<number>(0);
+  const [cargoCommissionPercent, setCargoCommissionPercent] = useState<number>(0);
+  const [cargoClosingBonus, setCargoClosingBonus] = useState<number>(0);
   const [cargoDesc, setCargoDesc] = useState('');
   const [cargoSelectedContracts, setCargoSelectedContracts] = useState<('CLT' | 'PJ' | 'Horista' | 'Freelancer' | 'Estágio')[]>(['CLT', 'PJ']);
 
@@ -606,10 +616,68 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     }
   };
 
+  const isFreelancerCadastro = useMemo(
+    () =>
+      funcoes.length > 0
+        ? funcoes.some((f) => f.role === 'freelancer' || f.contractType === 'Freelancer')
+        : contractType === 'Freelancer' || role === 'freelancer',
+    [funcoes, contractType, role]
+  );
+
+  const handleToggleQuickFreelancer = (enableFreelancer: boolean) => {
+    if (enableFreelancer) {
+      setContractType('Freelancer');
+      setFuncoes((prev) => {
+        if (prev.length === 0) {
+          return [
+            createDefaultFuncao('freelancer', {
+              title: 'Freelancer',
+              contractType: 'Freelancer',
+            }),
+          ];
+        }
+        if (prev.some((f) => f.role === 'freelancer' || f.contractType === 'Freelancer')) {
+          return prev;
+        }
+        return prev.map((f, idx) =>
+          idx === 0
+            ? {
+                ...f,
+                contractType: 'Freelancer',
+              }
+            : f
+        );
+      });
+    } else {
+      setFuncoes((prev) =>
+        prev.map((f) => {
+          if (f.contractType !== 'Freelancer' && f.role !== 'freelancer') return f;
+          const fallbackContract =
+            f.role === 'professor' || f.role === 'instrutor' ? 'Horista' : 'CLT';
+          return {
+            ...f,
+            contractType: fallbackContract,
+          };
+        })
+      );
+      setContractType('Horista');
+    }
+  };
+
   // Salvar Colaborador
   const handleSaveColaborador = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !email.trim() || !cpf.trim()) {
+    const isFreelancerSave =
+      (funcoes.length > 0
+        ? funcoes.some((f) => f.role === 'freelancer' || f.contractType === 'Freelancer')
+        : contractType === 'Freelancer' || role === 'freelancer');
+
+    if (isFreelancerSave) {
+      if (!name.trim()) {
+        toast.error('Informe ao menos o Nome Completo do(a) colaborador(a) Freelancer.');
+        return;
+      }
+    } else if (!name.trim() || !email.trim() || !cpf.trim()) {
       toast.error('Preencha os campos obrigatórios (Nome, E-mail e CPF).');
       return;
     }
@@ -622,6 +690,16 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
       ...f,
       title: (f.title || '').trim() || getCatalogItemForRole(f.role).shortLabel,
       amount: Number.isFinite(Number(f.amount)) ? Math.max(0, Number(f.amount)) : 0,
+      commissionPercent:
+        f.commissionPercent !== undefined && Number.isFinite(Number(f.commissionPercent)) && Number(f.commissionPercent) > 0
+          ? Number(f.commissionPercent)
+          : undefined,
+      closingBonusPerEnrollment:
+        f.closingBonusPerEnrollment !== undefined &&
+        Number.isFinite(Number(f.closingBonusPerEnrollment)) &&
+        Number(f.closingBonusPerEnrollment) > 0
+          ? Number(f.closingBonusPerEnrollment)
+          : undefined,
       expectedUnits:
         f.expectedUnits !== undefined && Number.isFinite(Number(f.expectedUnits)) && Number(f.expectedUnits) > 0
           ? Number(f.expectedUnits)
@@ -634,7 +712,13 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     const combinedTitle = formatCombinedJobTitle(cleanedFuncoes);
     const sumFixed = Number(
       cleanedFuncoes
-        .filter((f) => f.remunerationType === 'mensal' || f.remunerationType === 'pro_labore')
+        .filter(
+          (f) =>
+            f.remunerationType === 'mensal' ||
+            f.remunerationType === 'pro_labore' ||
+            f.remunerationType === 'fixo_comissao' ||
+            f.remunerationType === 'fixo_fechamento'
+        )
         .reduce((s, f) => s + f.amount, 0)
         .toFixed(2)
     );
@@ -996,6 +1080,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     setCargoDept('Pedagógico');
     setCargoRateType('mensal');
     setCargoSuggestedRate(0);
+    setCargoCommissionPercent(0);
+    setCargoClosingBonus(0);
     setCargoDesc('');
     setCargoSelectedContracts(['CLT', 'PJ']);
     setShowCargoModal(true);
@@ -1007,6 +1093,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     setCargoDept(cargo.department || 'Geral');
     setCargoRateType(cargo.rateType || 'mensal');
     setCargoSuggestedRate(Number(cargo.suggestedSalaryOrRate || 0));
+    setCargoCommissionPercent(Number(cargo.commissionPercent || 0));
+    setCargoClosingBonus(Number(cargo.closingBonusPerEnrollment || 0));
     setCargoDesc(cargo.description || '');
     setCargoSelectedContracts(
       cargo.contractModels && cargo.contractModels.length > 0 ? [...cargo.contractModels] : ['CLT']
@@ -1032,6 +1120,14 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
       contractModels: cargoSelectedContracts,
       rateType: cargoRateType,
       suggestedSalaryOrRate: Math.max(0, Number(cargoSuggestedRate) || 0),
+      commissionPercent:
+        cargoRateType === 'fixo_comissao' || cargoRateType === 'comissao'
+          ? Math.max(0, Number(cargoCommissionPercent) || 0)
+          : undefined,
+      closingBonusPerEnrollment:
+        cargoRateType === 'fixo_fechamento'
+          ? Math.max(0, Number(cargoClosingBonus) || 0)
+          : undefined,
       description: cargoDesc.trim(),
       active: true,
     };
@@ -1063,8 +1159,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
         !q ||
         c.name.toLowerCase().includes(q) ||
         (c.email || '').toLowerCase().includes(q) ||
-        c.jobTitle.toLowerCase().includes(q) ||
-        c.cpf.includes(searchColab) ||
+        (c.jobTitle || '').toLowerCase().includes(q) ||
+        (c.cpf || '').includes(searchColab) ||
         fns.some(
           (f) =>
             f.title.toLowerCase().includes(q) ||
@@ -1235,10 +1331,10 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
       </div>
 
       {/* Main Container */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-x-clip">
         {/* Navigation Tabs Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-2 overflow-x-auto subtle-scrollbar pb-1">
+        <div className="sticky top-[65px] z-20 rounded-t-2xl p-3.5 sm:p-4 border-b border-slate-200 bg-slate-50/95 backdrop-blur-sm shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 overflow-x-auto subtle-scrollbar pb-1 sm:pb-0">
             {[
               { id: 'colaboradores', label: 'Equipe & Colaboradores', icon: Users },
               { 
@@ -1262,7 +1358,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id as any)}
-                  className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+                  className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 whitespace-nowrap shrink-0 ${
                     isActive
                       ? 'bg-indigo-600 text-white shadow-xs'
                       : tab.highlight
@@ -1560,7 +1656,12 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 const ehSocio = isColaboradorSocio(colab);
                 const resumoRemun = computeColaboradorMonthlyRemuneration(
                   colab,
-                  pontos.filter((p) => p.colaboradorId === colab.id && p.date.startsWith(fechamentoMes))
+                  pontos.filter((p) => p.colaboradorId === colab.id && p.date.startsWith(fechamentoMes)),
+                  {
+                    contracts,
+                    leads,
+                    mesAno: fechamentoMes,
+                  }
                 );
 
                 return (
@@ -1676,11 +1777,19 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                       <div className="mt-4 pt-3 border-t border-slate-100 space-y-1.5 text-xs text-slate-600">
                         <div className="flex items-center space-x-2 truncate">
                           <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span className="truncate">{colab.email}</span>
+                          {colab.email ? (
+                            <span className="truncate">{colab.email}</span>
+                          ) : (
+                            <span className="truncate text-slate-400 italic">E-mail não informado</span>
+                          )}
                         </div>
                         <div className="flex items-center space-x-2">
                           <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span>{maskPhone(colab.phone)}</span>
+                          {colab.phone ? (
+                            <span>{maskPhone(colab.phone)}</span>
+                          ) : (
+                            <span className="text-slate-400 italic">Telefone não informado</span>
+                          )}
                         </div>
                         <div className="flex items-center justify-between text-[11px] pt-1">
                           <span className="text-slate-500 font-medium">Contrato:</span>
@@ -1700,7 +1809,19 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                               Remunerações por função
                             </span>
                             {colabFuncoes.map((fn) => {
-                              const t = REMUNERACAO_TIPO_LABELS[fn.remunerationType];
+                              const t = REMUNERACAO_TIPO_LABELS[fn.remunerationType] || REMUNERACAO_TIPO_LABELS.mensal;
+                              const pct = Number(fn.commissionPercent || 0);
+                              const closingBonus = Number(fn.closingBonusPerEnrollment || 0);
+                              let valText = 'A combinar';
+                              if (fn.remunerationType === 'fixo_comissao') {
+                                valText = `${formatCurrencyBRL(fn.amount)} + ${pct}%`;
+                              } else if (fn.remunerationType === 'fixo_fechamento') {
+                                valText = `${formatCurrencyBRL(fn.amount)} + ${formatCurrencyBRL(closingBonus)}/matr.`;
+                              } else if (fn.remunerationType === 'comissao' && pct > 0) {
+                                valText = `${pct}%${fn.amount > 0 ? ` + ${formatCurrencyBRL(fn.amount)}` : ''}`;
+                              } else if (fn.amount > 0) {
+                                valText = `${formatCurrencyBRL(fn.amount)}${t.unit === '/mês' ? '' : t.unit}`;
+                              }
                               return (
                                 <div
                                   key={fn.id}
@@ -1710,11 +1831,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                                     {fn.title} <span className="text-slate-400">({t.short})</span>
                                   </span>
                                   <span className="font-mono font-semibold text-slate-800 whitespace-nowrap">
-                                    {fn.amount > 0
-                                      ? `${formatCurrencyBRL(fn.amount)}${
-                                          t.unit === '/mês' ? '' : t.unit
-                                        }`
-                                      : 'A combinar'}
+                                    {valText}
                                   </span>
                                 </div>
                               );
@@ -1732,16 +1849,30 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                           <div className="flex items-center justify-between text-[11px]">
                             <span className="text-slate-500 font-medium">Remuneração:</span>
                             <span className="font-bold text-emerald-700 font-mono">
-                              {colabFuncoes[0] && colabFuncoes[0].amount > 0
-                                ? `${formatCurrencyBRL(colabFuncoes[0].amount)}${
-                                    REMUNERACAO_TIPO_LABELS[colabFuncoes[0].remunerationType].unit ===
-                                    '/mês'
-                                      ? colabFuncoes[0].remunerationType === 'pro_labore'
+                              {(() => {
+                                const fn0 = colabFuncoes[0];
+                                if (!fn0) return 'A combinar';
+                                if (fn0.remunerationType === 'fixo_comissao') {
+                                  return `${formatCurrencyBRL(fn0.amount)} + ${Number(fn0.commissionPercent || 0)}%`;
+                                }
+                                if (fn0.remunerationType === 'fixo_fechamento') {
+                                  return `${formatCurrencyBRL(fn0.amount)} + ${formatCurrencyBRL(Number(fn0.closingBonusPerEnrollment || 0))}/matr.`;
+                                }
+                                if (fn0.remunerationType === 'comissao' && Number(fn0.commissionPercent || 0) > 0) {
+                                  return `${Number(fn0.commissionPercent)}%${fn0.amount > 0 ? ` + ${formatCurrencyBRL(fn0.amount)}` : ''}`;
+                                }
+                                if (fn0.amount > 0) {
+                                  const t0 = REMUNERACAO_TIPO_LABELS[fn0.remunerationType] || REMUNERACAO_TIPO_LABELS.mensal;
+                                  return `${formatCurrencyBRL(fn0.amount)}${
+                                    t0.unit === '/mês'
+                                      ? fn0.remunerationType === 'pro_labore'
                                         ? ' (pró-labore)'
                                         : ''
-                                      : REMUNERACAO_TIPO_LABELS[colabFuncoes[0].remunerationType].unit
-                                  }`
-                                : 'A combinar'}
+                                      : t0.unit
+                                  }`;
+                                }
+                                return 'A combinar';
+                              })()}
                             </span>
                           </div>
                         )}
@@ -2301,7 +2432,11 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 const pontosDoMes = pontos.filter(
                   (p) => p.colaboradorId === colab.id && p.date.startsWith(fechamentoMes)
                 );
-                const resumo = computeColaboradorMonthlyRemuneration(colab, pontosDoMes);
+                const resumo = computeColaboradorMonthlyRemuneration(colab, pontosDoMes, {
+                  contracts,
+                  leads,
+                  mesAno: fechamentoMes,
+                });
                 return { colab, pontosDoMes, resumo };
               });
 
@@ -2786,7 +2921,11 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                   <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
                     <span className="text-slate-500 font-medium">Remuneração Base:</span>
                     <span className="font-bold text-slate-900">
-                      {cargo.suggestedSalaryOrRate && cargo.suggestedSalaryOrRate > 0
+                      {cargo.rateType === 'fixo_comissao'
+                        ? `R$ ${Number(cargo.suggestedSalaryOrRate || 0).toFixed(2)} + ${Number(cargo.commissionPercent || 0)}%`
+                        : cargo.rateType === 'fixo_fechamento'
+                        ? `R$ ${Number(cargo.suggestedSalaryOrRate || 0).toFixed(2)} + R$ ${Number(cargo.closingBonusPerEnrollment || 0).toFixed(2)}/matr.`
+                        : cargo.suggestedSalaryOrRate && cargo.suggestedSalaryOrRate > 0
                         ? cargo.rateType === 'hora'
                           ? `R$ ${cargo.suggestedSalaryOrRate.toFixed(2)}/hora`
                           : cargo.rateType === 'diaria'
@@ -2805,12 +2944,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
 
       {/* MODAL 1: CADASTRAR OU EDITAR COLABORADOR COM UPLOAD E CÂMERA */}
       {showAddModal && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowAddModal(false);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-2 sm:p-4"
-        >
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-2 sm:p-4">
           <div className="bg-white rounded-2xl sm:rounded-3xl max-w-2xl w-full max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col shadow-2xl overflow-hidden">
             <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-100 px-4 sm:px-6 py-3.5 sm:py-4 bg-white">
               <h3 className="font-bold text-slate-900 text-sm sm:text-lg flex items-center gap-2 min-w-0">
@@ -2893,6 +3027,44 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 </div>
               </div>
 
+              {/* Modo Rápido Freelancer (Serviço Único / Palestra / Aula Avulsa) */}
+              <div className="p-3 rounded-2xl bg-cyan-50/70 border border-cyan-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="font-bold text-cyan-950 text-xs">
+                    Tipo de Ficha: {isFreelancerCadastro ? 'Freelancer / Serviço Único (só Nome obrigatório)' : 'Cadastro Completo Padrão'}
+                  </p>
+                  <p className="text-[11px] text-cyan-800/90 mt-0.5 leading-snug">
+                    {isFreelancerCadastro
+                      ? 'Para serviços avulsos, palestras ou aulas únicas (inclusive Professor Freelancer), apenas o Nome Completo é obrigatório.'
+                      : 'Para equipe fixa (CLT/PJ/Horista), informe Nome, E-mail, Telefone e CPF.'}
+                  </p>
+                </div>
+                <div className="inline-flex rounded-xl bg-white p-1 border border-cyan-200 shrink-0 self-start sm:self-center">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleQuickFreelancer(false)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                      !isFreelancerCadastro
+                        ? 'bg-slate-900 text-white shadow-2xs'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    Completo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleQuickFreelancer(true)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                      isFreelancerCadastro
+                        ? 'bg-cyan-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:bg-cyan-50'
+                    }`}
+                  >
+                    Freelancer (Só Nome)
+                  </button>
+                </div>
+              </div>
+
               {/* Informações Básicas */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -2908,11 +3080,13 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">E-mail Institucional *</label>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    E-mail Institucional {isFreelancerCadastro ? <span className="text-slate-400 font-normal">(opcional)</span> : '*'}
+                  </label>
                   <input
                     type="email"
-                    required
-                    placeholder="Ex: carlos.silva@learnupescola.com.br"
+                    required={!isFreelancerCadastro}
+                    placeholder={isFreelancerCadastro ? 'Opcional para freelancer' : 'Ex: carlos.silva@learnupescola.com.br'}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     className="w-full border border-slate-300 rounded-xl p-2.5"
@@ -2922,11 +3096,13 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Telefone / WhatsApp *</label>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Telefone / WhatsApp {isFreelancerCadastro ? <span className="text-slate-400 font-normal">(opcional)</span> : '*'}
+                  </label>
                   <input
                     type="text"
-                    required
-                    placeholder="(11) 98765-4321"
+                    required={!isFreelancerCadastro}
+                    placeholder={isFreelancerCadastro ? 'Opcional' : '(11) 98765-4321'}
                     value={phone}
                     onChange={(e) => setPhone(maskPhone(e.target.value))}
                     className="w-full border border-slate-300 rounded-xl p-2.5"
@@ -2934,11 +3110,13 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">CPF *</label>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    CPF {isFreelancerCadastro ? <span className="text-slate-400 font-normal">(opcional)</span> : '*'}
+                  </label>
                   <input
                     type="text"
-                    required
-                    placeholder="000.000.000-00"
+                    required={!isFreelancerCadastro}
+                    placeholder={isFreelancerCadastro ? 'Opcional' : '000.000.000-00'}
                     value={cpf}
                     onChange={(e) => setCpf(maskCPF(e.target.value))}
                     className="w-full border border-slate-300 rounded-xl p-2.5"
@@ -3487,7 +3665,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Tipo de Remuneração</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Forma de Pagamento</label>
                   <select
                     value={cargoRateType}
                     onChange={(e) => setCargoRateType(e.target.value as any)}
@@ -3496,19 +3674,62 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                     <option value="hora">Por Hora-Aula / R$</option>
                     <option value="mensal">Salário Mensal / R$</option>
                     <option value="diaria">Diária / R$</option>
+                    <option value="comissao">Somente Comissão (%)</option>
+                    <option value="fixo_comissao">Fixo + Comissão (%)</option>
+                    <option value="fixo_fechamento">Fixo + Fechamento (por matrícula)</option>
                   </select>
                 </div>
               </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Remuneração Sugerida (R$)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={cargoSuggestedRate}
-                  onChange={(e) => setCargoSuggestedRate(Number(e.target.value))}
-                  className="w-full border border-slate-300 rounded-xl p-2.5 font-bold"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {cargoRateType === 'fixo_comissao' || cargoRateType === 'fixo_fechamento'
+                      ? 'Salário Fixo Sugerido (R$)'
+                      : 'Remuneração Sugerida (R$)'}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={cargoSuggestedRate}
+                    onChange={(e) => setCargoSuggestedRate(Number(e.target.value))}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-bold"
+                  />
+                </div>
+
+                {(cargoRateType === 'fixo_comissao' || cargoRateType === 'comissao') && (
+                  <div>
+                    <label className="block font-semibold text-sky-800 mb-1">
+                      % de Comissão Sugerida (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      max="100"
+                      value={cargoCommissionPercent}
+                      onChange={(e) => setCargoCommissionPercent(Number(e.target.value))}
+                      className="w-full border border-sky-300 rounded-xl p-2.5 font-bold text-sky-900"
+                    />
+                  </div>
+                )}
+
+                {cargoRateType === 'fixo_fechamento' && (
+                  <div>
+                    <label className="block font-semibold text-emerald-800 mb-1">
+                      Ganho por Matrícula Fechada (R$)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={cargoClosingBonus}
+                      onChange={(e) => setCargoClosingBonus(Number(e.target.value))}
+                      className="w-full border border-emerald-300 rounded-xl p-2.5 font-bold text-emerald-900"
+                    />
+                  </div>
+                )}
               </div>
 
               <div>
@@ -3845,6 +4066,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
         <ReciboDocenteModal
           colaborador={reciboTargetColab}
           pontos={pontos}
+          contracts={contracts}
+          leads={leads}
           schoolInfo={schoolInfo}
           mesAno={fechamentoMes}
           onClose={() => setReciboTargetColab(null)}

@@ -289,9 +289,63 @@ export const LeadDetailDrawer: React.FC<LeadDetailDrawerProps> = ({
               className="p-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-semibold flex flex-col items-center justify-center gap-1 transition"
             >
               <CheckCircle className="w-4 h-4 text-emerald-400" />
-              <span className="text-[11px]">Matricular</span>
+              <span className="text-[11px]">
+                {lead.stage === 'matriculado' ? 'Divisão / Venda' : 'Matricular'}
+              </span>
             </button>
           </div>
+
+          {/* Fechamento & Divisão de Venda (quando ganho) */}
+          {(lead.stage === 'matriculado' || (lead.closingSplits && lead.closingSplits.length > 0)) && (
+            <div className="p-4 bg-emerald-50/70 rounded-2xl border border-emerald-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 block">
+                    Venda Fechada & Envolvidos
+                  </span>
+                  <p className="text-[11px] text-emerald-700 font-semibold">
+                    Valor Fechado: R${' '}
+                    {(lead.closedValue || lead.estimatedValue || 0).toLocaleString('pt-BR', {
+                      minimumFractionDigits: 2,
+                    })}
+                    {lead.closedAt ? ` • em ${lead.closedAt}` : ''}
+                  </p>
+                </div>
+                {onOpenConversionModal && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenConversionModal(lead)}
+                    className="px-2.5 py-1 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-[10.5px] font-bold transition shadow-2xs"
+                  >
+                    Editar divisão
+                  </button>
+                )}
+              </div>
+
+              {lead.closingSplits && lead.closingSplits.length > 0 ? (
+                <div className="space-y-1.5">
+                  {lead.closingSplits.map((sp, idx) => (
+                    <div
+                      key={`${sp.name}-${idx}`}
+                      className="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-xl border border-emerald-100 text-[11px]"
+                    >
+                      <span className="font-bold text-slate-800">{sp.name}</span>
+                      <span className="font-mono font-bold text-emerald-700">
+                        {(sp.computedPercent ?? 0).toFixed(1)}% • R${' '}
+                        {(sp.computedAmount ?? 0).toLocaleString('pt-BR', {
+                          minimumFractionDigits: 2,
+                        })}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-emerald-700">
+                  Responsável: <strong>{lead.assignedTo || lead.closedBy || 'Não definido'}</strong> — clique em &quot;Editar divisão&quot; para atribuir envolvidos e fatias (% ou R$).
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Contact Details */}
           <div className="space-y-3">

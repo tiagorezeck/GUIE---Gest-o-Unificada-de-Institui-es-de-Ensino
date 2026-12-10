@@ -167,7 +167,15 @@ export const SecretariaDashboardTab: React.FC<Props> = ({
 
           <div className="space-y-3 text-xs">
             {rooms.map((room) => {
-              const roomClasses = classes.filter((c) => c.room === room.name);
+              const roomClasses = classes.filter((c) => {
+                if (Array.isArray(c.rooms) && c.rooms.length > 0) {
+                  return c.rooms.includes(room.name);
+                }
+                return (c.room || '')
+                  .split(/\s*[+,]\s*/)
+                  .map((s) => s.trim())
+                  .includes(room.name);
+              });
               return (
                 <div
                   key={room.id}

@@ -15,6 +15,7 @@ import {
   triggerBlobDownload,
 } from '../../utils/guieSignPdf';
 import { useResolvedMediaUrl } from '../../services/offlineStorage';
+import { resolveContractRenderedText } from '../../services/store';
 import { buildAuthHeaders } from '../../services/sessionToken';
 import {
   X,
@@ -95,7 +96,8 @@ export const ContractViewModal: React.FC<Props> = ({
 
   const isClientSigned = !!contract.signatureDataUrl;
   const isSchoolSigned = !!contract.schoolSignatureDataUrl;
-  const isFullySigned = contract.status === 'Assinado' || (isClientSigned && isSchoolSigned);
+  const isManualSigned = Boolean(contract.manualSigned);
+  const isFullySigned = contract.status === 'Assinado' || isManualSigned || (isClientSigned && isSchoolSigned);
   const isLocked = Boolean(contract.isLockedSigned);
 
   const canViewBiometricPhoto = ['master', 'secretaria', 'comercial'].includes(currentUserRole);
@@ -256,18 +258,8 @@ export const ContractViewModal: React.FC<Props> = ({
   };
 
   const displayRenderedHtml = useMemo(() => {
-    const raw = contract.renderedText || '';
-    if (!raw || isLocked || !effectiveLogoUrl || raw.includes('data-school-logo="true"')) {
-      return raw;
-    }
-    if (raw.includes('data-contract-header="v2"')) {
-      return raw.replace(
-        /<div class="w-16 h-16 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-800 flex items-center justify-center font-black text-lg tracking-tight">[^<]*<\/div>/,
-        `<div class="w-20 h-20 rounded-xl border border-slate-200 bg-white p-1.5 flex items-center justify-center shadow-2xs"><img data-school-logo="true" src="${effectiveLogoUrl}" alt="Logo da Instituição" class="max-h-full max-w-full object-contain" /></div>`
-      );
-    }
-    return raw;
-  }, [contract.renderedText, isLocked, effectiveLogoUrl]);
+    return resolveContractRenderedText(contract, { resolvedLogoUrl: effectiveLogoUrl });
+  }, [contract, effectiveLogoUrl]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
@@ -289,7 +281,7 @@ export const ContractViewModal: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {!isLocked && contract.status !== 'Cancelado' && onOpenGuieSign && (
+            {!isManualSigned && !isLocked && contract.status !== 'Cancelado' && onOpenGuieSign && (
               <button
                 type="button"
                 onClick={() => onOpenGuieSign(contract)}
@@ -300,7 +292,7 @@ export const ContractViewModal: React.FC<Props> = ({
               </button>
             )}
 
-            {isLocked && onCreateNewVersion && (
+            {!isManualSigned && isLocked && onCreateNewVersion && (
               <button
                 type="button"
                 onClick={() => onCreateNewVersion(contract.id)}
@@ -311,7 +303,7 @@ export const ContractViewModal: React.FC<Props> = ({
               </button>
             )}
 
-            {!isLocked && !isClientSigned && onSignClient && (
+            {!isManualSigned && !isLocked && !isClientSigned && onSignClient && (
               <button
                 type="button"
                 onClick={() => setSigningTarget('client')}
@@ -322,7 +314,7 @@ export const ContractViewModal: React.FC<Props> = ({
               </button>
             )}
 
-            {!isSchoolSigned && !repSigUrl && onSignSchool && (
+            {!isManualSigned && !isSchoolSigned && !repSigUrl && onSignSchool && (
               <button
                 type="button"
                 onClick={() => setSigningTarget('school')}
@@ -333,24 +325,28 @@ export const ContractViewModal: React.FC<Props> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              disabled={downloadingPdf}
-              onClick={handleDownloadPdf}
-              className="px-3.5 py-1.5 text-xs font-bold bg-indigo-500 hover:bg-indigo-600 disabled:opacity-50 text-white rounded-xl flex items-center space-x-1.5 transition whitespace-nowrap"
-            >
-              <Download className="w-4 h-4" />
-              <span>{downloadingPdf ? 'Gerando...' : 'Baixar PDF'}</span>
-            </button>
+            {!isManualSigned && (
+              <>
+                <button
+                  type="button"
+                  disabled={downloadingPdf}
+                  onClick={handleDownloadPdf}
+                  className="px-3.5 py-1.5 text-xs font-bold bg-indigo-500 hover:bg-indigo-600 disabled:opacity-50 text-white rounded-xl flex items-center space-x-1.5 transition whitespace-nowrap"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{downloadingPdf ? 'Gerando...' : 'Baixar PDF'}</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="px-3 py-1.5 text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl flex items-center space-x-1.5 transition whitespace-nowrap"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Imprimir</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  className="px-3 py-1.5 text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl flex items-center space-x-1.5 transition whitespace-nowrap"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Imprimir</span>
+                </button>
+              </>
+            )}
 
             <button
               type="button"
@@ -375,7 +371,11 @@ export const ContractViewModal: React.FC<Props> = ({
               {isFullySigned ? (
                 <>
                   <CheckCircle className="w-4 h-4 text-emerald-600" />
-                  {isLocked ? 'Autenticado & Bloqueado (GUIE SIGN)' : 'Assinado'}
+                  {isManualSigned
+                    ? 'Já Assinado Manualmente (Legado)'
+                    : isLocked
+                    ? 'Autenticado & Bloqueado (GUIE SIGN)'
+                    : 'Assinado'}
                 </>
               ) : (
                 <>
@@ -385,14 +385,18 @@ export const ContractViewModal: React.FC<Props> = ({
               )}
             </span>
 
-            <span className="text-slate-500 font-medium">
-              Cliente: {isClientSigned ? '✅ Assinado' : '⏳ Pendente'} • Escola:{' '}
-              {isSchoolSigned || repSigUrl ? '✅ Assinado' : '⏳ Pendente'}
-            </span>
+            {!isManualSigned && (
+              <span className="text-slate-500 font-medium">
+                Cliente: {isClientSigned ? '✅ Assinado' : '⏳ Pendente'} • Escola:{' '}
+                {isSchoolSigned || repSigUrl ? '✅ Assinado' : '⏳ Pendente'}
+              </span>
+            )}
           </div>
 
           <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-            Hash: {contract.guieSign?.finalPdfHash?.slice(0, 24) || contract.hashValidation?.substring(0, 24)}...
+            {isManualSigned
+              ? `Contrato Nº ${contract.contractNumber}`
+              : `Hash: ${contract.guieSign?.finalPdfHash?.slice(0, 24) || contract.hashValidation?.substring(0, 24)}...`}
           </span>
         </div>
 
@@ -407,9 +411,62 @@ export const ContractViewModal: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Printable Contract A4 Document */}
+        {/* Printable Contract A4 Document OR Manual Signed Summary */}
+        {isManualSigned ? (
+          <div className="p-6 sm:p-8 overflow-y-auto flex-1 text-slate-800 space-y-5 text-xs font-sans">
+            <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start gap-3">
+              <FileCheck2 className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h4 className="font-extrabold text-sm text-emerald-950">
+                  Contrato Já Assinado Manualmente (Arquivo Físico / Legado)
+                </h4>
+                <p className="text-emerald-800 leading-relaxed">
+                  Este contrato foi marcado como <strong>já assinado manualmente</strong> antes da implantação do sistema. Portanto, o modelo de contrato do sistema não foi gerado e não há necessidade de assinatura eletrônica.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-[10px] uppercase font-bold text-slate-400 block">Nº do Contrato</span>
+                <strong className="font-mono text-base text-slate-900">{contract.contractNumber}</strong>
+              </div>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-[10px] uppercase font-bold text-slate-400 block">Aluno / Contratante</span>
+                <strong className="text-sm text-slate-900 block">{contract.studentName}</strong>
+                <span className="text-[11px] text-slate-500 font-mono">CPF: {contract.studentCpf}</span>
+              </div>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-[10px] uppercase font-bold text-slate-400 block">Curso & Turma</span>
+                <strong className="text-sm text-slate-900 block">{contract.courseName}</strong>
+                <span className="text-[11px] text-slate-600">{contract.className}</span>
+              </div>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-[10px] uppercase font-bold text-slate-400 block">Condições Financeiras</span>
+                <strong className="font-mono text-sm text-slate-900 block">
+                  {contract.installments}x de R$ {(contract.installmentValue || 0).toFixed(2)}
+                </strong>
+                <span className="text-[11px] text-slate-500">
+                  Total: R$ {(contract.totalAmount || 0).toFixed(2)} • Venc. dia {contract.dueDay}
+                </span>
+              </div>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-[10px] uppercase font-bold text-slate-400 block">Vigência</span>
+                <strong className="font-mono text-xs text-slate-900 block">
+                  {contract.startDate ? new Date(contract.startDate).toLocaleDateString('pt-BR') : '-'} até{' '}
+                  {contract.endDate ? new Date(contract.endDate).toLocaleDateString('pt-BR') : '-'}
+                </strong>
+                <span className="text-[11px] text-emerald-700 font-semibold">Status: Assinado Manualmente</span>
+              </div>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-[10px] uppercase font-bold text-slate-400 block">Observações</span>
+                <span className="text-slate-700">{contract.notes || 'Sem observações adicionais.'}</span>
+              </div>
+            </div>
+          </div>
+        ) : (
         <div className="printable-area p-6 sm:p-8 overflow-y-auto flex-1 text-slate-800 space-y-6 text-xs leading-relaxed font-sans">
-          {!contract.renderedText?.includes('data-ficha-matricula="true"') && (
+          {!displayRenderedHtml?.includes('data-ficha-matricula="true"') && (
             <>
               <div className="border border-slate-300 rounded-2xl overflow-hidden bg-white">
                 <div className="bg-slate-900 text-white text-center font-extrabold uppercase tracking-wide py-2 px-4 text-xs">
@@ -931,6 +988,7 @@ export const ContractViewModal: React.FC<Props> = ({
             </div>
           </div>
         </div>
+        )}
 
         {/* Modal Footer */}
         <div className="no-print p-4 bg-slate-100 border-t border-slate-200 flex justify-between items-center shrink-0">

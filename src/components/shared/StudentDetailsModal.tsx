@@ -58,8 +58,13 @@ export const StudentDetailsModal: React.FC<Props> = ({
               className="w-14 h-14 rounded-full object-cover border-2 border-indigo-400 shadow-md"
             />
             <div>
-              <div className="flex items-center space-x-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-xl font-bold">{student.name}</h2>
+                {student.enrollmentNumber && (
+                  <span className="text-xs px-2 py-0.5 rounded-full font-mono font-bold bg-indigo-500/20 text-indigo-200 border border-indigo-400/30">
+                    Matrícula: {student.enrollmentNumber}
+                  </span>
+                )}
                 <span
                   className={`text-xs px-2 py-0.5 rounded-full font-medium ${
                     student.status === 'Ativo'
@@ -185,6 +190,9 @@ export const StudentDetailsModal: React.FC<Props> = ({
                   </p>
                   <div className="mt-3 pt-2 border-t border-slate-200">
                     <span className="text-slate-400 block mb-1">Matrícula</span>
+                    {student.enrollmentNumber && (
+                      <p className="font-mono font-bold text-indigo-700">Nº Matrícula: {student.enrollmentNumber}</p>
+                    )}
                     <p className="font-medium text-slate-800">Início: {new Date(student.enrollmentDate).toLocaleDateString('pt-BR')}</p>
                     <p className="text-slate-600">Mensalidade: R$ {student.monthlyFee.toFixed(2)}</p>
                     <p className="text-slate-600">Dia de Vencimento: {student.dueDay}</p>

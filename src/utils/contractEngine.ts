@@ -14,6 +14,7 @@ export const CONTRACT_PLACEHOLDERS: PlaceholderInfo[] = [
   { tag: '{{contratante.nome}}', label: 'Nome do Contratante / Responsável', category: 'contratante', example: 'Maria Helena de Oliveira' },
   { tag: '{{contratante.cpf_cnpj}}', label: 'CPF/CNPJ do Contratante', category: 'contratante', example: '211.345.678-90' },
   { tag: '{{aluno.nome}}', label: 'Nome do Aluno', category: 'aluno', example: 'Lucas Gabriel Oliveira' },
+  { tag: '{{aluno.matricula}}', label: 'Número da Matrícula do Aluno', category: 'aluno', example: 'MAT-0145' },
   { tag: '{{curso.nome}}', label: 'Nome do Curso', category: 'curso', example: 'Inglês Básico A1/A2' },
   { tag: '{{plano.nome}}', label: 'Nome da Turma / Modalidade', category: 'turma', example: 'ING-A1-NOTURNO' },
   { tag: '{{contrato.valor_total}}', label: 'Valor Total Contratado', category: 'contrato', example: 'R$ 3.360,00' },
@@ -160,6 +161,7 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
     '{{contratante.nome}}': contratanteName,
     '{{contratante.cpf_cnpj}}': contratanteCpf || 'Não informado',
     '{{aluno.nome}}': data.student.name,
+    '{{aluno.matricula}}': data.student.enrollmentNumber || data.student.id,
     '{{curso.nome}}': data.customCourseName || data.student.courseName || data.course?.name || 'Curso Regular',
     '{{plano.nome}}': data.customClassName || data.student.className || data.classItem?.name || 'Turma Regular',
     '{{contrato.valor_total}}': formatBRL(data.totalAmount),
@@ -280,6 +282,7 @@ export function renderFichaMatriculaHtml(
     <div class="sm:col-span-3 bg-white border border-slate-300 rounded-xl p-2.5 text-[10.5px] sm:text-right space-y-1 font-mono tabular-nums">
       <div class="text-[9px] font-sans font-bold uppercase tracking-wider text-slate-400">Identificação do Contrato</div>
       <div><strong>Nº:</strong> ${e('{{contrato.numero}}')}</div>
+      ${data.student.enrollmentNumber ? `<div><strong>Matrícula:</strong> ${e('{{aluno.matricula}}')}</div>` : ''}
       <div><strong>Emissão:</strong> ${e('{{contrato.data_emissao}}')}</div>
     </div>
   </div>

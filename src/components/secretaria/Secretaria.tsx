@@ -26,6 +26,7 @@ import {
   ContractTemplate,
   SchoolRepresentative,
   DefaultWitness,
+  Colaborador,
 } from '../../types';
 import { SecretariaDashboardTab } from './tabs/SecretariaDashboardTab';
 import { StudentsTab } from './tabs/StudentsTab';
@@ -42,6 +43,7 @@ interface Props {
   classes: ClassItem[];
   courses: Course[];
   teachers: Teacher[];
+  colaboradores?: Colaborador[];
   rooms: Room[];
   preEnrollments: PreEnrollment[];
   schoolInfo: SchoolInfo;
@@ -49,6 +51,7 @@ interface Props {
   grades: GradeRecord[];
   documentRequests: DocumentRequest[];
   notificationLogs?: NotificationLog[];
+  contracts?: Contract[];
   contractTemplates?: ContractTemplate[];
   representatives?: SchoolRepresentative[];
   defaultWitnesses?: DefaultWitness[];
@@ -95,6 +98,7 @@ export const Secretaria: React.FC<Props> = ({
   classes,
   courses,
   teachers,
+  colaboradores = [],
   rooms,
   preEnrollments,
   schoolInfo,
@@ -102,6 +106,7 @@ export const Secretaria: React.FC<Props> = ({
   grades,
   documentRequests,
   notificationLogs = [],
+  contracts = [],
   contractTemplates = [],
   representatives = [],
   defaultWitnesses = [],
@@ -160,7 +165,7 @@ export const Secretaria: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-x-auto md:overflow-visible">
+      <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl shadow-sm border border-slate-200 overflow-x-auto subtle-scrollbar md:overflow-visible">
         <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap">
           {tabs.map((tab, idx) => {
             const Icon = tab.icon;
@@ -169,7 +174,7 @@ export const Secretaria: React.FC<Props> = ({
               <button
                 key={tab.label}
                 onClick={() => setActiveTab(idx)}
-                className={`py-3 px-3.5 lg:px-4 flex items-center space-x-2 text-xs font-semibold border-b-2 transition relative whitespace-nowrap ${
+                className={`py-3 px-3.5 lg:px-4 flex items-center space-x-2 text-xs font-semibold border-b-2 transition relative whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'border-indigo-600 text-indigo-600 bg-indigo-50/40'
                     : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
@@ -209,6 +214,9 @@ export const Secretaria: React.FC<Props> = ({
             students={students}
             classes={classes}
             billets={billets}
+            contracts={contracts}
+            schoolInfo={schoolInfo}
+            onUpdateSchoolInfo={onUpdateSchoolInfo}
             onOpenStudentDetails={onOpenStudentDetails}
             onGenerateDeclaration={onGenerateDeclaration}
             onEditStudent={onEditStudent}
@@ -229,6 +237,7 @@ export const Secretaria: React.FC<Props> = ({
             students={students}
             courses={courses}
             teachers={teachers}
+            colaboradores={colaboradores}
             rooms={rooms}
             onAddNewClass={() => setActiveTab(4)}
             onOpenStudentDetails={onOpenStudentDetails}
@@ -241,6 +250,8 @@ export const Secretaria: React.FC<Props> = ({
           <AddStudentTab
             courses={courses}
             classes={classes}
+            students={students}
+            contracts={contracts}
             schoolInfo={schoolInfo}
             contractTemplates={contractTemplates}
             representatives={representatives}
@@ -262,6 +273,7 @@ export const Secretaria: React.FC<Props> = ({
           <AddClassTab
             courses={courses}
             teachers={teachers}
+            colaboradores={colaboradores}
             rooms={rooms}
             onAddClass={onAddClass}
             onSuccess={() => setActiveTab(2)}

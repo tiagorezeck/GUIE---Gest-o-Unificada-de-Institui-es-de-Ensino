@@ -266,9 +266,12 @@ export default function App() {
               inviteLinks: sessionRes.inviteLinks,
             });
           }
-          store.bootstrapFromCloud().then(() => {
-            if (active) store.startCloudLiveSync(30000);
-          }).catch(() => {});
+          store
+            .bootstrapFromCloud()
+            .catch(() => {})
+            .finally(() => {
+              if (active) store.startCloudLiveSync(30000);
+            });
           const restoredNeedsAdmin = userRequiresAdminSetup(sessionRes.user);
           const restoredDbConnected = Boolean(
             statusRes?.driveConnected || urlInviteInfo.gasLinkedFromUrl || getEffectiveDriveUrl()
@@ -482,9 +485,12 @@ export default function App() {
               setOnboardingOpen(true);
             }
             store.resetBootstrapLock();
-            store.bootstrapFromCloud().then(() => {
-              store.startCloudLiveSync(30000);
-            }).catch(() => {});
+            store
+              .bootstrapFromCloud()
+              .catch(() => {})
+              .finally(() => {
+                store.startCloudLiveSync(30000);
+              });
             const allowedForUser = getEffectiveAllowedRoutes(user.role);
             const portalMeta = getPortalAppMeta(activePortalApp);
             if (urlInviteInfo.initialConfigTab && allowedForUser.includes('/configuracoes')) {
@@ -588,7 +594,7 @@ export default function App() {
         pendingUsersCount={pendingUsersCount}
       />
 
-      <div className="flex-1 flex flex-col pl-14 md:pl-16 min-w-0 overflow-x-hidden">
+      <div className="flex-1 flex flex-col pl-14 md:pl-16 min-w-0 overflow-x-clip">
         {store.isDemoMode && (
           <div className="no-print bg-indigo-600 text-white px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs">
             <span className="font-medium">
@@ -752,7 +758,15 @@ export default function App() {
               store.createDocumentRequest(stId, stName, docType, notes)
             }
             onSubmitAssignment={(sub) => store.submitAssignment(sub)}
-            onOpenContract={(ct) => setActiveContract(ct)}
+            onOpenContract={(ct) => {
+              if (ct.manualSigned) {
+                toast.info(
+                  `Contrato nº ${ct.contractNumber} registrado como já assinado manualmente.`
+                );
+                return;
+              }
+              setActiveContract(ct);
+            }}
           />
         )}
 
@@ -799,7 +813,15 @@ export default function App() {
             onRequestDoc={(stId, stName, docType, notes) =>
               store.createDocumentRequest(stId, stName, docType, notes)
             }
-            onOpenContract={(ct) => setActiveContract(ct)}
+            onOpenContract={(ct) => {
+              if (ct.manualSigned) {
+                toast.info(
+                  `Contrato nº ${ct.contractNumber} registrado como já assinado manualmente.`
+                );
+                return;
+              }
+              setActiveContract(ct);
+            }}
           />
         )}
 
@@ -809,6 +831,7 @@ export default function App() {
             classes={store.classes}
             courses={store.courses}
             teachers={store.teachers}
+            colaboradores={store.colaboradores}
             rooms={store.rooms}
             preEnrollments={store.preEnrollments}
             schoolInfo={store.schoolInfo}
@@ -816,6 +839,7 @@ export default function App() {
             grades={store.grades}
             documentRequests={store.documentRequests}
             notificationLogs={store.notificationLogs}
+            contracts={store.contracts}
             contractTemplates={store.contractTemplates}
             representatives={store.schoolRepresentatives}
             defaultWitnesses={store.defaultWitnesses}
@@ -853,6 +877,12 @@ export default function App() {
             onOpenStudentContract={(st) => {
               const existing = store.contracts.find((c) => c.studentId === st.id);
               if (existing) {
+                if (existing.manualSigned) {
+                  toast.info(
+                    `Contrato nº ${existing.contractNumber} já marcado como assinado manualmente — abertura do contrato do sistema dispensada.`
+                  );
+                  return;
+                }
                 setActiveContract(existing);
               } else {
                 const newCt = store.createOfficialContractForStudent(st, { persist: true });
@@ -873,13 +903,18 @@ export default function App() {
             students={store.students}
             billets={store.billets}
             contracts={store.contracts}
+            colaboradores={store.colaboradores}
+            userAccounts={store.userAccounts}
             currentUser={store.currentUser}
             onAddLead={(l) => store.addLead(l)}
             onUpdateLead={(id, updates) => store.updateLead(id, updates)}
             onUpdateLeadStage={(id, stage) => store.updateLeadStage(id, stage)}
             onAddLeadInteraction={(leadId, it) => store.addLeadInteraction(leadId, it)}
-            onConvertLeadToStudent={(leadId, classId) =>
-              store.convertLeadToStudent(leadId, classId)
+            onConvertLeadToStudent={(leadId, classId, closingData) =>
+              store.convertLeadToStudent(leadId, classId, closingData)
+            }
+            onCloseLeadAsWon={(leadId, closingData) =>
+              store.closeLeadAsWon(leadId, closingData)
             }
             onOpenWhatsApp={(rec, pho, eml, msg) =>
               setWhatsAppData({ recipient: rec, phone: pho, email: eml, message: msg })
@@ -951,6 +986,8 @@ export default function App() {
             cargosRH={store.cargosRH}
             schoolInfo={store.schoolInfo}
             classes={store.classes}
+            contracts={store.contracts}
+            leads={store.leads}
             currentUser={store.currentUser}
             onAddColaborador={(c) => store.addColaborador(c)}
             onUpdateColaborador={(id, u) => store.updateColaborador(id, u)}
@@ -1015,7 +1052,15 @@ export default function App() {
             students={store.students}
             schoolInfo={store.schoolInfo}
             onOpenBillet={(b) => setActiveBillet(b)}
-            onOpenContract={(ct) => setActiveContract(ct)}
+            onOpenContract={(ct) => {
+              if (ct.manualSigned) {
+                toast.info(
+                  `Contrato nº ${ct.contractNumber} registrado como já assinado manualmente.`
+                );
+                return;
+              }
+              setActiveContract(ct);
+            }}
             onWriteOffBillet={(bId, method, amt) => store.writeOffBillet(bId, method, amt)}
             onAddTransaction={(t) => store.addTransaction(t)}
           />
@@ -1159,8 +1204,12 @@ export default function App() {
         <EditStudentModal
           student={selectedStudentForEdit}
           classes={store.classes}
+          courses={store.courses}
           onClose={() => setSelectedStudentForEdit(null)}
           onSave={(id, updates) => store.updateStudent(id, updates)}
+          onAddModuleToCourse={(courseIdOrName, moduleName) =>
+            store.addCourseModule(courseIdOrName, moduleName)
+          }
         />
       )}
 

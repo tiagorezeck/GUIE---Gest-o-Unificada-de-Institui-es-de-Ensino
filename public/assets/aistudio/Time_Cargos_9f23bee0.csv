@@ -1,0 +1,10 @@
+﻿id,title,department,contractModels,suggestedSalaryOrRate,rateType,defaultRole,pontoExemptByDefault,description,active
+cargo-basic-socio,Sócio,Direção,"[""PJ""]",0.0,mensal,socio,True,"Proprietário / sócio da escola. Acesso total (como Diretor, exceto Motor BD), dispensado de bater ponto e pode acumular funções (ex: Diretor, Professor).",True
+cargo-basic-diretor,Diretor,Direção,"[""PJ"",""CLT""]",0.0,mensal,,,"Gestão completa da escola com acesso a todas as áreas, exceto o motor de banco de dados (exclusivo do Admin).",True
+cargo-basic-secretaria,Secretaria,Secretaria,"[""CLT"",""Estágio""]",0.0,mensal,,,"Atendimento, matrículas, turmas, emissão de declarações, contratos e suporte escolar.",True
+cargo-basic-comercial,Comercial,Comercial,"[""CLT"",""PJ""]",0.0,mensal,,,"Atendimento de leads, CRM, agendamentos, visitas e fechamento de matrículas.",True
+cargo-basic-marketing,Marketing,Marketing,"[""PJ"",""CLT"",""Freelancer""]",0.0,mensal,,,"Campanhas, redes sociais, tráfego pago, captação de alunos e eventos escolares.",True
+cargo-basic-limpeza,Limpeza,Operacional & Manutenção,"[""CLT"",""Freelancer""]",0.0,mensal,,,"Higienização, organização das salas, áreas comuns e serviços gerais da escola.",True
+cargo-basic-professor,Professor,Pedagógico,"[""Horista"",""CLT"",""PJ""]",0.0,hora,,,"Planejamento e ministração de aulas, diário de classe, notas, chamadas e acompanhamento.",True
+cargo-basic-instrutor,Instrutor,Pedagógico,"[""Horista"",""CLT"",""PJ""]",0.0,hora,,,"Instrução prática, oficinas, monitoria, laboratórios e apoio pedagógico às turmas.",True
+cargo-basic-freelancer,Freelancer,Geral,"[""Freelancer"",""Horista""]",0.0,diaria,,,"Profissional autônomo contratado sob demanda para substituições, reforço, projetos ou eventos.",True

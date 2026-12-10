@@ -984,11 +984,11 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
       )}
 
       {/* Main Tabs Navigation */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-2 shadow-2xs flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 w-full">
+      <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl border border-slate-200 p-2 shadow-sm flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 w-full overflow-x-auto subtle-scrollbar md:overflow-visible md:flex-wrap">
           <button
             onClick={() => setActiveTab('modulos')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition whitespace-nowrap shrink-0 ${
               activeTab === 'modulos'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-100'
@@ -1003,7 +1003,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
 
           <button
             onClick={() => setActiveTab('rbac')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition whitespace-nowrap shrink-0 ${
               activeTab === 'rbac'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-100'

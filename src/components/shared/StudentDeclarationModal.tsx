@@ -77,6 +77,9 @@ export const StudentDeclarationModal: React.FC<Props> = ({ student, schoolInfo, 
             </p>
 
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-1 text-xs">
+              {student.enrollmentNumber && (
+                <p><strong>Nº da Matrícula:</strong> <span className="font-mono">{student.enrollmentNumber}</span></p>
+              )}
               <p><strong>Curso:</strong> {student.courseName}</p>
               <p><strong>Turma:</strong> {student.className}</p>
               <p><strong>Data da Matrícula:</strong> {new Date(student.enrollmentDate).toLocaleDateString('pt-BR')}</p>

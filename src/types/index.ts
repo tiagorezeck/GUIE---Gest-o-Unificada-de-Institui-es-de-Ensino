@@ -35,6 +35,7 @@ export interface StudentDocument {
 
 export interface Student {
   id: string;
+  enrollmentNumber?: string;
   name: string;
   cpf: string;
   rg: string;
@@ -82,6 +83,7 @@ export interface ClassItem {
   teacherId: string;
   teacherName: string;
   room: string;
+  rooms?: string[];
   scheduleDays: string[];
   scheduleTime: string;
   maxCapacity: number;
@@ -99,6 +101,8 @@ export interface Course {
   monthlyFee: number;
   durationMonths: number;
   description: string;
+  modules?: string[];
+  rooms?: string[];
 }
 
 export interface Teacher {
@@ -443,6 +447,8 @@ export interface Contract {
   courseName: string;
   className: string;
   sellerName?: string;
+  saleSplits?: SaleParticipantSplit[];
+  leadId?: string;
   sellerSignatureDataUrl?: string;
   schoolRepresentativeName?: string;
   totalAmount: number;
@@ -461,11 +467,13 @@ export interface Contract {
   startDate: string;
   endDate: string;
   status: 'Assinado' | 'Pendente' | 'Cancelado' | 'Rascunho';
+  manualSigned?: boolean;
   templateId?: string;
   templateVersion?: number;
   documentVersion?: number;
   isLockedSigned?: boolean;
   renderedText?: string;
+  hasCustomClauses?: boolean;
   signatureDataUrl?: string; // Client signature
   signedAt?: string;
   signedByName?: string;
@@ -706,6 +714,12 @@ export interface SchoolInfo {
   pedagogicalCoordinator: string;
   logoUrl?: string;
   pontoGeofence?: PontoGeofenceConfig;
+  enrollmentSeqPrefix?: string;
+  enrollmentSeqNext?: number;
+  enrollmentSeqPadding?: number;
+  contractSeqPrefix?: string;
+  contractSeqNext?: number;
+  contractSeqPadding?: number;
 }
 
 export type LeadStage =
@@ -722,6 +736,15 @@ export interface LeadInteraction {
   type: 'Ligação' | 'WhatsApp' | 'E-mail' | 'Visita Presencial' | 'Reunião Online';
   notes: string;
   user: string;
+}
+
+export interface SaleParticipantSplit {
+  colaboradorId?: string;
+  name: string;
+  shareType: 'percent' | 'amount';
+  value: number;
+  computedPercent?: number;
+  computedAmount?: number;
 }
 
 export interface Lead {
@@ -746,6 +769,10 @@ export interface Lead {
   parentName?: string;
   childName?: string;
   childAge?: number | string;
+  closingSplits?: SaleParticipantSplit[];
+  closedValue?: number;
+  closedAt?: string;
+  closedBy?: string;
   interactions: LeadInteraction[];
 }
 
@@ -861,9 +888,10 @@ export interface SchoolCalendarEvent {
   id: string;
   title: string;
   date: string; // YYYY-MM-DD
+  endDate?: string; // YYYY-MM-DD (optional multi-day range)
   startTime: string; // HH:MM
   endTime?: string; // HH:MM
-  type: 'evento' | 'reuniao' | 'avaliacao' | 'reposicao' | 'feriado' | 'workshop';
+  type: 'evento' | 'reuniao' | 'avaliacao' | 'reposicao' | 'feriado' | 'fechamento' | 'workshop';
   classId?: string; // Optional: specific class, or empty for all/general
   className?: string;
   room?: string;
@@ -871,6 +899,7 @@ export interface SchoolCalendarEvent {
   color?: 'amber' | 'blue' | 'purple' | 'emerald' | 'rose' | 'indigo' | 'slate';
   description?: string;
   isRecurring?: boolean;
+  suspendClasses?: boolean; // When true on feriado/fechamento, marks school closed
   audience?: 'todos' | 'turma' | 'professores' | 'responsaveis';
   createdAt?: string;
 }
@@ -881,7 +910,9 @@ export interface CargoRH {
   department: 'Pedagógico' | 'Comercial' | 'Secretaria' | 'Financeiro' | 'Direção' | 'Marketing' | 'Operacional & Manutenção' | 'Geral';
   contractModels: ('CLT' | 'PJ' | 'Horista' | 'Freelancer' | 'Estágio')[];
   suggestedSalaryOrRate?: number;
-  rateType?: 'mensal' | 'hora' | 'diaria';
+  rateType?: 'mensal' | 'hora' | 'diaria' | 'comissao' | 'fixo_comissao' | 'fixo_fechamento';
+  commissionPercent?: number;
+  closingBonusPerEnrollment?: number;
   defaultRole?: Colaborador['role'];
   pontoExemptByDefault?: boolean;
   description?: string;
@@ -897,7 +928,14 @@ export interface PontoPausa {
   motivo?: string;
 }
 
-export type RemuneracaoTipo = 'mensal' | 'pro_labore' | 'hora' | 'diaria' | 'comissao';
+export type RemuneracaoTipo =
+  | 'mensal'
+  | 'pro_labore'
+  | 'hora'
+  | 'diaria'
+  | 'comissao'
+  | 'fixo_comissao'
+  | 'fixo_fechamento';
 
 export interface ColaboradorFuncao {
   id: string;
@@ -907,6 +945,8 @@ export interface ColaboradorFuncao {
   contractType: 'CLT' | 'PJ' | 'Horista' | 'Freelancer' | 'Estágio';
   remunerationType: RemuneracaoTipo;
   amount: number;
+  commissionPercent?: number;
+  closingBonusPerEnrollment?: number;
   expectedUnits?: number;
   notes?: string;
 }

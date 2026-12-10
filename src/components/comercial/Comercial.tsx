@@ -24,10 +24,24 @@ import {
   ChevronRight,
   Tag,
 } from 'lucide-react';
-import { Lead, LeadStage, ClassItem, Course, Student, Billet, Contract, UserProfile } from '../../types';
+import {
+  Lead,
+  LeadStage,
+  ClassItem,
+  Course,
+  Student,
+  Billet,
+  Contract,
+  UserProfile,
+  Colaborador,
+  UserAccount,
+  SaleParticipantSplit,
+} from '../../types';
 import { maskPhone } from '../../utils/masks';
 import { CRMKanban } from './CRMKanban';
 import { calculateLeadSLA } from './CRMCard';
+import { LeadClosingSplitModal, LeadClosingConfirmPayload } from './LeadClosingSplitModal';
+import { useSchoolStore } from '../../services/store';
 
 interface Props {
   leads: Lead[];
@@ -36,12 +50,32 @@ interface Props {
   students?: Student[];
   billets?: Billet[];
   contracts?: Contract[];
+  colaboradores?: Colaborador[];
+  userAccounts?: UserAccount[];
   currentUser?: UserProfile;
   onAddLead: (lead: Omit<Lead, 'id' | 'createdAt' | 'interactions'>) => void;
   onUpdateLead?: (id: string, updates: Partial<Lead>) => void;
   onUpdateLeadStage: (id: string, stage: LeadStage) => void;
   onAddLeadInteraction: (leadId: string, interaction: { date: string; type: 'Ligação' | 'WhatsApp' | 'E-mail' | 'Visita Presencial' | 'Reunião Online'; notes: string; user: string }) => void;
-  onConvertLeadToStudent: (leadId: string, classId: string) => Student | null;
+  onConvertLeadToStudent: (
+    leadId: string,
+    classId: string,
+    closingData?: {
+      closedValue?: number;
+      splits?: SaleParticipantSplit[];
+      closedBy?: string;
+    }
+  ) => Student | null;
+  onCloseLeadAsWon?: (
+    leadId: string,
+    closingData: {
+      closedValue: number;
+      splits: SaleParticipantSplit[];
+      closedBy?: string;
+      enrollNow?: boolean;
+      classId?: string;
+    }
+  ) => Student | null;
   onOpenWhatsApp: (recipient: string, phone: string, email: string, message: string) => void;
   onOpenStudentDetails?: (student: Student) => void;
   onOpenBillet?: (billet: Billet) => void;
@@ -102,16 +136,23 @@ export const Comercial: React.FC<Props> = ({
   students = [],
   billets = [],
   contracts = [],
+  colaboradores,
+  userAccounts,
   currentUser,
   onAddLead,
   onUpdateLead,
   onUpdateLeadStage,
   onAddLeadInteraction,
   onConvertLeadToStudent,
+  onCloseLeadAsWon,
   onOpenWhatsApp,
   onOpenStudentDetails,
   onOpenBillet,
 }) => {
+  const store = useSchoolStore();
+  const resolvedColaboradores = colaboradores ?? store.colaboradores ?? [];
+  const resolvedUserAccounts = userAccounts ?? store.userAccounts ?? [];
+
   const [activeView, setActiveView] = useState<'funil' | 'tabela' | 'metas'>('funil');
   const [searchTerm, setSearchTerm] = useState('');
   const [courseFilter, setCourseFilter] = useState('todos');
@@ -147,9 +188,6 @@ export const Comercial: React.FC<Props> = ({
   // Interaction form state
   const [interType, setInterType] = useState<'Ligação' | 'WhatsApp' | 'E-mail' | 'Visita Presencial' | 'Reunião Online'>('WhatsApp');
   const [interNotes, setInterNotes] = useState('');
-
-  // Conversion form state
-  const [targetClassId, setTargetClassId] = useState(classes[0]?.id || '');
 
   // Helper: check if a student has overdue billets (inadimplente / devendo)
   const isStudentDelinquent = (studentId: string) => {
@@ -269,9 +307,25 @@ export const Comercial: React.FC<Props> = ({
     setInteractionLead(null);
   };
 
-  const handleExecuteConversion = () => {
-    if (!conversionLead || !targetClassId) return;
-    onConvertLeadToStudent(conversionLead.id, targetClassId);
+  const handleConfirmClosingSplit = (payload: LeadClosingConfirmPayload) => {
+    const closingHandler = onCloseLeadAsWon ?? store.closeLeadAsWon;
+    if (closingHandler) {
+      closingHandler(payload.leadId, {
+        closedValue: payload.closedValue,
+        splits: payload.splits,
+        closedBy: currentUser?.name || 'Equipe Comercial',
+        enrollNow: payload.enrollNow,
+        classId: payload.classId,
+      });
+    } else if (payload.enrollNow && payload.classId) {
+      onConvertLeadToStudent(payload.leadId, payload.classId, {
+        closedValue: payload.closedValue,
+        splits: payload.splits,
+        closedBy: currentUser?.name || 'Equipe Comercial',
+      });
+    } else {
+      onUpdateLeadStage(payload.leadId, 'matriculado');
+    }
     setConversionLead(null);
   };
 
@@ -479,7 +533,7 @@ export const Comercial: React.FC<Props> = ({
           </div>
 
           {/* Filter Bar for List and Goals views */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
+          <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl border border-slate-200 p-3 sm:p-4 shadow-sm flex flex-col md:flex-row items-center justify-between gap-3">
             <div className="flex items-center space-x-2 border-b md:border-b-0 pb-2 md:pb-0 w-full md:w-auto overflow-x-auto subtle-scrollbar">
               {[
                 { id: 'funil', label: 'Funil Kanban', icon: TrendingUp },
@@ -492,7 +546,7 @@ export const Comercial: React.FC<Props> = ({
                   <button
                     key={view.id}
                     onClick={() => setActiveView(view.id as any)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition ${
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition whitespace-nowrap shrink-0 ${
                       isActive
                         ? 'bg-indigo-600 text-white shadow-xs'
                         : 'text-slate-600 hover:bg-slate-100'
@@ -541,12 +595,15 @@ export const Comercial: React.FC<Props> = ({
             leads={filteredLeads}
             classes={classes}
             courses={courses}
+            colaboradores={resolvedColaboradores}
+            userAccounts={resolvedUserAccounts}
             busca={searchTerm}
             currentUser={currentUser}
             onUpdateLeadStage={onUpdateLeadStage}
             onUpdateLead={onUpdateLead}
             onAddLeadInteraction={onAddLeadInteraction}
             onConvertLeadToStudent={onConvertLeadToStudent}
+            onCloseLeadAsWon={onCloseLeadAsWon ?? store.closeLeadAsWon}
             onOpenWhatsApp={onOpenWhatsApp}
             onOpenNewLeadModal={() => setIsNewLeadOpen(true)}
           />
@@ -1514,76 +1571,19 @@ export const Comercial: React.FC<Props> = ({
         </div>
       )}
 
-      {/* MODAL: CONVERTER LEAD EM MATRÍCULA */}
-      {conversionLead && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-              <div>
-                <h3 className="font-bold text-base text-slate-900">
-                  Converter Lead em Matrícula
-                </h3>
-                <p className="text-xs text-emerald-600 font-medium">
-                  Integração Automática com a Secretaria
-                </p>
-              </div>
-              <button
-                onClick={() => setConversionLead(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-100 text-xs text-emerald-900 space-y-1">
-              <p className="font-bold">Aluno: {conversionLead.name}</p>
-              <p>Telefone: {conversionLead.phone} • E-mail: {conversionLead.email}</p>
-              <p>Curso Desejado: {conversionLead.courseOfInterest}</p>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Selecione a Turma de Destino *
-                </label>
-                <select
-                  value={targetClassId}
-                  onChange={(e) => setTargetClassId(e.target.value)}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-1 focus:ring-emerald-500 font-medium text-slate-800"
-                >
-                  {classes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} - {c.courseName} ({c.scheduleDays.join(', ')} {c.scheduleTime})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                Ao confirmar, o sistema criará o cadastro oficial do aluno na Secretaria, gerará o contrato educacional inicial e emitirá os primeiros boletos de mensalidade automaticamente.
-              </p>
-            </div>
-
-            <div className="pt-3 border-t border-slate-200 flex justify-end space-x-2">
-              <button
-                type="button"
-                onClick={() => setConversionLead(null)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-medium text-xs"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleExecuteConversion}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs shadow transition flex items-center space-x-1"
-              >
-                <CheckCircle className="w-4 h-4" />
-                <span>Confirmar & Efetivar Matrícula</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* MODAL: FECHAR LEAD (GANHO) COM DIVISÃO DE VENDA */}
+      <LeadClosingSplitModal
+        isOpen={Boolean(conversionLead)}
+        lead={conversionLead}
+        classes={classes}
+        courses={courses}
+        colaboradores={resolvedColaboradores}
+        userAccounts={resolvedUserAccounts}
+        currentUser={currentUser}
+        initialEnrollChecked={conversionLead ? !conversionLead.convertedStudentId : true}
+        onClose={() => setConversionLead(null)}
+        onConfirm={handleConfirmClosingSplit}
+      />
     </div>
   );
 };

@@ -148,12 +148,7 @@ export const UserPasswordModal: React.FC<UserPasswordModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-xs"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !saving) onClose();
-      }}
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-xs">
       <div className="bg-white rounded-2xl max-w-md w-full max-h-[calc(100dvh-1.5rem)] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
         {/* Pinned Header */}
         <div className="shrink-0 px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">

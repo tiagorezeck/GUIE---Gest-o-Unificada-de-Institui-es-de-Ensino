@@ -231,19 +231,36 @@ export const CRMCard: React.FC<CRMCardProps> = ({
         </div>
       </div>
 
-      {/* Footer com Vendedor e Valor */}
+      {/* Footer com Vendedor(es) e Valor */}
       <div className="flex flex-wrap items-center gap-1.5 mt-auto pl-1 pt-1 border-t border-slate-100">
-        <div className="flex items-center gap-1 bg-slate-50 px-1.5 py-0.5 rounded border border-slate-200">
-          <UserCheck className="w-2.5 h-2.5 text-indigo-600" />
-          <span className="text-[8.5px] font-bold text-slate-700 uppercase">
-            {vendedor ? vendedor.split(' ')[0] : 'LIVRE'}
-          </span>
-        </div>
+        {item.closingSplits && item.closingSplits.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1">
+            {item.closingSplits.map((sp, idx) => (
+              <span
+                key={`${sp.name}-${idx}`}
+                className="inline-flex items-center gap-0.5 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 text-[8px] font-bold text-emerald-800 uppercase"
+                title={`${sp.name}: ${(sp.computedPercent ?? 0).toFixed(1)}% (R$ ${(sp.computedAmount ?? 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })})`}
+              >
+                <UserCheck className="w-2.5 h-2.5 text-emerald-600" />
+                {sp.name.split(' ')[0]} {Math.round(sp.computedPercent ?? 0)}%
+              </span>
+            ))}
+          </div>
+        ) : (
+          <div className="flex items-center gap-1 bg-slate-50 px-1.5 py-0.5 rounded border border-slate-200">
+            <UserCheck className="w-2.5 h-2.5 text-indigo-600" />
+            <span className="text-[8.5px] font-bold text-slate-700 uppercase">
+              {vendedor ? vendedor.split(' ')[0] : 'LIVRE'}
+            </span>
+          </div>
+        )}
 
         <div className="flex items-center gap-0.5 ml-auto">
           <DollarSign className="w-2.5 h-2.5 text-emerald-600" />
           <span className="text-[10px] font-bold font-mono tabular-nums text-emerald-700">
-            {valor ? valor.toLocaleString('pt-BR', { minimumFractionDigits: 0 }) : '0'}
+            {(item.closedValue || valor)
+              ? (item.closedValue || valor).toLocaleString('pt-BR', { minimumFractionDigits: 0 })
+              : '0'}
           </span>
         </div>
       </div>

@@ -37,6 +37,7 @@ import {
 import { toast } from 'sonner';
 import { googleAppsScriptService } from '../../services/googleAppsScriptService';
 import { attachPatchTargetToQueuedMedia, downloadFileSmart } from '../../services/offlineStorage';
+import { formatShortScheduleDays } from '../../utils/classSorting';
 import {
   Student,
   ClassItem,
@@ -194,28 +195,45 @@ export const Professores: React.FC<Props> = ({
 
   // Searchable Autocomplete Options for Courses and Modules
   const availableCourseOptions = React.useMemo(() => {
-    const set = new Set<string>();
-    courses.forEach((c) => { if (c.name) set.add(c.name); });
-    classes.forEach((c) => { if (c.courseName) set.add(c.courseName); });
-    subjects.forEach((s) => { if (s.courseName) set.add(s.courseName); });
-    ['Informática Básica', 'Programação Python', 'Excel Avançado', 'Power BI & Analytics', 'Design Gráfico', 'PowerPoint & Apresentações'].forEach((i) => set.add(i));
-    return Array.from(set);
-  }, [courses, classes, subjects]);
+    const map = new Map<string, string>();
+    const addUnique = (val?: string) => {
+      const clean = String(val || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!map.has(key)) map.set(key, clean);
+    };
+    courses.forEach((c) => addUnique(c.name));
+    classes.forEach((c) => addUnique(c.courseName));
+    subjects.forEach((s) => addUnique(s.courseName));
+    students.forEach((s) => addUnique(s.individualCourseName || s.courseName));
+    if (map.size === 0) {
+      ['Informática Básica', 'Programação Python', 'Excel Avançado', 'Power BI & Analytics', 'Design Gráfico'].forEach(addUnique);
+    }
+    return Array.from(map.values());
+  }, [courses, classes, subjects, students]);
 
   const availableModuleOptions = React.useMemo(() => {
-    const set = new Set<string>();
-    subjects.forEach((s) => { if (s.name) set.add(s.name); });
-    [
-      'Módulo 1: Fundamentos & Prática',
-      'Módulo 2: Excel do Básico ao Avançado',
-      'Módulo 3: PowerPoint & Apresentações',
-      'Módulo 4: Lógica de Programação & Python',
-      'Módulo 5: Banco de Dados & SQL',
-      'Módulo 6: Power BI & Dashboards',
-      'Módulo 7: Projeto Prático & Certificação',
-    ].forEach((i) => set.add(i));
-    return Array.from(set);
-  }, [subjects]);
+    const map = new Map<string, string>();
+    const addUnique = (val?: string) => {
+      const clean = String(val || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!map.has(key)) map.set(key, clean);
+    };
+    courses.forEach((c) => {
+      (c.modules || []).forEach(addUnique);
+    });
+    subjects.forEach((s) => addUnique(s.name));
+    students.forEach((s) => addUnique(s.currentModule));
+    if (map.size === 0) {
+      [
+        'Módulo 1: Fundamentos & Prática',
+        'Módulo 2: Excel do Básico ao Avançado',
+        'Módulo 3: PowerPoint & Apresentações',
+      ].forEach(addUnique);
+    }
+    return Array.from(map.values());
+  }, [courses, subjects, students]);
 
   const handleUpdateStudentCourse = (studentId: string, courseName: string) => {
     setStudentCourseMap((prev) => ({ ...prev, [studentId]: courseName }));
@@ -763,7 +781,7 @@ export const Professores: React.FC<Props> = ({
       </datalist>
 
       {/* Top Tab Bar */}
-      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-2 overflow-hidden">
+      <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl shadow-sm border border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-2 overflow-x-clip">
         <div className="flex overflow-x-auto subtle-scrollbar md:overflow-visible md:flex-wrap border-b xl:border-b-0 border-slate-200">
           {[
             { label: 'Visão Geral & Dashboard', icon: Home, idx: 0 },
@@ -784,7 +802,7 @@ export const Professores: React.FC<Props> = ({
               <button
                 key={tab.label}
                 onClick={() => setActiveTab(tab.idx)}
-                className={`py-3 px-4 lg:px-5 flex items-center space-x-2 text-xs font-semibold border-b-2 transition whitespace-nowrap ${
+                className={`py-3 px-4 lg:px-5 flex items-center space-x-2 text-xs font-semibold border-b-2 transition whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'border-indigo-600 text-indigo-600 bg-indigo-50/40'
                     : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
@@ -968,11 +986,15 @@ export const Professores: React.FC<Props> = ({
                   onChange={(e) => setSelectedClassId(e.target.value)}
                   className="font-bold text-base text-slate-900 bg-transparent border-none outline-none cursor-pointer"
                 >
-                  {visibleClasses.map((cls) => (
-                    <option key={cls.id} value={cls.id}>
-                      {cls.name} - {cls.courseName} ({cls.scheduleDays.join('/')})
-                    </option>
-                  ))}
+                  {visibleClasses.map((cls) => {
+                    const daysLabel = formatShortScheduleDays(cls, '/');
+                    return (
+                      <option key={cls.id} value={cls.id}>
+                        {daysLabel ? `${daysLabel} • ` : ''}
+                        {cls.name} - {cls.courseName} ({cls.scheduleTime})
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
             </div>
@@ -1202,7 +1224,7 @@ export const Professores: React.FC<Props> = ({
                                     type="text"
                                     list="registered-modules-list"
                                     placeholder="Buscar/Selecionar módulo..."
-                                    value={studentModuleMap[st.id] ?? (st.currentModule || 'Módulo 1: Fundamentos & Prática')}
+                                    value={studentModuleMap[st.id] ?? (st.currentModule || '')}
                                     onChange={(e) => handleUpdateStudentModule(st.id, e.target.value)}
                                     className="w-full px-2.5 py-0.5 text-[10px] font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg outline-none focus:ring-1 focus:ring-indigo-500 transition cursor-pointer"
                                     title="Digite para buscar ou selecione um módulo na lista suspensa"

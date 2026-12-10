@@ -16,6 +16,7 @@ import { DigitalSignaturePad } from '../../shared/DigitalSignaturePad';
 import { formatBRL, buildDataReplacementMap, renderContractFromTemplate } from '../../../utils/contractEngine';
 import { INITIAL_CONTRACT_TEMPLATES, INITIAL_SCHOOL_INFO } from '../../../services/mockData';
 import { useResolvedMediaUrl } from '../../../services/offlineStorage';
+import { previewNextContractNumber, previewNextEnrollmentNumber } from '../../../services/store';
 import {
   User,
   MapPin,
@@ -33,15 +34,18 @@ import {
   PenTool,
   ShieldCheck,
   Building2,
-  Printer,
   Link as LinkIcon,
   Shuffle,
+  Hash,
+  FileCheck2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
 interface Props {
   courses: Course[];
   classes: ClassItem[];
+  students?: Student[];
+  contracts?: Contract[];
   schoolInfo?: SchoolInfo;
   contractTemplates?: ContractTemplate[];
   representatives?: SchoolRepresentative[];
@@ -66,6 +70,8 @@ interface Props {
 export const AddStudentTab: React.FC<Props> = ({
   courses,
   classes,
+  students = [],
+  contracts = [],
   schoolInfo,
   contractTemplates = [],
   representatives = [],
@@ -78,6 +84,12 @@ export const AddStudentTab: React.FC<Props> = ({
   onClearPreEnrollment,
 }) => {
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+
+  // Contrato já assinado manualmente (legado / empresa já iniciada)
+  const [alreadySignedContract, setAlreadySignedContract] = useState(false);
+  const [manualEnrollmentNumber, setManualEnrollmentNumber] = useState('');
+  const [manualContractNumber, setManualContractNumber] = useState('');
+  const [generateBilletsForLegacy, setGenerateBilletsForLegacy] = useState(false);
 
   // Photo
   const [photoUrl, setPhotoUrl] = useState('');
@@ -129,7 +141,15 @@ export const AddStudentTab: React.FC<Props> = ({
   const [schoolSignatureDataUrl, setSchoolSignatureDataUrl] = useState<string>('');
   const [witness1Id, setWitness1Id] = useState<string>(() => defaultWitnesses[0]?.id || '');
   const [witness2Id, setWitness2Id] = useState<string>(() => defaultWitnesses[1]?.id || '');
-  const [contractNumber] = useState(() => `CTR-2026-${Math.floor(1000 + Math.random() * 9000)}`);
+  const nextAutoEnrollmentPreview = useMemo(
+    () => previewNextEnrollmentNumber(schoolInfo, students),
+    [schoolInfo, students]
+  );
+  const [contractNumber] = useState(() =>
+    schoolInfo?.contractSeqNext && schoolInfo.contractSeqNext > 0
+      ? previewNextContractNumber(schoolInfo, contracts)
+      : `CTR-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
+  );
 
   // Pre-fill from initialPreEnrollment
   useEffect(() => {
@@ -183,6 +203,9 @@ export const AddStudentTab: React.FC<Props> = ({
 
     const draftStudent: Student = {
       id: 'draft-student',
+      enrollmentNumber: alreadySignedContract
+        ? manualEnrollmentNumber.trim() || nextAutoEnrollmentPreview
+        : nextAutoEnrollmentPreview,
       name: name || 'Aluno(a) em Cadastro',
       cpf: cpf || '000.000.000-00',
       rg: rg || '',
@@ -334,12 +357,37 @@ export const AddStudentTab: React.FC<Props> = ({
 
   const handleFinishWithContract = () => {
     const targetClass = chosenClass || classes[0];
-    const courseInstallments = Math.max(1, Number(currentCourse?.durationMonths || 12));
+    if (!name.trim() || !phone.trim()) {
+      toast.error('Preencha pelo menos o nome completo e o telefone do aluno.');
+      setStep(1);
+      return;
+    }
+    if (!targetClass || !currentCourse) {
+      toast.error('Cadastre/selecione um curso e uma turma antes de concluir a matrícula.');
+      setStep(4);
+      return;
+    }
+    if (alreadySignedContract) {
+      if (!manualEnrollmentNumber.trim()) {
+        toast.error('Informe o Número da Matrícula já existente deste aluno.');
+        return;
+      }
+      if (!manualContractNumber.trim()) {
+        toast.error('Informe o Número do Contrato já assinado manualmente.');
+        return;
+      }
+    }
 
-    // 1. Create Student (skip auto contract when AddStudentTab saves the rendered contract right below)
+    const courseInstallments = Math.max(1, Number(currentCourse?.durationMonths || 12));
+    const effectiveContractNumber = alreadySignedContract
+      ? manualContractNumber.trim()
+      : contractNumber;
+
+    // 1. Create Student (manual enrollment number only when alreadySignedContract is checked)
     const student = onAddStudent(
       {
-        name,
+        enrollmentNumber: alreadySignedContract ? manualEnrollmentNumber.trim() : undefined,
+        name: name.trim(),
         cpf: cpf.trim(),
         rg: rg.trim(),
         birthDate,
@@ -369,7 +417,7 @@ export const AddStudentTab: React.FC<Props> = ({
         className: targetClass.name,
         courseId: currentCourse.id,
         courseName: currentCourse.name,
-        enrollmentDate: contractStartDate,
+        enrollmentDate: alreadySignedContract ? entryPaymentDate || contractStartDate : contractStartDate,
         monthlyFee: currentCourse.monthlyFee,
         dueDay,
         status: 'Ativo',
@@ -377,15 +425,18 @@ export const AddStudentTab: React.FC<Props> = ({
         documents: [
           {
             id: 'doc-' + Date.now(),
-            name: `Contrato de Prestação de Serviços Educacionais (#${contractNumber})`,
-            type: 'Digital',
-            uploadDate: contractStartDate,
+            name: alreadySignedContract
+              ? `Contrato Assinado Manualmente (#${effectiveContractNumber})`
+              : `Contrato de Prestação de Serviços Educacionais (#${effectiveContractNumber})`,
+            type: alreadySignedContract ? 'Físico / Legado' : 'Digital',
+            uploadDate: alreadySignedContract ? entryPaymentDate || contractStartDate : contractStartDate,
             status: 'Entregue',
           },
         ],
       },
       {
         skipAutoContract: Boolean(onSaveContract),
+        skipAutoBillets: alreadySignedContract ? !generateBilletsForLegacy : false,
         installments: courseInstallments,
         enrollmentFee: Number(enrollmentFee || 0),
         paymentMethod,
@@ -394,64 +445,111 @@ export const AddStudentTab: React.FC<Props> = ({
 
     // 2. Save Official Single Contract
     if (onSaveContract) {
-      const isSigned = !!signatureDataUrl;
-      const contractData: Contract = {
-        id: 'ctr-' + Date.now(),
-        contractNumber,
-        studentId: student.id,
-        studentName: student.name,
-        studentCpf: student.cpf,
-        responsibleName: !isSelfResponsible && parentName ? parentName : undefined,
-        responsibleCpf: !isSelfResponsible && parentCpf ? parentCpf : undefined,
-        courseName: currentCourse.name,
-        className: targetClass.name,
-        sellerName: 'Secretaria / Atendimento Presencial',
-        schoolRepresentativeName: repName,
-        totalAmount: contractTotalAmount,
-        enrollmentFee,
-        installments: courseInstallments,
-        installmentValue: currentCourse.monthlyFee,
-        dueDay,
-        studentProfession: profession || 'Estudante',
-        paymentMethod,
-        entryPaymentDate,
-        administrativeFee: 0,
-        punctualityDiscountPercent: 10,
-        workbooksCount,
-        materialPaymentMethod,
-        materialInstallments,
-        startDate: contractStartDate,
-        endDate: contractEndDate,
-        status: isSigned ? 'Assinado' : 'Pendente',
-        templateId: activeTemplate.id,
-        templateVersion: activeTemplate.version,
-        documentVersion: 1,
-        renderedText: renderedContractHtml,
-        signatureDataUrl: signatureDataUrl || undefined,
-        signedByName: isSigned ? parentName || student.name : undefined,
-        signedAt: signatureDataUrl ? new Date().toISOString() : undefined,
-        schoolSignatureDataUrl: schoolSignatureDataUrl || undefined,
-        schoolSignedByName: schoolSignatureDataUrl ? repName : undefined,
-        schoolSignedAt: schoolSignatureDataUrl ? new Date().toISOString() : undefined,
-        selectedWitnessIds: selectedWitnesses.map((w) => w.id),
-        witnessSnapshots: selectedWitnesses.map((w) => ({
-          id: w.id,
-          name: w.name,
-          cpf: w.cpf,
-          signatureDataUrl: w.signatureDataUrl,
-        })),
-        createdAt: new Date().toISOString(),
-        createdBy: 'Secretaria / Matrícula',
-      };
+      if (alreadySignedContract) {
+        const manualContract: Contract = {
+          id: 'ctr-' + Date.now(),
+          contractNumber: effectiveContractNumber,
+          studentId: student.id,
+          studentName: student.name,
+          studentCpf: student.cpf,
+          responsibleName: !isSelfResponsible && parentName ? parentName : undefined,
+          responsibleCpf: !isSelfResponsible && parentCpf ? parentCpf : undefined,
+          courseName: currentCourse.name,
+          className: targetClass.name,
+          sellerName: 'Cadastro Legado / Contrato Físico',
+          schoolRepresentativeName: repName,
+          totalAmount: contractTotalAmount,
+          enrollmentFee,
+          installments: courseInstallments,
+          installmentValue: currentCourse.monthlyFee,
+          dueDay,
+          studentProfession: profession || 'Estudante',
+          paymentMethod,
+          entryPaymentDate,
+          administrativeFee: 0,
+          punctualityDiscountPercent: 10,
+          workbooksCount,
+          materialPaymentMethod,
+          materialInstallments,
+          startDate: entryPaymentDate || contractStartDate,
+          endDate: contractEndDate,
+          status: 'Assinado',
+          manualSigned: true,
+          isLockedSigned: false,
+          renderedText: undefined,
+          signedByName: !isSelfResponsible && parentName ? parentName : student.name,
+          signedAt: entryPaymentDate || contractStartDate,
+          notes: notes
+            ? `${notes} • Contrato físico já assinado manualmente.`
+            : 'Contrato físico já assinado manualmente (dispensa geração de modelo no sistema).',
+          createdAt: new Date().toISOString(),
+          createdBy: 'Secretaria / Legado',
+        };
+        onSaveContract(manualContract);
+      } else {
+        const isSigned = !!signatureDataUrl;
+        const contractData: Contract = {
+          id: 'ctr-' + Date.now(),
+          contractNumber: effectiveContractNumber,
+          studentId: student.id,
+          studentName: student.name,
+          studentCpf: student.cpf,
+          responsibleName: !isSelfResponsible && parentName ? parentName : undefined,
+          responsibleCpf: !isSelfResponsible && parentCpf ? parentCpf : undefined,
+          courseName: currentCourse.name,
+          className: targetClass.name,
+          sellerName: 'Secretaria / Atendimento Presencial',
+          schoolRepresentativeName: repName,
+          totalAmount: contractTotalAmount,
+          enrollmentFee,
+          installments: courseInstallments,
+          installmentValue: currentCourse.monthlyFee,
+          dueDay,
+          studentProfession: profession || 'Estudante',
+          paymentMethod,
+          entryPaymentDate,
+          administrativeFee: 0,
+          punctualityDiscountPercent: 10,
+          workbooksCount,
+          materialPaymentMethod,
+          materialInstallments,
+          startDate: contractStartDate,
+          endDate: contractEndDate,
+          status: isSigned ? 'Assinado' : 'Pendente',
+          templateId: activeTemplate.id,
+          templateVersion: activeTemplate.version,
+          documentVersion: 1,
+          renderedText: isSigned ? renderedContractHtml : undefined,
+          signatureDataUrl: signatureDataUrl || undefined,
+          signedByName: isSigned ? parentName || student.name : undefined,
+          signedAt: signatureDataUrl ? new Date().toISOString() : undefined,
+          schoolSignatureDataUrl: schoolSignatureDataUrl || undefined,
+          schoolSignedByName: schoolSignatureDataUrl ? repName : undefined,
+          schoolSignedAt: schoolSignatureDataUrl ? new Date().toISOString() : undefined,
+          selectedWitnessIds: selectedWitnesses.map((w) => w.id),
+          witnessSnapshots: selectedWitnesses.map((w) => ({
+            id: w.id,
+            name: w.name,
+            cpf: w.cpf,
+            signatureDataUrl: w.signatureDataUrl,
+          })),
+          createdAt: new Date().toISOString(),
+          createdBy: 'Secretaria / Matrícula',
+        };
 
-      onSaveContract(contractData);
+        onSaveContract(contractData);
+      }
     }
 
     if (onClearPreEnrollment) {
       onClearPreEnrollment();
     }
 
-    toast.success(`Matrícula de ${student.name} concluída com sucesso com contrato gerado!`);
+    toast.success(
+      alreadySignedContract
+        ? `Aluno ${student.name} (Matrícula ${student.enrollmentNumber}) cadastrado com contrato nº ${effectiveContractNumber} marcado como assinado!`
+        : `Matrícula ${student.enrollmentNumber} de ${student.name} concluída com sucesso e contrato gerado!`
+    );
     onSuccess(student);
   };
 
@@ -493,14 +591,24 @@ export const AddStudentTab: React.FC<Props> = ({
           Cadastre dados pessoais, tire a foto do aluno, configure curso e assine o contrato digitalmente.
         </p>
 
-        {/* Stepper Progress (5 Steps) */}
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 mt-5">
+        {/* Stepper Progress (4 or 5 Steps depending on alreadySignedContract) */}
+        <div
+          className={`grid grid-cols-2 ${
+            alreadySignedContract ? 'md:grid-cols-4' : 'md:grid-cols-5'
+          } gap-2.5 mt-5`}
+        >
           {[
             { num: 1, label: '1. Pessoais & Foto', icon: User },
             { num: 2, label: '2. Endereço', icon: MapPin },
             { num: 3, label: '3. Responsável', icon: Users },
-            { num: 4, label: '4. Matrícula', icon: CreditCard },
-            { num: 5, label: '5. Contrato & Assinatura', icon: PenTool },
+            {
+              num: 4,
+              label: alreadySignedContract ? '4. Matrícula & Finalizar' : '4. Matrícula',
+              icon: CreditCard,
+            },
+            ...(!alreadySignedContract
+              ? [{ num: 5, label: '5. Contrato & Assinatura', icon: PenTool }]
+              : []),
           ].map((s) => {
             const Icon = s.icon;
             const isCurrent = step === s.num;
@@ -532,8 +640,80 @@ export const AddStudentTab: React.FC<Props> = ({
         {step === 1 && (
           <div className="space-y-6 text-xs animate-in fade-in">
             <h3 className="font-bold text-sm text-slate-900 pb-2 border-b">
-              Etapa 1: Dados Pessoais e Foto do Aluno
+              Etapa 1: Dados Pessoais, Matrícula e Foto do Aluno
             </h3>
+
+            {/* BLOCO: CONTRATO JÁ ASSINADO MANUALMENTE & NÚMERO DE MATRÍCULA */}
+            <div
+              className={`p-4 rounded-2xl border transition ${
+                alreadySignedContract
+                  ? 'bg-emerald-50/70 border-emerald-300'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <label className="flex items-start sm:items-center gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={alreadySignedContract}
+                    onChange={(e) => {
+                      setAlreadySignedContract(e.target.checked);
+                    }}
+                    className="mt-0.5 sm:mt-0 w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <div>
+                    <span className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                      <FileCheck2 className="w-4 h-4 text-emerald-600" />
+                      Contrato já assinado manualmente (aluno legado / matrícula já existente)
+                    </span>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {alreadySignedContract
+                        ? 'Modo legado ativo: informe o nº de matrícula e o nº do contrato assinado. O sistema não abrirá a tela de contrato digital.'
+                        : 'Aluno novo: deixe desmarcado para gerar a matrícula na sequência automática e seguir até a assinatura do contrato.'}
+                    </p>
+                  </div>
+                </label>
+
+                {!alreadySignedContract && (
+                  <div className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl flex items-center gap-2 shrink-0">
+                    <Hash className="w-3.5 h-3.5 text-indigo-600" />
+                    <div className="text-[11px]">
+                      <span className="text-slate-400">Próx. Matrícula Automática: </span>
+                      <strong className="font-mono text-indigo-700">{nextAutoEnrollmentPreview}</strong>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {alreadySignedContract && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4 pt-3 border-t border-emerald-200">
+                  <div>
+                    <label className="block font-bold text-emerald-950 mb-1">
+                      Número da Matrícula (Já Existente) *
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: 0145 ou MAT-0145"
+                      value={manualEnrollmentNumber}
+                      onChange={(e) => setManualEnrollmentNumber(e.target.value)}
+                      className="w-full bg-white border border-emerald-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-emerald-500 font-mono font-bold text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-emerald-950 mb-1">
+                      Número do Contrato Já Assinado *
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: CTR-2025-0145 ou 0145"
+                      value={manualContractNumber}
+                      onChange={(e) => setManualContractNumber(e.target.value)}
+                      className="w-full bg-white border border-emerald-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-emerald-500 font-mono font-bold text-slate-900"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* FOTO DO ALUNO CARD */}
             <div className="p-5 bg-gradient-to-r from-indigo-50 via-slate-50 to-indigo-50/40 rounded-2xl border border-indigo-100 flex flex-col sm:flex-row items-center gap-5">
@@ -1130,6 +1310,72 @@ export const AddStudentTab: React.FC<Props> = ({
               />
             </div>
 
+            {/* Legacy Signed Contract Confirmation / Manual Fields Sync in Step 4 */}
+            <div
+              className={`p-4 rounded-xl border ${
+                alreadySignedContract
+                  ? 'bg-emerald-50/70 border-emerald-300'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={alreadySignedContract}
+                    onChange={(e) => setAlreadySignedContract(e.target.checked)}
+                    className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>Contrato já assinado manualmente (não abrir contrato do sistema)</span>
+                </label>
+
+                {!alreadySignedContract ? (
+                  <span className="text-[11px] font-mono text-indigo-700 font-semibold">
+                    Matrícula Automática: {nextAutoEnrollmentPreview}
+                  </span>
+                ) : (
+                  <label className="flex items-center gap-2 cursor-pointer text-[11px] font-semibold text-emerald-900">
+                    <input
+                      type="checkbox"
+                      checked={generateBilletsForLegacy}
+                      onChange={(e) => setGenerateBilletsForLegacy(e.target.checked)}
+                      className="rounded text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Gerar parcelas/boletos automáticos no financeiro</span>
+                  </label>
+                )}
+              </div>
+
+              {alreadySignedContract && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3 pt-3 border-t border-emerald-200">
+                  <div>
+                    <label className="block font-bold text-emerald-950 mb-1">
+                      Número da Matrícula *
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: 0145 ou MAT-0145"
+                      value={manualEnrollmentNumber}
+                      onChange={(e) => setManualEnrollmentNumber(e.target.value)}
+                      className="w-full bg-white border border-emerald-300 rounded-lg p-2 font-mono font-bold outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-emerald-950 mb-1">
+                      Número do Contrato Assinado *
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: CTR-2025-0145"
+                      value={manualContractNumber}
+                      onChange={(e) => setManualContractNumber(e.target.value)}
+                      className="w-full bg-white border border-emerald-300 rounded-lg p-2 font-mono font-bold outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="flex justify-between pt-4 border-t border-slate-200">
               <button
                 type="button"
@@ -1139,14 +1385,25 @@ export const AddStudentTab: React.FC<Props> = ({
                 <ArrowLeft className="w-4 h-4" />
                 <span>Voltar</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setStep(5)}
-                className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold flex items-center space-x-2 shadow-md transition"
-              >
-                <span>Avançar para Contrato e Assinatura Digital</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              {alreadySignedContract ? (
+                <button
+                  type="button"
+                  onClick={handleFinishWithContract}
+                  className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold flex items-center space-x-2 shadow-md transition"
+                >
+                  <CheckCircle className="w-4 h-4" />
+                  <span>Finalizar Cadastro (Contrato Já Assinado)</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setStep(5)}
+                  className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold flex items-center space-x-2 shadow-md transition"
+                >
+                  <span>Avançar para Contrato e Assinatura Digital</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              )}
             </div>
           </div>
         )}

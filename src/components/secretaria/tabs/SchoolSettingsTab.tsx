@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Course, Room, SchoolInfo } from '../../../types';
 import {
-  Settings,
   BookOpen,
   MapPin,
   Building,
@@ -13,9 +12,14 @@ import {
   X,
   Upload,
   Image as ImageIcon,
+  Hash,
+  Layers,
+  Plus,
+  Check,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { saveMediaOfflineFirst } from '../../../services/offlineStorage';
+import { formatSequentialNumber } from '../../../services/store';
 import { ResolvedImage } from '../../shared/ResolvedImage';
 import { ConfirmDialog } from '../../shared/ConfirmDialog';
 
@@ -58,9 +62,13 @@ export const SchoolSettingsTab: React.FC<Props> = ({
   const [workload, setWorkload] = useState(120);
   const [duration, setDuration] = useState(12);
   const [courseDesc, setCourseDesc] = useState('');
+  const [courseModules, setCourseModules] = useState<string[]>([]);
+  const [newCourseModuleDraft, setNewCourseModuleDraft] = useState('');
+  const [courseRooms, setCourseRooms] = useState<string[]>([]);
 
   // Edit Course modal state
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
+  const [editCourseModuleDraft, setEditCourseModuleDraft] = useState('');
 
   // Add Room form state
   const [showRoomModal, setShowRoomModal] = useState(false);
@@ -83,6 +91,16 @@ export const SchoolSettingsTab: React.FC<Props> = ({
   const [infoLogoUrl, setInfoLogoUrl] = useState(schoolInfo.logoUrl || '');
   const [logoUploading, setLogoUploading] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+
+  // Sequência de matrículas e contratos
+  const [enrSeqPrefix, setEnrSeqPrefix] = useState(schoolInfo.enrollmentSeqPrefix ?? '');
+  const [enrSeqNext, setEnrSeqNext] = useState<number>(schoolInfo.enrollmentSeqNext ?? 1);
+  const [enrSeqPadding, setEnrSeqPadding] = useState<number>(schoolInfo.enrollmentSeqPadding ?? 4);
+  const [ctrSeqPrefix, setCtrSeqPrefix] = useState(
+    schoolInfo.contractSeqPrefix ?? `CTR-${new Date().getFullYear()}-`
+  );
+  const [ctrSeqNext, setCtrSeqNext] = useState<number>(schoolInfo.contractSeqNext ?? 1);
+  const [ctrSeqPadding, setCtrSeqPadding] = useState<number>(schoolInfo.contractSeqPadding ?? 4);
 
   const handleUploadSchoolLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -111,8 +129,57 @@ export const SchoolSettingsTab: React.FC<Props> = ({
     }
   };
 
+  const handleAddModuleToNewCourse = () => {
+    const raw = newCourseModuleDraft.trim();
+    if (!raw) return;
+    const parts = raw
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    setCourseModules((prev) => {
+      const next = [...prev];
+      parts.forEach((p) => {
+        if (!next.some((m) => m.toLowerCase() === p.toLowerCase())) {
+          next.push(p);
+        }
+      });
+      return next;
+    });
+    setNewCourseModuleDraft('');
+  };
+
+  const handleAddModuleToEditingCourse = () => {
+    if (!editingCourse) return;
+    const raw = editCourseModuleDraft.trim();
+    if (!raw) return;
+    const parts = raw
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const current = Array.isArray(editingCourse.modules) ? [...editingCourse.modules] : [];
+    parts.forEach((p) => {
+      if (!current.some((m) => m.toLowerCase() === p.toLowerCase())) {
+        current.push(p);
+      }
+    });
+    setEditingCourse({ ...editingCourse, modules: current });
+    setEditCourseModuleDraft('');
+  };
+
   const handleCreateCourse = (e: React.FormEvent) => {
     e.preventDefault();
+    const finalModules = [...courseModules];
+    if (newCourseModuleDraft.trim()) {
+      newCourseModuleDraft
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .forEach((p) => {
+          if (!finalModules.some((m) => m.toLowerCase() === p.toLowerCase())) {
+            finalModules.push(p);
+          }
+        });
+    }
     onAddCourse({
       name: courseName,
       level: courseLevel,
@@ -120,15 +187,48 @@ export const SchoolSettingsTab: React.FC<Props> = ({
       workloadHours: workload,
       durationMonths: duration,
       description: courseDesc,
+      modules: finalModules,
+      rooms: courseRooms,
     });
     setCourseName('');
     setCourseDesc('');
+    setCourseModules([]);
+    setNewCourseModuleDraft('');
+    setCourseRooms([]);
     setShowCourseModal(false);
+    toast.success('Curso cadastrado com sucesso!');
+  };
+
+  const handleToggleNewCourseRoom = (rName: string) => {
+    setCourseRooms((prev) =>
+      prev.includes(rName) ? prev.filter((item) => item !== rName) : [...prev, rName]
+    );
+  };
+
+  const handleToggleEditCourseRoom = (rName: string) => {
+    if (!editingCourse) return;
+    const current = Array.isArray(editingCourse.rooms) ? editingCourse.rooms : [];
+    const next = current.includes(rName)
+      ? current.filter((item) => item !== rName)
+      : [...current, rName];
+    setEditingCourse({ ...editingCourse, rooms: next });
   };
 
   const handleUpdateCourseSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingCourse) return;
+    const finalModules = Array.isArray(editingCourse.modules) ? [...editingCourse.modules] : [];
+    if (editCourseModuleDraft.trim()) {
+      editCourseModuleDraft
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .forEach((p) => {
+          if (!finalModules.some((m) => m.toLowerCase() === p.toLowerCase())) {
+            finalModules.push(p);
+          }
+        });
+    }
     onUpdateCourse(editingCourse.id, {
       name: editingCourse.name,
       level: editingCourse.level,
@@ -136,8 +236,12 @@ export const SchoolSettingsTab: React.FC<Props> = ({
       workloadHours: editingCourse.workloadHours,
       durationMonths: editingCourse.durationMonths,
       description: editingCourse.description,
+      modules: finalModules,
+      rooms: Array.isArray(editingCourse.rooms) ? editingCourse.rooms : [],
     });
     setEditingCourse(null);
+    setEditCourseModuleDraft('');
+    toast.success('Curso atualizado com sucesso!');
   };
 
   const handleCreateRoom = (e: React.FormEvent) => {
@@ -175,6 +279,12 @@ export const SchoolSettingsTab: React.FC<Props> = ({
       directorName: infoDirector,
       pedagogicalCoordinator: infoCoord,
       logoUrl: infoLogoUrl || undefined,
+      enrollmentSeqPrefix: enrSeqPrefix,
+      enrollmentSeqNext: Math.max(1, Number(enrSeqNext) || 1),
+      enrollmentSeqPadding: Math.max(1, Math.min(10, Number(enrSeqPadding) || 4)),
+      contractSeqPrefix: ctrSeqPrefix,
+      contractSeqNext: Math.max(1, Number(ctrSeqNext) || 1),
+      contractSeqPadding: Math.max(1, Math.min(10, Number(ctrSeqPadding) || 4)),
     });
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 3000);
@@ -328,6 +438,107 @@ export const SchoolSettingsTab: React.FC<Props> = ({
             </div>
           </div>
 
+          {/* Numeração Padrão de Matrículas e Contratos */}
+          <div className="p-4 bg-indigo-50/50 border border-indigo-200/80 rounded-xl space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-slate-900 flex items-center gap-1.5 text-sm">
+                  <Hash className="w-4 h-4 text-indigo-600" />
+                  Sequência Numérica de Matrículas e Contratos
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Define o próximo número automático usado ao cadastrar alunos novos (sem contrato já assinado manualmente).
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="p-3 bg-white rounded-xl border border-indigo-100 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-indigo-950">Numeração de Matrículas</span>
+                  <span className="font-mono text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">
+                    Próx.: {formatSequentialNumber(enrSeqPrefix, enrSeqNext, enrSeqPadding)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Prefixo</label>
+                    <input
+                      type="text"
+                      placeholder="Ex: MAT-"
+                      value={enrSeqPrefix}
+                      onChange={(e) => setEnrSeqPrefix(e.target.value)}
+                      className="w-full border border-slate-300 rounded-lg p-2 font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Próximo Nº</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={enrSeqNext}
+                      onChange={(e) => setEnrSeqNext(Number(e.target.value))}
+                      className="w-full border border-slate-300 rounded-lg p-2 font-mono font-bold outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Dígitos</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={enrSeqPadding}
+                      onChange={(e) => setEnrSeqPadding(Number(e.target.value))}
+                      className="w-full border border-slate-300 rounded-lg p-2 font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 bg-white rounded-xl border border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-900">Numeração de Contratos</span>
+                  <span className="font-mono text-[11px] font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded">
+                    Próx.: {formatSequentialNumber(ctrSeqPrefix, ctrSeqNext, ctrSeqPadding)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Prefixo</label>
+                    <input
+                      type="text"
+                      placeholder="Ex: CTR-2026-"
+                      value={ctrSeqPrefix}
+                      onChange={(e) => setCtrSeqPrefix(e.target.value)}
+                      className="w-full border border-slate-300 rounded-lg p-2 font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Próximo Nº</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={ctrSeqNext}
+                      onChange={(e) => setCtrSeqNext(Number(e.target.value))}
+                      className="w-full border border-slate-300 rounded-lg p-2 font-mono font-bold outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Dígitos</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={ctrSeqPadding}
+                      onChange={(e) => setCtrSeqPadding(Number(e.target.value))}
+                      className="w-full border border-slate-300 rounded-lg p-2 font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="flex justify-end pt-2">
             <button
               type="submit"
@@ -373,9 +584,16 @@ export const SchoolSettingsTab: React.FC<Props> = ({
                   <h3 className="font-bold text-sm text-slate-900">{course.name}</h3>
                   <div className="flex items-center space-x-1 shrink-0">
                     <button
-                      onClick={() => setEditingCourse({ ...course })}
+                      onClick={() => {
+                        setEditCourseModuleDraft('');
+                        setEditingCourse({
+                          ...course,
+                          modules: [...(course.modules || [])],
+                          rooms: [...(course.rooms || [])],
+                        });
+                      }}
                       className="text-slate-400 hover:text-indigo-600 p-1.5 rounded-lg hover:bg-indigo-50 transition"
-                      title="Editar Curso"
+                      title="Editar Curso, Salas e Módulos"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
@@ -398,12 +616,42 @@ export const SchoolSettingsTab: React.FC<Props> = ({
                     </button>
                   </div>
                 </div>
-                <span className="inline-block mt-1 px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-semibold">
-                  {course.level}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                  <span className="inline-block px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-semibold">
+                    {course.level}
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-200/70 text-slate-700 text-[10px] font-semibold">
+                    <Layers className="w-3 h-3 text-indigo-600" />
+                    {(course.modules || []).length}{' '}
+                    {(course.modules || []).length === 1 ? 'módulo' : 'módulos'}
+                  </span>
+                  {(course.rooms || []).length > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100/80 text-emerald-800 text-[10px] font-semibold">
+                      <MapPin className="w-3 h-3 text-emerald-600" />
+                      {(course.rooms || []).join(' + ')}
+                    </span>
+                  )}
+                </div>
                 <p className="text-slate-600 mt-2 text-[11px] leading-relaxed line-clamp-2">
                   {course.description}
                 </p>
+                {(course.modules || []).length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap gap-1">
+                    {(course.modules || []).slice(0, 5).map((mod, idx) => (
+                      <span
+                        key={`${course.id}-mod-${idx}`}
+                        className="px-2 py-0.5 bg-white border border-indigo-200/80 text-indigo-900 rounded-md text-[10px] font-medium"
+                      >
+                        {mod}
+                      </span>
+                    ))}
+                    {(course.modules || []).length > 5 && (
+                      <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-md text-[10px] font-bold">
+                        +{(course.modules || []).length - 5}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="pt-3 border-t border-slate-200 flex items-center justify-between">
@@ -497,18 +745,24 @@ export const SchoolSettingsTab: React.FC<Props> = ({
 
       {/* Add Course Modal */}
       {showCourseModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 my-8">
             <div className="p-4 bg-slate-900 text-white flex justify-between items-center">
               <h3 className="font-bold text-sm">Novo Curso na Grade</h3>
-              <button onClick={() => setShowCourseModal(false)} className="text-slate-400 hover:text-white">✕</button>
+              <button
+                type="button"
+                onClick={() => setShowCourseModal(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
             </div>
-            <form onSubmit={handleCreateCourse} className="p-6 space-y-4 text-xs">
+            <form onSubmit={handleCreateCourse} className="p-6 space-y-4 text-xs max-h-[80vh] overflow-y-auto">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Nome do Curso *</label>
                 <input
                   type="text"
-                  placeholder="Ex: Alemão Básico A1"
+                  placeholder="Ex: Informática Completa"
                   value={courseName}
                   onChange={(e) => setCourseName(e.target.value)}
                   className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
@@ -559,6 +813,105 @@ export const SchoolSettingsTab: React.FC<Props> = ({
                 </div>
               </div>
 
+              {/* Módulos do Curso */}
+              <div className="p-3 bg-indigo-50/60 border border-indigo-200/80 rounded-xl space-y-2.5">
+                <label className="flex items-center gap-1.5 font-bold text-indigo-950">
+                  <Layers className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Módulos do Curso</span>
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="Ex: Windows, Word, Excel, Corel Draw..."
+                    value={newCourseModuleDraft}
+                    onChange={(e) => setNewCourseModuleDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddModuleToNewCourse();
+                      }
+                    }}
+                    className="flex-1 border border-indigo-200 bg-white rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddModuleToNewCourse}
+                    className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold flex items-center gap-1 shrink-0 transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Adicionar</span>
+                  </button>
+                </div>
+                {courseModules.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {courseModules.map((mod, idx) => (
+                      <span
+                        key={`new-mod-${idx}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-indigo-200 text-indigo-900 rounded-lg text-[11px] font-semibold"
+                      >
+                        <span>{mod}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCourseModules((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-slate-400 hover:text-rose-600 transition"
+                          title="Remover módulo"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    Adicione os módulos deste curso (você também pode separar por vírgula ou cadastrar depois).
+                  </p>
+                )}
+              </div>
+
+              {/* Salas vinculadas ao Curso (permite mais de uma) */}
+              <div className="p-3 bg-emerald-50/60 border border-emerald-200/80 rounded-xl space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 font-bold text-emerald-950">
+                    <MapPin className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Salas Utilizadas pelo Curso (selecione uma ou mais)</span>
+                  </label>
+                  <span className="text-[10px] font-semibold text-emerald-700">
+                    {courseRooms.length} selecionada(s)
+                  </span>
+                </div>
+                {rooms.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {rooms.map((r) => {
+                      const active = courseRooms.includes(r.name);
+                      return (
+                        <button
+                          key={`new-course-room-${r.id}`}
+                          type="button"
+                          onClick={() => handleToggleNewCourseRoom(r.name)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition ${
+                            active
+                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300'
+                          }`}
+                        >
+                          {active && <Check className="w-3 h-3" />}
+                          <span>{r.name}</span>
+                          <span className={`text-[10px] ${active ? 'text-emerald-100' : 'text-slate-400'}`}>
+                            ({r.capacity} lug.)
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    Nenhuma sala cadastrada ainda em Salas de Aula.
+                  </p>
+                )}
+              </div>
+
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Descrição</label>
                 <textarea
@@ -591,18 +944,22 @@ export const SchoolSettingsTab: React.FC<Props> = ({
 
       {/* Edit Course Modal */}
       {editingCourse && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 my-8">
             <div className="p-4 bg-indigo-900 text-white flex justify-between items-center">
               <div className="flex items-center space-x-2">
                 <Pencil className="w-4 h-4 text-indigo-300" />
-                <h3 className="font-bold text-sm">Editar Curso</h3>
+                <h3 className="font-bold text-sm">Editar Curso e Módulos</h3>
               </div>
-              <button onClick={() => setEditingCourse(null)} className="text-slate-300 hover:text-white">
+              <button
+                type="button"
+                onClick={() => setEditingCourse(null)}
+                className="text-slate-300 hover:text-white"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleUpdateCourseSubmit} className="p-6 space-y-4 text-xs">
+            <form onSubmit={handleUpdateCourseSubmit} className="p-6 space-y-4 text-xs max-h-[80vh] overflow-y-auto">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Nome do Curso *</label>
                 <input
@@ -658,10 +1015,112 @@ export const SchoolSettingsTab: React.FC<Props> = ({
                 </div>
               </div>
 
+              {/* Módulos do Curso */}
+              <div className="p-3 bg-indigo-50/60 border border-indigo-200/80 rounded-xl space-y-2.5">
+                <label className="flex items-center gap-1.5 font-bold text-indigo-950">
+                  <Layers className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Módulos Cadastrados no Curso ({(editingCourse.modules || []).length})</span>
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="Novo módulo (ex: Corel Draw)..."
+                    value={editCourseModuleDraft}
+                    onChange={(e) => setEditCourseModuleDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddModuleToEditingCourse();
+                      }
+                    }}
+                    className="flex-1 border border-indigo-200 bg-white rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddModuleToEditingCourse}
+                    className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold flex items-center gap-1 shrink-0 transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Adicionar</span>
+                  </button>
+                </div>
+                {(editingCourse.modules || []).length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {(editingCourse.modules || []).map((mod, idx) => (
+                      <span
+                        key={`edit-mod-${idx}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-indigo-200 text-indigo-900 rounded-lg text-[11px] font-semibold"
+                      >
+                        <span>{mod}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingCourse({
+                              ...editingCourse,
+                              modules: (editingCourse.modules || []).filter((_, i) => i !== idx),
+                            })
+                          }
+                          className="text-slate-400 hover:text-rose-600 transition"
+                          title="Remover módulo"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    Nenhum módulo cadastrado ainda para este curso.
+                  </p>
+                )}
+              </div>
+
+              {/* Salas vinculadas ao Curso (permite mais de uma) */}
+              <div className="p-3 bg-emerald-50/60 border border-emerald-200/80 rounded-xl space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 font-bold text-emerald-950">
+                    <MapPin className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Salas Utilizadas pelo Curso (selecione uma ou mais)</span>
+                  </label>
+                  <span className="text-[10px] font-semibold text-emerald-700">
+                    {(editingCourse.rooms || []).length} selecionada(s)
+                  </span>
+                </div>
+                {rooms.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {rooms.map((r) => {
+                      const active = (editingCourse.rooms || []).includes(r.name);
+                      return (
+                        <button
+                          key={`edit-course-room-${r.id}`}
+                          type="button"
+                          onClick={() => handleToggleEditCourseRoom(r.name)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition ${
+                            active
+                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300'
+                          }`}
+                        >
+                          {active && <Check className="w-3 h-3" />}
+                          <span>{r.name}</span>
+                          <span className={`text-[10px] ${active ? 'text-emerald-100' : 'text-slate-400'}`}>
+                            ({r.capacity} lug.)
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    Nenhuma sala cadastrada ainda em Salas de Aula.
+                  </p>
+                )}
+              </div>
+
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Descrição</label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={editingCourse.description}
                   onChange={(e) => setEditingCourse({ ...editingCourse, description: e.target.value })}
                   className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"

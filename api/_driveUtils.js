@@ -167,8 +167,9 @@ export async function forwardToGoogleAppsScript(params) {
     'get_guie_sign',
   ].includes(action);
 
+  const requestTimeoutMs = isGetAction ? 35000 : 60000;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 35000);
+  const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
 
   try {
     let fetchUrl = validation.normalizedUrl;
@@ -254,7 +255,7 @@ export async function forwardToGoogleAppsScript(params) {
       body: {
         status: 'error',
         message: isTimeout
-          ? 'Tempo limite (35s) excedido ao aguardar o Google Apps Script.'
+          ? `Tempo limite (${Math.round(requestTimeoutMs / 1000)}s) excedido ao aguardar o Google Apps Script.`
           : err?.message || 'Falha de comunicação com o servidor do Google.',
       },
     };

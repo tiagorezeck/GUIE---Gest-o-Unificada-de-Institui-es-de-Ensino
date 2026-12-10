@@ -1,0 +1,2 @@
+﻿id,name,email,phone,role,requestedRole,status,isDefaultAdmin,avatar,createdAt,approvedAt,approvedBy,needsSetup,allowFirstAccessPassword,passwordPendingApproval,hasPassword
+usr-master-4da2ba29,Tiago Rezeck,tiagorezeck@hotmail.com,24999382195.0,master,master,ativo,False,/icon.svg,2026-12-07T01:43:42.648Z,2026-12-07T01:43:42.648Z,Configuração Inicial do Sistema,False,False,False,True

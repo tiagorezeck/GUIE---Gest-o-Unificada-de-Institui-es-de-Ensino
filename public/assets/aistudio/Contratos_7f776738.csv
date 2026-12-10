@@ -1,0 +1,219 @@
+﻿id,contractNumber,studentId,studentName,studentCpf,courseName,className,totalAmount,installments,installmentValue,startDate,endDate,status,signedAt,signedByName,signatureDataUrl,hashValidation,templateId,templateVersion,documentVersion,schoolRepresentativeName,schoolSignatureDataUrl,schoolSignedByName,schoolSignedAt,witnessSnapshots,selectedWitnessIds,renderedText
+contrato-aluno-0164,5170400,aluno-0164,Isabela Machado da Silva,,,,2331.77,14,166.55,45136,,Ativo
+contrato-aluno-0178,5170401,aluno-0178,João Lucas Faria Machado,,,,2331.77,14,166.55,45136,,Ativo
+contrato-aluno-0243,5170402,aluno-0243,Luís Miguel Araujo da Silva,,,,2331.77,14,166.55,45136,,Ativo
+contrato-aluno-0135,5170403,aluno-0135,Felipe Lemos Araujo,,,,2331.77,14,166.55,45136,,Ativo
+contrato-aluno-0122,5170404,aluno-0122,Enzo Abreu Barbosa,,,,2331.7,14,166.55,45150,,Ativo
+contrato-aluno-0011,N5.202.514,aluno-0011,Ana Beatriz Vieira Ramos Moreira,,,,,4,166.55
+contrato-aluno-0032,N5.202.536,aluno-0032,Anderson Pereira de Melo,,,,,14,188.77
+contrato-aluno-0051,N5.202.528,aluno-0051,Arthur Vinicius Leite Arantes,,,,,14,199.89
+contrato-aluno-0052,N5.202.217,aluno-0052,Beatriz de Souza Santos,,,,,14,188.89
+contrato-aluno-0059,N5.202.227,aluno-0059,Brayan Paula Inácio,,,,,14,199.88
+contrato-aluno-0076,N5.202.220,aluno-0076,Carlos Eduardo Correa da Silva,,,,,14,188.77
+contrato-aluno-0090,N5.202.204,aluno-0090,Daiane Ribeiro
+contrato-aluno-0101,N5.202.213,aluno-0101,Diego dos Santos Silva,,,,,14,199.89
+contrato-aluno-0119,N5.202.221,aluno-0119,Emily de Miranda Costa
+contrato-aluno-0134,N5.202.231,aluno-0134,Felipe Henrique da Silva,,,,,14,444.44
+contrato-aluno-0138,N5.202.224,aluno-0138,Gabriel Carvalho lima,,,,,14,188.77
+contrato-aluno-0170,N5.202.225,aluno-0170,Jéssica Moura Ribeiro
+contrato-aluno-0175,N5.202.230,aluno-0175,João Gabriel Salles de Oliveira
+contrato-aluno-0183,N5.202.208,aluno-0183,João Miguel Faria Gonçalves,,,,,14,188.77
+contrato-aluno-0187,N5.202.206,aluno-0187,Josemayre Valadão da Costa,,,,,6,266.65
+contrato-aluno-0189,N5.202.234,aluno-0189,Júlia Aparecida Gonçalves Cândido,,,,,10,277
+contrato-aluno-0191,N5.202.218,aluno-0191,Julia da Costa Gomes Cedro,,,,,,188.77
+contrato-aluno-0197,N5.202.235,aluno-0197,Karlos Eduardo Eugenio de Souza,,,,,14,210.99
+contrato-aluno-0208,N5.202.223,aluno-0208,Larissa Alves Laurindo,,,,,6,222.21
+contrato-aluno-0241,N5.202.210,aluno-0241,Lucia Helena Dos Santos Rocha,,,,,14,188.89
+contrato-aluno-0245,N5.202.226,aluno-0245,Luis Ótavio Leite Arantes,,,,,14,188.77
+contrato-aluno-0251,N5.202.232,aluno-0251,Maicon Douglas Jeronimo Aires,,,,,14,188.77
+contrato-aluno-0253,N5.202.211,aluno-0253,Marcele dos Santos Silva,,,,,14,199.89
+contrato-aluno-0267,N5.202.237,aluno-0267,Maria Eduarda Pacheco Aguiar,,,,,,222
+contrato-aluno-0280,N5.202.219,aluno-0280,Marina Elisa de Matos Souza,,,,,14,208.89
+contrato-aluno-0308,N5.202.212,aluno-0308,Naila dos Santos Silva,,,,,14,199.89
+contrato-aluno-0310,N5.202.207,aluno-0310,Nathalia da Silva Bastos,,,,,4,199.89
+contrato-aluno-0331,N5.202.205,aluno-0331,Rhayssa Fernandes Pereira,,,,,14,166.55
+contrato-aluno-0348,N5.202.233,aluno-0348,Sara Julia de Morais,,,,,6,199.9
+contrato-aluno-0347,N5.202.215,aluno-0347,Sarah Heloysa Ramos Moreira,,,,,,188.55
+contrato-aluno-0355,N5.202.222,aluno-0355,Suelen Fausto Corrêa,,,,,,188.77
+contrato-aluno-0008,N5.202.546,aluno-0008,Ana Beatriz Da Silva Gonçalves,,,,,5,188.77
+contrato-aluno-0029,N5.202.540,aluno-0029,Ana Luiza dos Santos
+contrato-aluno-0034,N5.202.541,aluno-0034,Angela Aparecida Raimundo Pereira,,,,,13,188.77
+contrato-aluno-0082,N5.202.542,aluno-0082,Clara Gonçalves Ruela
+contrato-aluno-0167,N5.202.544,aluno-0167,Isabelle Freitas
+contrato-aluno-0339,N5.202.548,aluno-0339,Ryan Caneschi Lima
+contrato-aluno-0392,N5.202.545,aluno-0392,Yasmin Mattos Bruno,,,,,13,188.77
+contrato-aluno-0089,N5.202.547,aluno-0089,Cyntia Vieira Correa
+contrato-aluno-0078,N5.202.549,aluno-0078,Carmen Lucia,,,,,,244.33
+contrato-aluno-0303,N5.202.550,aluno-0303,Mirella Pereira,,,,,,215.61
+contrato-aluno-0077,N5.202.551,aluno-0077,Carlos Henrique Lisboa Bento da Silva,,,,,5,155.55
+contrato-aluno-0217,N5.202.265,aluno-0217,Leomar Lugio,,,,,24,166.55
+contrato-aluno-0017,N5.202.564,aluno-0017,Ana Flavia,,,,,24,166.55
+contrato-aluno-0124,N5.202.562,aluno-0124,Enzo Gabriel,,,,,24,166.55
+contrato-aluno-0289,N5.202.261,aluno-0289,Matteus Lucas Lima,,,,,24,166.55
+contrato-aluno-0109,N5.202.560,aluno-0109,Emanuele da Silva,,,,,24,166.55
+contrato-aluno-0028,N5.202.559,aluno-0028,Ana Laura Bastos,,,,,24,166.55
+contrato-aluno-0055,N5.202.558,aluno-0055,Bernardo Augusto,,,,,24,166.55
+contrato-aluno-0363,N5.202.563,aluno-0363,Thassila,,,,,24,166.55
+contrato-aluno-0209,N5.202.555,aluno-0209,Larissa Dos Santos Souza,,,,,14,166.55
+contrato-aluno-0264,N5.202.556,aluno-0264,Maria Eduarda dos Santos da Silva,,,,,14,166.55
+contrato-aluno-0162,Y4.943.922,aluno-0162,Hiasmin Lacerda Candido,,,,,6,333.33
+contrato-aluno-0140,,aluno-0140,Gabriel Henrique de Almeida Forgosa,,,,,14,166.55
+contrato-aluno-0184,N5.202.566,aluno-0184,João Miguel Galvão Araujo,,,,,24,122
+contrato-aluno-0290,Y4.904.058,aluno-0290,Maycon Lorran Carvalho,,,,,14,211
+contrato-aluno-0060,Y4.795.133,aluno-0060,Brenda Vitoria Pedro Fraga,,,,,14,188.77
+contrato-aluno-0022,N5.202.574,aluno-0022,Ana Julia Paulino Grimaldi,,,,,24,166.55
+contrato-aluno-0058,N5.202.572,aluno-0058,Bianca da Silva L Reis Coelho,,,,,24,166.55
+contrato-aluno-0276,,aluno-0276,Maria Jullia dos Santos Silva,,,,,24,166.55
+contrato-aluno-0323,N5.202.575,aluno-0323,Petala Pietra do Rodo,,,,,24,166.55
+contrato-aluno-0350,N5.202.573,aluno-0350,Sara Santos da Silva,,,,,24,166.55
+contrato-aluno-0306,N5.202.576,aluno-0306,Moises de Angelo Ramos,,,,,24,166.55
+contrato-aluno-0332,N5.202.577,aluno-0332,Riquelme Alexsander,,,,,24,166.55
+contrato-aluno-0206,N5.202.590,aluno-0206,Kemily Carla dos Santos,,,,,24,166.55
+contrato-aluno-0174,N5.202.589,aluno-0174,João Gabriel Freidman Magalhães,,,,,24,166.55
+contrato-aluno-0088,N5.202.588,aluno-0088,Crystal Vitória Felicio,,,,,24,166.55
+contrato-aluno-0006,N5.202.587,aluno-0006,Alyci Vitoria,,,,,24,166.55
+contrato-aluno-0207,N5.202.586,aluno-0207,Kevin Gonçalves,,,,,1
+contrato-aluno-0203,N5.202.585,aluno-0203,Kauê Henrique Santos de Freitas,,,,,24,166.55
+contrato-aluno-0286,N5.202.584,aluno-0286,Matheus Matias Pereira,,,,,5
+contrato-aluno-0186,N5.202.583,aluno-0186,João Victor Oliveira,,,,,24,166.55
+contrato-aluno-0041,N5.202.586,aluno-0041,Anna Luiza Ribeiro Silva,,,,,24,166.55
+contrato-aluno-0143,N5.202.591,aluno-0143,Gabrielly Alves do Val,,,,,24,166.55
+contrato-aluno-0081,N5.202.598,aluno-0081,Cintia Batista Araujo Carvalho,,,,,14,188.77
+contrato-aluno-0166,People,aluno-0166,Isabeli Vitoria Nascimento dos Santos
+contrato-aluno-0324,N5.202.599,aluno-0324,Priscilla America Lemos Braga,,,,,24,188.77
+contrato-aluno-0311,N5.202.600,aluno-0311,Nathan de Freitas Florêncio Amorim,,,,,24,188.77
+contrato-aluno-0072,N5.202.601,aluno-0072,Carlos de Alexandre da Costa,,,,,24,166.55
+contrato-aluno-0156,N5.202.603,aluno-0156,Henrique de Matos Viana,,,,,6,199.89
+contrato-aluno-0314,N5.202.604,aluno-0314,Pedro Cesar da Silva Andrade,,,,,24,188.77
+contrato-aluno-0165,N5.202.605,aluno-0165,Isabel de Jesus Soza de Oliveira,,,,,24,166.55
+contrato-aluno-0106,N5.202.606,aluno-0106,Eloah Leonel Espindola,,,,,24,188.77
+contrato-aluno-0026,N5.202.207,aluno-0026,Ana Klara Goulart Bock Neiva,,,,,14,199.89
+contrato-aluno-0123,N5.202.608,aluno-0123,Enzo Alberice
+contrato-aluno-0263,N5.202.609,aluno-0263,Maria Eduarda Amorim da Silva,,,,,14,188.77
+contrato-aluno-0056,N5.202.610,aluno-0056,Bernardo Gomes Carvalho Almeida,,,,,24,188.77
+contrato-aluno-0224,N5.202.611,aluno-0224,Leticia Faria de Carvalho,,,,,,719.6
+contrato-aluno-0171,N5.202.612,aluno-0171,Jhully Fontes Araujo,,,,,24,177.66
+contrato-aluno-0098,N5.202.613,aluno-0098,Davi Gracianini Silva,,,,,,2618
+contrato-aluno-0033,N5.202.614,aluno-0033,Andrea Nogueira de Matos Silveira,,,,,14,199.89
+contrato-aluno-0304,N5.202.615,aluno-0304,Mirian Fernanda Avelino dos Santos,,,,,7,188.77
+contrato-aluno-0218,N5.202.616,aluno-0218,Leonardo,,,,,14,199.89,46086
+contrato-aluno-0252,N5.202.617,aluno-0252,Marcela Maia Lourenço da Silva,,,,,14,199.89
+contrato-aluno-0254,4681316,aluno-0254,Marco Antonio Domingues Severo,,,,,13,166.55
+contrato-aluno-0378,N5.202.618,aluno-0378,Vinicius Silveira Mendes,,,,,24,188.77
+contrato-aluno-0053,N5.202.619,aluno-0053,Bernado Mantovane Batista,,,,,24,188.77
+contrato-aluno-0266,N5.202.621,aluno-0266,Maria Eduarda Leandro,,,,,24,188.77
+contrato-aluno-0133,N5.202.622,aluno-0133,Felipe Barcelos Dias,,,,,14,188.77
+contrato-aluno-0075,N5.202.623,aluno-0075,Carlos Eduardo Correa,,,,,7,188.77
+contrato-aluno-0228,N5.202.626,aluno-0228,Livia Cristina Gomes das Graças,,,,,8,188.77
+contrato-aluno-0375,N5.202.627,aluno-0375,Victoria Mariah,,,,,14,199.89
+contrato-aluno-0344,N5.202.628,aluno-0344,Samuel Izidorio Nicacio Pereira,,,,,24,166.55
+contrato-aluno-0004,N5.202.629,aluno-0004,Alan Carlos de Jesus da Silva,,,,,14,188.77
+contrato-aluno-0271,N5.202.630,aluno-0271,Maria Fernanda Oliveira Amorim,,,,,14,199.89
+contrato-aluno-0383,N5.202.633,aluno-0383,Willian José Oliveira Ferreira,,,,,14,199.89
+contrato-aluno-0097,N5.202.623,aluno-0097,Davi da Silva Geremias Barbosa,,,,,24,188.77
+contrato-aluno-0025,N5.202.624,aluno-0025,Ana Karollyna Lacerda Carvalho,,,,,24,188.77
+contrato-aluno-0002,N5.202.625,aluno-0002,Adriana Cardoso Bento de Almeida,,,,,14,199.89
+contrato-aluno-0321,N5.202.626,aluno-0321,Pétala Cristina da Silva Diniz Ferraz,,,,,14,199.89
+contrato-aluno-0278,N5.202.627,aluno-0278,Maria Rosa Lima do Nascimento,,,,,24,188.77
+contrato-aluno-0268,N5.202.628,aluno-0268,Maria Eduarda Souza Carvalho,,,,,14,188.77
+contrato-aluno-0086,N5.202.629,aluno-0086,Crislaine Reis da Silva,,,,,14
+contrato-aluno-0064,N5.202.630,aluno-0064,Bruno Reis Ferreira,,,,,14
+contrato-aluno-0329,N5.202.632,aluno-0329,Rayssa Silva De Oliveira,,Office,,,14
+contrato-aluno-0196,Y4.894.510,aluno-0196,Kamilly Victória da Silva Nascimento Machado,,,,,14,207.65
+contrato-aluno-0163,N5.894.511,aluno-0163,Iasmyn Ketelin,,,,,14
+contrato-aluno-0204,N5.894.513,aluno-0204,keila Cristina da Silva,,,,,14
+contrato-aluno-0318,N5.894.512,aluno-0318,Peróla Helena da Silva,,,,,14
+contrato-aluno-0161,N5.894.514,aluno-0161,Hian Gabriel Machado Sales,,,,,24
+contrato-aluno-0300,N5.894.515,aluno-0300,Miguel Luis Oliveira da Cruz,,,,,24
+contrato-aluno-0113,N5.894.516,aluno-0113,Emanuelly Oliveira Rodriguês,,,,,24
+contrato-aluno-0396,N5.894.517,aluno-0396,Ysabelle Modesto Carelli,,,,,24
+contrato-aluno-0234,N5.894.518,aluno-0234,Lohan da Silva Oliveira Pereira,,,,,24
+contrato-aluno-0181,N5.894.519,aluno-0181,João Miguel da Silva Nascimento,,,,,24
+contrato-aluno-0273,N5.894.520,aluno-0273,Maria Julia de Meddeiros Pujoni,,,,,24
+contrato-aluno-0230,N5.894.521,aluno-0230,Livia Feitosa Melgaço de Souza,,,,,12
+contrato-aluno-0313,N5.894.522,aluno-0313,Nicole de Paula Dias,,,,,24
+contrato-aluno-0240,N5.894.523,aluno-0240,Luara da Silva Martins,,,,,24
+contrato-aluno-0118,N5.894.524,aluno-0118,Emilly Vitoria Santos Guimarães,,,,,24
+contrato-aluno-0085,N5.894.525,aluno-0085,Clarissa Ferreira Rocha,,,,,24
+contrato-aluno-0269,N5.894.526,aluno-0269,Maria Fernada Araujo,,,,,24
+contrato-aluno-0227,N5.894.527,aluno-0227,Livia Araujo Santos,,,,,24
+contrato-aluno-0293,N5.894.529,aluno-0293,Micaela Santos Martins,,,,,14
+contrato-aluno-0199,N5.894.528,aluno-0199,Kauãn Victor Vieira da Silva,,,,,24
+contrato-aluno-0382,N5.894.530,aluno-0382,Welligton Gomes Ferreira,,,,,14
+contrato-aluno-0036,N5.894.531,aluno-0036,Angélica Ferreira Barboza Ribeiro,,,,,14
+contrato-aluno-0100,N5.894.532,aluno-0100,Debora Stefany Figueiredo de Almeida,,,,,14
+contrato-aluno-0128,N5.894.533,aluno-0128,Erondina Oliveira
+contrato-aluno-0265,N5.895.534,aluno-0265,Maria Eduarda Geremias,,,,,24
+contrato-aluno-0094,N5.895.535,aluno-0094,Daniel Pabllo Lucas da Silva,,,,,24
+contrato-aluno-0159,N5.895.536,aluno-0159,Hiago dos Santos de Souza,,,,,24
+contrato-aluno-0377,N5.895.537,aluno-0377,Victoria Souza dos Santos,,,,,24
+contrato-aluno-0237,N5.895.538,aluno-0237,Lorenzo Medeiros Barbosa,,,,,24
+contrato-aluno-0394,N5.895.539,aluno-0394,Yasmin Oliveira Pires,,,,,24
+contrato-aluno-0341,N5.895.540,aluno-0341,Ryan Oliveira Pires,,,,,24
+contrato-aluno-0074,N5.895.541,aluno-0074,Carlos Eduardo Argentino Geremias,,,,,24
+contrato-aluno-0250,N5.895.542,aluno-0250,Mabelly Luize Rodrigues,,,,,24
+contrato-aluno-0330,N5.895.543,aluno-0330,Rejane Aparecida Martins Siva Antonio,,,,,14
+contrato-aluno-0155,N5.895.544,aluno-0155,Helena Oliveira Fialho,,,,,24
+contrato-aluno-0258,N5.895.545,aluno-0258,Marcus Vinicius Silva,,,,,12
+contrato-aluno-0365,N5.895.546,aluno-0365,Thayla Oliveira Reis,,,,,24
+contrato-aluno-0357,N5.895.547,aluno-0357,Suelen Vitoria Silva,,,,,14
+contrato-aluno-0326,N5.895.548,aluno-0326,Rafaela Costa Oliveira,,,,,24
+contrato-aluno-0195,N5.895.549,aluno-0195,Kalleb Capeci Brazil de Souza,,,,,24
+contrato-aluno-0067,N5.895.550,aluno-0067,Bryan Matheus Da Silva,,,,,24
+contrato-aluno-0177,N5.895.551,aluno-0177,João Lucas dos Santos da Silva,,,,,24
+contrato-aluno-0049,N5.895.552,aluno-0049,Arthur Mauricio Menegain,,,,,24
+contrato-aluno-0302,N5.895.553,aluno-0302,Miguel Oliveira Sales,,,,,14
+contrato-aluno-0201,N5.895.554,aluno-0201,Kauã Vitor Fonseca de Almeida,,,,,24
+contrato-aluno-0149,N5.895.555,aluno-0149,Giovanna Maria Marcelino da Silva,,,,,24
+contrato-aluno-0142,N5.895.556,aluno-0142,Gabriella Alessandro G Duque,,,,,24
+contrato-aluno-0385,N5.895.557,aluno-0385,Yasmin,,,,,24
+contrato-aluno-0070,N5.895.558,aluno-0070,Calebe Mota do Nascimento,,,,,24
+contrato-aluno-0046,N5.895.559,aluno-0046,Antonella Alves B Campos,,,,,24
+contrato-aluno-0353,N5.895.560,aluno-0353,Sophia Emannuelly,,,,,24
+contrato-aluno-0132,N5.895.561,aluno-0132,Evellyn Helena Lopes,,,,,24
+contrato-aluno-0024,N5.895.562,aluno-0024,Ana Julia Silva Noronha,,,,,24
+contrato-aluno-0104,N5.895.563,aluno-0104,Diovanna Gonçalves Canarole,,,,,24
+contrato-aluno-0009,N5.895.564,aluno-0009,Ana Beatriz dos Reis Roberto,,,,,24
+contrato-aluno-0387,N5.895.565,aluno-0387,Yasmin Almeida da Luz,,,,,24
+contrato-aluno-0020,N5.895.566,aluno-0020,Ana Julia Brandão Constancio,,,,,24
+contrato-aluno-0371,N5.895.567,aluno-0371,Thiago Lacerda Filho,,,,,24
+contrato-aluno-0257,N5.895.568,aluno-0257,Marcus Vinicius Rodriguês,,,,,24
+contrato-aluno-0137,N5.895.569,aluno-0137,Gabriela Nascimento,,,,,14
+contrato-aluno-0144,N5.895.570,aluno-0144,Gabriel Rodrigues de Oliveira Leal,,,,,24
+contrato-aluno-0334,N5.895.571,aluno-0334,Roberto da Silva Landim,,,,,24
+contrato-aluno-0256,N5.895.572,aluno-0256,Marcos Vinicius da Silva,,,,,24
+contrato-aluno-0282,N5.896.573,aluno-0282,Mateus de Oliveira Shinoda,,,,,24
+contrato-aluno-0361,N5.896.574,aluno-0361,Thales Teixeira Damaceno,,,,,24
+contrato-aluno-0288,N5.897.575,aluno-0288,Matheus Willian Rodrigues Oliveira,,,,,24
+contrato-aluno-0246,N5.897.576,aluno-0246,Luis Phelipe de Souza Raimundo,,,,,24
+contrato-aluno-0352,N5.897.577,aluno-0352,Simone Emanuelly V Evangelista,,,,,24
+contrato-aluno-0116,N5.897.578,aluno-0116,Emilly Evelyn da Silva Rosa,,,,,24
+contrato-aluno-0151,N5.897.579,aluno-0151,Guilherme Medelles,,,,,24
+contrato-aluno-0359,N5.897.580,aluno-0359,Teilon de Souza,,,,,24
+contrato-aluno-0050,N5.897.581,aluno-0050,Arthur Rodrigues,,,,,24
+contrato-aluno-0346,N5.897.582,aluno-0346,Samuel Rodrigues,,,,,24
+contrato-aluno-0044,N5.897.583,aluno-0044,Antonela Pinheiro,,,,,24
+contrato-aluno-0039,N5.897.584,aluno-0039,Anna Luiza Novaes,,,,,24
+contrato-aluno-0061,N5.897.585,aluno-0061,Breno Davi Diniz dos reis,,,,,24
+contrato-aluno-0327,N5.897.586,aluno-0327,Ramon Diniz Dos Reis,,,,,24
+contrato-aluno-0214,N5.897.587,aluno-0214,Lavinnea Vitoria,,,,,24
+contrato-aluno-0380,N5.897.588,aluno-0380,Walerrander Gonçalves Melo,,,,,24
+contrato-aluno-0223,N5.897.589,aluno-0223,Leticia da Silva Silveira,,,,,24
+contrato-aluno-0013,N5.897.590,aluno-0013,Ana Carolina de Oliveira Silva,,,,,24
+contrato-aluno-0131,N5.897.592,aluno-0131,Eulianny da Silva Rodrigues,,,,,24
+contrato-aluno-0063,N5.897.593,aluno-0063,Breno Diniz Costa,,,,,24
+contrato-aluno-0111,N5.897.594,aluno-0111,Emanuelle Gabrielle Pinto da Rocha,,,,,24
+contrato-aluno-0015,N5.897.595,aluno-0015,Ana Caroline Aparecida de Assis,,,,,24
+contrato-aluno-0105,N5.887.596,aluno-0105,Eloá Barros Teixeira,,,,,24
+contrato-aluno-0212,N5.897.597,aluno-0212,Lavinia Santos Lopes,,,,,24
+contrato-aluno-0372,N5.897.598,aluno-0372,Valeria Fernada Carvalho,,,,,24
+contrato-aluno-0296,N5.897.599,aluno-0296,Miguel Emerenciano,,,,,24
+contrato-aluno-0120,N5.897.600,aluno-0120,Emily Mendes Maciel,,,,,24
+contrato-aluno-0309,N5.897.601,aluno-0309,Natan Costa Otaviano,,,,,24
+contrato-aluno-0279,N5.897.602,aluno-0279,Maria Vitoria do Prado,,,,,24
+contrato-aluno-0068,N5.897.603,aluno-0068,Caio Valadares de Paulo,,,,,24
+contrato-aluno-0238,N5.897.604,aluno-0238,Luan de Oliveira Campos,,,,,24
+contrato-aluno-0229,N5.897.605,aluno-0229,Livia de Souza Carvalho,,,,,24
+contrato-aluno-0336,N5.897.606,aluno-0336,Rodrigo Ferreira Monteiro dos Santos,,,,,24
+contrato-aluno-0108,N5.897.607,aluno-0108,Eloa Sterce Figuereido Arantes,,,,,24
+contrato-aluno-0126,N5.897.608,aluno-0126,Enzo Pereira da Silva,,,,,24

@@ -44,6 +44,7 @@ import {
 import { openFrontCameraStream } from '../../utils/camera';
 import { generateQrCodeDataUrl } from '../../utils/qrCode';
 import { useResolvedMediaUrl } from '../../services/offlineStorage';
+import { resolveContractRenderedText } from '../../services/store';
 import { buildAuthHeaders } from '../../services/sessionToken';
 
 const PHOTO_AUTH_TEXT =
@@ -353,7 +354,7 @@ export const GuieSignModal: React.FC<Props> = ({
     installmentValue: contract.installmentValue,
     startDate: contract.startDate,
     endDate: contract.endDate,
-    renderedText: contract.renderedText,
+    renderedText: contract.renderedText || resolveContractRenderedText(contract),
     isLockedSigned: contract.isLockedSigned,
     signerName,
     signerCpf,
@@ -662,6 +663,7 @@ export const GuieSignModal: React.FC<Props> = ({
       ...contract,
       status: 'Assinado',
       isLockedSigned: true,
+      renderedText: contract.renderedText || resolveContractRenderedText(contract),
       signatureDataUrl: params.sigUrl,
       signedAt: params.completedAtVal,
       signedByName: signerName,
@@ -993,14 +995,17 @@ export const GuieSignModal: React.FC<Props> = ({
 
               <div className="bg-slate-100 border border-slate-300 rounded-2xl p-4 max-h-64 overflow-y-auto">
                 <div className="bg-white p-5 rounded-xl border border-slate-200 text-xs text-slate-800 leading-relaxed">
-                  {contract.renderedText ? (
-                    <div dangerouslySetInnerHTML={{ __html: contract.renderedText }} />
-                  ) : (
-                    <p>
-                      Contrato Nº {contract.contractNumber} referente ao curso {contract.courseName} ({contract.className}), no valor total de R${' '}
-                      {contract.totalAmount.toFixed(2)}.
-                    </p>
-                  )}
+                  {(() => {
+                    const html = contract.renderedText || resolveContractRenderedText(contract);
+                    return html ? (
+                      <div dangerouslySetInnerHTML={{ __html: html }} />
+                    ) : (
+                      <p>
+                        Contrato Nº {contract.contractNumber} referente ao curso {contract.courseName} ({contract.className}), no valor total de R${' '}
+                        {contract.totalAmount.toFixed(2)}.
+                      </p>
+                    );
+                  })()}
                 </div>
               </div>
 

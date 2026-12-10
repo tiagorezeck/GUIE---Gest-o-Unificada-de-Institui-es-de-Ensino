@@ -1,27 +1,38 @@
 import React, { useState } from 'react';
-import { Student, ClassItem, Billet } from '../../../types';
+import { Student, ClassItem, Billet, Contract, SchoolInfo } from '../../../types';
 import {
   Search,
-  Filter,
   Eye,
   Award,
   Edit,
   Trash2,
   UserPlus,
   Users,
-  ChevronDown,
   FileText,
-  AlertTriangle,
   CreditCard,
-  CheckCircle,
+  Hash,
+  Sliders,
+  X,
+  Save,
+  Sparkles,
+  FileCheck2,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { formatShortScheduleDays, sortClassesByWeekday } from '../../../utils/classSorting';
 import { ConfirmDialog } from '../../shared/ConfirmDialog';
+import {
+  detectSequenceFromExisting,
+  formatSequentialNumber,
+  previewNextEnrollmentNumber,
+} from '../../../services/store';
 
 interface Props {
   students: Student[];
   classes: ClassItem[];
   billets?: Billet[];
+  contracts?: Contract[];
+  schoolInfo?: SchoolInfo;
+  onUpdateSchoolInfo?: (info: Partial<SchoolInfo>) => void;
   onOpenStudentDetails: (student: Student) => void;
   onGenerateDeclaration: (student: Student) => void;
   onEditStudent: (student: Student) => void;
@@ -36,6 +47,9 @@ export const StudentsTab: React.FC<Props> = ({
   students,
   classes,
   billets = [],
+  contracts = [],
+  schoolInfo,
+  onUpdateSchoolInfo,
   onOpenStudentDetails,
   onGenerateDeclaration,
   onEditStudent,
@@ -49,6 +63,58 @@ export const StudentsTab: React.FC<Props> = ({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [classFilter, setClassFilter] = useState<string>('all');
   const [studentPendingDelete, setStudentPendingDelete] = useState<Student | null>(null);
+
+  // Sequência de numeração (matrículas e contratos futuros)
+  const [showSeqModal, setShowSeqModal] = useState(false);
+  const [seqEnrPrefix, setSeqEnrPrefix] = useState(schoolInfo?.enrollmentSeqPrefix || '');
+  const [seqEnrNext, setSeqEnrNext] = useState<number>(schoolInfo?.enrollmentSeqNext || 1);
+  const [seqEnrPadding, setSeqEnrPadding] = useState<number>(schoolInfo?.enrollmentSeqPadding ?? 4);
+  const [seqCtrPrefix, setSeqCtrPrefix] = useState(
+    schoolInfo?.contractSeqPrefix ?? `CTR-${new Date().getFullYear()}-`
+  );
+  const [seqCtrNext, setSeqCtrNext] = useState<number>(schoolInfo?.contractSeqNext || 1);
+  const [seqCtrPadding, setSeqCtrPadding] = useState<number>(schoolInfo?.contractSeqPadding ?? 4);
+
+  const openSequenceModal = () => {
+    const detectedEnr = detectSequenceFromExisting(students.map((s) => s.enrollmentNumber));
+    const detectedCtr = detectSequenceFromExisting(contracts.map((c) => c.contractNumber));
+
+    setSeqEnrPrefix(
+      schoolInfo?.enrollmentSeqPrefix !== undefined ? schoolInfo.enrollmentSeqPrefix : detectedEnr.prefix
+    );
+    setSeqEnrNext(schoolInfo?.enrollmentSeqNext || detectedEnr.nextNumber || 1);
+    setSeqEnrPadding(schoolInfo?.enrollmentSeqPadding ?? detectedEnr.padding ?? 4);
+
+    setSeqCtrPrefix(
+      schoolInfo?.contractSeqPrefix !== undefined
+        ? schoolInfo.contractSeqPrefix
+        : detectedCtr.prefix || `CTR-${new Date().getFullYear()}-`
+    );
+    setSeqCtrNext(schoolInfo?.contractSeqNext || detectedCtr.nextNumber || 1);
+    setSeqCtrPadding(schoolInfo?.contractSeqPadding ?? detectedCtr.padding ?? 4);
+    setShowSeqModal(true);
+  };
+
+  const handleSaveSequence = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateSchoolInfo) return;
+    onUpdateSchoolInfo({
+      enrollmentSeqPrefix: seqEnrPrefix,
+      enrollmentSeqNext: Math.max(1, Number(seqEnrNext) || 1),
+      enrollmentSeqPadding: Math.max(1, Math.min(10, Number(seqEnrPadding) || 4)),
+      contractSeqPrefix: seqCtrPrefix,
+      contractSeqNext: Math.max(1, Number(seqCtrNext) || 1),
+      contractSeqPadding: Math.max(1, Math.min(10, Number(seqCtrPadding) || 4)),
+    });
+    toast.success(
+      `Sequência salva! Próxima matrícula automática: ${formatSequentialNumber(
+        seqEnrPrefix,
+        seqEnrNext,
+        seqEnrPadding
+      )}`
+    );
+    setShowSeqModal(false);
+  };
 
   const today = new Date().toISOString().split('T')[0];
 
@@ -64,6 +130,7 @@ export const StudentsTab: React.FC<Props> = ({
     const matchesSearch =
       student.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       student.cpf.includes(searchTerm) ||
+      (student.enrollmentNumber || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
       (student.email || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
       student.className.toLowerCase().includes(searchTerm.toLowerCase());
 
@@ -108,13 +175,26 @@ export const StudentsTab: React.FC<Props> = ({
           </p>
         </div>
 
-        <button
-          onClick={onAddNewStudent}
-          className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center space-x-2 shadow-xs transition"
-        >
-          <UserPlus className="w-4 h-4" />
-          <span>Matricular Novo Aluno</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onUpdateSchoolInfo && (
+            <button
+              type="button"
+              onClick={openSequenceModal}
+              className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-xs font-semibold flex items-center space-x-2 transition"
+              title={`Próxima matrícula automática: ${previewNextEnrollmentNumber(schoolInfo, students)}`}
+            >
+              <Sliders className="w-4 h-4 text-indigo-600" />
+              <span>Sequência de Matrículas</span>
+            </button>
+          )}
+          <button
+            onClick={onAddNewStudent}
+            className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center space-x-2 shadow-xs transition"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>Matricular Novo Aluno</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter Row */}
@@ -123,7 +203,7 @@ export const StudentsTab: React.FC<Props> = ({
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
           <input
             type="text"
-            placeholder="Buscar por nome, CPF, turma ou e-mail..."
+            placeholder="Buscar por nome, matrícula, CPF, turma ou e-mail..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500"
@@ -153,11 +233,15 @@ export const StudentsTab: React.FC<Props> = ({
             className="w-full p-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
           >
             <option value="all">Todas as Turmas</option>
-            {classes.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.courseName})
-              </option>
-            ))}
+            {sortClassesByWeekday(classes).map((c) => {
+              const daysLabel = formatShortScheduleDays(c);
+              return (
+                <option key={c.id} value={c.id}>
+                  {daysLabel ? `${daysLabel} • ` : ''}
+                  {c.name} ({c.courseName})
+                </option>
+              );
+            })}
           </select>
         </div>
       </div>
@@ -187,6 +271,7 @@ export const StudentsTab: React.FC<Props> = ({
                 filteredStudents.map((student) => {
                   const overdueList = getStudentOverdueBillets(student.id);
                   const isOverdue = overdueList.length > 0;
+                  const studentContract = contracts.find((c) => c.studentId === student.id);
 
                   return (
                     <tr key={student.id} className="hover:bg-slate-50 transition">
@@ -206,9 +291,26 @@ export const StudentsTab: React.FC<Props> = ({
                             <p className="font-bold text-slate-900 text-sm">
                               {student.name}
                             </p>
-                            <p className="text-[11px] text-slate-500 font-mono">
-                              CPF: {student.cpf}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                              {student.enrollmentNumber && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono text-[10px] font-bold">
+                                  <Hash className="w-2.5 h-2.5" />
+                                  {student.enrollmentNumber}
+                                </span>
+                              )}
+                              <span className="text-[11px] text-slate-500 font-mono">
+                                CPF: {student.cpf}
+                              </span>
+                              {studentContract?.manualSigned && (
+                                <span
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold"
+                                  title={`Contrato nº ${studentContract.contractNumber} já assinado manualmente`}
+                                >
+                                  <FileCheck2 className="w-2.5 h-2.5" />
+                                  Ctr. {studentContract.contractNumber} (Manual)
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </td>
@@ -288,10 +390,22 @@ export const StudentsTab: React.FC<Props> = ({
                           </button>
                           <button
                             onClick={() => onOpenStudentContract?.(student)}
-                            className="p-1.5 bg-slate-100 hover:bg-blue-50 hover:text-blue-600 rounded-lg text-slate-600 transition"
-                            title="Contrato do Aluno"
+                            className={`p-1.5 rounded-lg transition ${
+                              studentContract?.manualSigned
+                                ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                : 'bg-slate-100 hover:bg-blue-50 hover:text-blue-600 text-slate-600'
+                            }`}
+                            title={
+                              studentContract?.manualSigned
+                                ? `Contrato nº ${studentContract.contractNumber} já assinado manualmente`
+                                : 'Contrato do Aluno'
+                            }
                           >
-                            <FileText className="w-4 h-4" />
+                            {studentContract?.manualSigned ? (
+                              <FileCheck2 className="w-4 h-4" />
+                            ) : (
+                              <FileText className="w-4 h-4" />
+                            )}
                           </button>
                           <button
                             onClick={() => onGenerateDeclaration(student)}
@@ -340,6 +454,179 @@ export const StudentsTab: React.FC<Props> = ({
         }}
         onCancel={() => setStudentPendingDelete(null)}
       />
+
+      {showSeqModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 my-8">
+            <div className="p-4 bg-slate-900 text-white flex justify-between items-center">
+              <div className="flex items-center gap-2">
+                <Sliders className="w-4 h-4 text-indigo-300" />
+                <h3 className="font-bold text-sm">Sequência Numérica (Matrículas & Contratos)</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSeqModal(false)}
+                className="text-slate-400 hover:text-white p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveSequence} className="p-6 space-y-5 text-xs">
+              <p className="text-slate-600 leading-relaxed">
+                Defina o padrão numeral que continuará automaticamente para os <strong>novos alunos</strong> após você concluir o lançamento dos alunos legados já matriculados.
+              </p>
+
+              {/* Matrícula Sequence */}
+              <div className="p-4 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-indigo-950 flex items-center gap-1.5">
+                    <Hash className="w-4 h-4 text-indigo-600" />
+                    Sequência de Matrículas
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const d = detectSequenceFromExisting(students.map((s) => s.enrollmentNumber));
+                      setSeqEnrPrefix(d.prefix);
+                      setSeqEnrNext(d.nextNumber);
+                      setSeqEnrPadding(d.padding);
+                      toast.info('Padrão detectado a partir das matrículas já cadastradas.');
+                    }}
+                    className="text-[11px] font-bold text-indigo-700 hover:underline flex items-center gap-1"
+                  >
+                    <Sparkles className="w-3 h-3" /> Detectar dos Lançados
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Prefixo (Opcional)</label>
+                    <input
+                      type="text"
+                      placeholder="Ex: MAT-2026-"
+                      value={seqEnrPrefix}
+                      onChange={(e) => setSeqEnrPrefix(e.target.value)}
+                      className="w-full border border-slate-300 bg-white rounded-lg p-2 font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Próximo Nº *</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={seqEnrNext}
+                      onChange={(e) => setSeqEnrNext(Number(e.target.value))}
+                      className="w-full border border-slate-300 bg-white rounded-lg p-2 font-mono font-bold outline-none focus:ring-2 focus:ring-indigo-500"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Qtd. Dígitos</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={seqEnrPadding}
+                      onChange={(e) => setSeqEnrPadding(Number(e.target.value))}
+                      className="w-full border border-slate-300 bg-white rounded-lg p-2 font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="text-[11px] bg-white px-3 py-2 rounded-lg border border-indigo-200 flex items-center justify-between">
+                  <span className="text-slate-600">Próxima matrícula automática gerada:</span>
+                  <strong className="font-mono text-indigo-800 text-xs">
+                    {formatSequentialNumber(seqEnrPrefix, seqEnrNext, seqEnrPadding)}
+                  </strong>
+                </div>
+              </div>
+
+              {/* Contrato Sequence */}
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                    <FileText className="w-4 h-4 text-slate-600" />
+                    Sequência de Contratos Novos
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const d = detectSequenceFromExisting(contracts.map((c) => c.contractNumber));
+                      if (d.prefix) setSeqCtrPrefix(d.prefix);
+                      setSeqCtrNext(d.nextNumber);
+                      setSeqCtrPadding(d.padding);
+                      toast.info('Padrão detectado a partir dos contratos já lançados.');
+                    }}
+                    className="text-[11px] font-bold text-indigo-700 hover:underline flex items-center gap-1"
+                  >
+                    <Sparkles className="w-3 h-3" /> Detectar dos Lançados
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Prefixo (Opcional)</label>
+                    <input
+                      type="text"
+                      placeholder="Ex: CTR-2026-"
+                      value={seqCtrPrefix}
+                      onChange={(e) => setSeqCtrPrefix(e.target.value)}
+                      className="w-full border border-slate-300 bg-white rounded-lg p-2 font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Próximo Nº *</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={seqCtrNext}
+                      onChange={(e) => setSeqCtrNext(Number(e.target.value))}
+                      className="w-full border border-slate-300 bg-white rounded-lg p-2 font-mono font-bold outline-none focus:ring-2 focus:ring-indigo-500"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Qtd. Dígitos</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={seqCtrPadding}
+                      onChange={(e) => setSeqCtrPadding(Number(e.target.value))}
+                      className="w-full border border-slate-300 bg-white rounded-lg p-2 font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="text-[11px] bg-white px-3 py-2 rounded-lg border border-slate-200 flex items-center justify-between">
+                  <span className="text-slate-600">Próximo contrato automático gerado:</span>
+                  <strong className="font-mono text-slate-900 text-xs">
+                    {formatSequentialNumber(seqCtrPrefix, seqCtrNext, seqCtrPadding)}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowSeqModal(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold flex items-center gap-1.5 shadow-xs"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Salvar Sequência</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

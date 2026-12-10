@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Colaborador, ColaboradorFuncao, PontoRecord, SchoolInfo } from '../../types';
+import { Colaborador, ColaboradorFuncao, Contract, Lead, PontoRecord, SchoolInfo } from '../../types';
 import {
   Printer,
   X,
@@ -24,6 +24,8 @@ import { formatCurrencyBRL } from '../../utils/masks';
 interface ReciboDocenteModalProps {
   colaborador: Colaborador;
   pontos: PontoRecord[];
+  contracts?: Contract[];
+  leads?: Lead[];
   schoolInfo: SchoolInfo;
   mesAno: string; // YYYY-MM
   onClose: () => void;
@@ -32,6 +34,8 @@ interface ReciboDocenteModalProps {
 export const ReciboDocenteModal: React.FC<ReciboDocenteModalProps> = ({
   colaborador,
   pontos,
+  contracts = [],
+  leads = [],
   schoolInfo,
   mesAno,
   onClose,
@@ -49,8 +53,13 @@ export const ReciboDocenteModal: React.FC<ReciboDocenteModalProps> = ({
 
   // Cálculo separado por função + unificado (sem contagem dupla de pontos)
   const resumo = useMemo(
-    () => computeColaboradorMonthlyRemuneration(colaborador, pontosDoPeriodo),
-    [colaborador, pontosDoPeriodo]
+    () =>
+      computeColaboradorMonthlyRemuneration(colaborador, pontosDoPeriodo, {
+        contracts,
+        leads,
+        mesAno,
+      }),
+    [colaborador, pontosDoPeriodo, contracts, leads, mesAno]
   );
 
   const pontoEnabled = isColaboradorPontoEnabled(colaborador);
@@ -482,7 +491,9 @@ export const ReciboDocenteModal: React.FC<ReciboDocenteModalProps> = ({
             <div className="px-4 py-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-center gap-2 print:bg-white print:border-black print:text-black">
               <ShieldOff className="w-4 h-4 text-slate-400 shrink-0 print:text-black" />
               <span>
-                Remuneração composta por parcelas fixas / pró-labore — não há apontamentos de hora-aula para este fechamento.
+                {resumo.totalVariavel > 0
+                  ? 'Composição comercial / variável apurada no fechamento conforme tabela acima.'
+                  : 'Remuneração composta por parcelas fixas / pró-labore — não há apontamentos de hora-aula para este fechamento.'}
               </span>
             </div>
           )}

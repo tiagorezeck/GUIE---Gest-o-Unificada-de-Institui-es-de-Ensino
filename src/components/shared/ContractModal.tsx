@@ -4,6 +4,7 @@ import { X, Printer, FileText, CheckCircle, Clock, ShieldCheck, PenTool, Downloa
 import { DigitalSignaturePad } from './DigitalSignaturePad';
 import { generateContractPdf, triggerBlobDownload } from '../../utils/guieSignPdf';
 import { useResolvedMediaUrl } from '../../services/offlineStorage';
+import { resolveContractRenderedText } from '../../services/store';
 
 interface Props {
   contract: Contract | null;
@@ -25,18 +26,8 @@ export const ContractModal: React.FC<Props> = ({
     (schoolInfo.logoUrl && !schoolInfo.logoUrl.startsWith('offline-media://') ? schoolInfo.logoUrl : '');
 
   const displayRenderedHtml = useMemo(() => {
-    const raw = contract?.renderedText || '';
-    if (!raw || contract?.isLockedSigned || !effectiveLogoUrl || raw.includes('data-school-logo="true"')) {
-      return raw;
-    }
-    if (raw.includes('data-contract-header="v2"')) {
-      return raw.replace(
-        /<div class="w-16 h-16 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-800 flex items-center justify-center font-black text-lg tracking-tight">[^<]*<\/div>/,
-        `<div class="w-20 h-20 rounded-xl border border-slate-200 bg-white p-1.5 flex items-center justify-center shadow-2xs"><img data-school-logo="true" src="${effectiveLogoUrl}" alt="Logo da Instituição" class="max-h-full max-w-full object-contain" /></div>`
-      );
-    }
-    return raw;
-  }, [contract?.renderedText, contract?.isLockedSigned, effectiveLogoUrl]);
+    return resolveContractRenderedText(contract, { resolvedLogoUrl: effectiveLogoUrl });
+  }, [contract, effectiveLogoUrl]);
 
   if (!contract) return null;
 
@@ -147,7 +138,7 @@ export const ContractModal: React.FC<Props> = ({
 
         {/* Printable Contract Legal Document */}
         <div className="printable-area p-8 max-h-[70vh] overflow-y-auto text-slate-800 space-y-6 text-xs leading-relaxed">
-          {!contract.renderedText?.includes('data-ficha-matricula="true"') && (
+          {!displayRenderedHtml?.includes('data-ficha-matricula="true"') && (
             <>
               {/* Institution Header */}
               <div className="border border-slate-300 rounded-2xl overflow-hidden bg-white">

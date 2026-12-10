@@ -59,6 +59,7 @@ export const INITIAL_COURSES: Course[] = [
     monthlyFee: 280,
     durationMonths: 12,
     description: 'Desenvolvimento das 4 habilidades (listening, speaking, reading, writing) com foco em conversação desde a primeira aula.',
+    modules: ['Book 1 - Starter', 'Book 2 - Elementary', 'Conversação A1', 'Grammar Essentials A2'],
   },
   {
     id: 'course-2',
@@ -68,6 +69,7 @@ export const INITIAL_COURSES: Course[] = [
     monthlyFee: 320,
     durationMonths: 12,
     description: 'Consolidação gramatical, vocabulário para viagens, trabalho e certificações internacionais como Cambridge e TOEFL.',
+    modules: ['Book 3 - Pre-Intermediate', 'Book 4 - Intermediate B1', 'Upper-Intermediate B2', 'Preparatório TOEFL / Cambridge'],
   },
   {
     id: 'course-3',
@@ -77,6 +79,7 @@ export const INITIAL_COURSES: Course[] = [
     monthlyFee: 360,
     durationMonths: 10,
     description: 'Fluência corporativa, apresentações profissionais, redação executiva e debates de nível nativo.',
+    modules: ['Business Communication', 'Executive Presentations', 'Fluency & Debates C1'],
   },
   {
     id: 'course-4',
@@ -86,6 +89,7 @@ export const INITIAL_COURSES: Course[] = [
     monthlyFee: 260,
     durationMonths: 10,
     description: 'Imersão cultural na língua espanhola com preparação para exames DELE e viagens pela América Latina e Espanha.',
+    modules: ['Español Inicial A1', 'Español Prático A2', 'Conversación B1'],
   },
   {
     id: 'course-5',
@@ -95,6 +99,7 @@ export const INITIAL_COURSES: Course[] = [
     monthlyFee: 220,
     durationMonths: 6,
     description: 'Pacote Office, automação no trabalho, uso seguro de inteligência artificial e ferramentas de produtividade moderna.',
+    modules: ['Windows & Internet', 'Word & Documentos', 'Excel Essencial', 'PowerPoint & Apresentações', 'Corel Draw', 'Produtividade com IA'],
   },
 ];
 

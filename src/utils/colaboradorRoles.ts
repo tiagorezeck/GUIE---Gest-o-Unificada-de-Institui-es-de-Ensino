@@ -2,11 +2,14 @@ import {
   CargoRH,
   Colaborador,
   ColaboradorFuncao,
+  Contract,
+  Lead,
   PontoRecord,
   RemuneracaoTipo,
   UserProfile,
 } from '../types';
 import { mapColaboradorRoleToAuthRole } from './passwordHelper';
+import { formatCurrencyBRL } from './masks';
 
 export interface ColaboradorRoleCatalogItem {
   role: Colaborador['role'];
@@ -58,7 +61,7 @@ export const COLABORADOR_ROLE_CATALOG: ColaboradorRoleCatalogItem[] = [
     shortLabel: 'Comercial',
     defaultDepartment: 'Comercial',
     defaultContract: 'CLT',
-    defaultRemunerationType: 'comissao',
+    defaultRemunerationType: 'fixo_comissao',
     badgeClass: 'bg-sky-100 text-sky-800 border-sky-200',
     description: 'Leads, CRM, visitas, matrículas e metas de vendas.',
   },
@@ -149,7 +152,9 @@ export const REMUNERACAO_TIPO_LABELS: Record<RemuneracaoTipo, { label: string; s
   pro_labore: { label: 'Pró-Labore / Retirada', short: 'Pró-Labore', unit: '/mês' },
   hora: { label: 'Por Hora / Hora-Aula', short: 'Hora', unit: '/h' },
   diaria: { label: 'Por Diária / Evento', short: 'Diária', unit: '/dia' },
-  comissao: { label: 'Comissão / Bônus Fixo', short: 'Comissão', unit: '/mês' },
+  comissao: { label: 'Somente Comissão / Bônus', short: 'Comissão', unit: '/mês' },
+  fixo_comissao: { label: 'Fixo + Comissão (% sobre vendas)', short: 'Fixo + %', unit: '/mês' },
+  fixo_fechamento: { label: 'Fixo + Fechamento (por matrícula)', short: 'Fixo + Matr.', unit: '/mês' },
 };
 
 const ROLE_PRIORITY: Record<UserProfile['role'], number> = {
@@ -281,6 +286,15 @@ export function createDefaultFuncao(
     contractType: overrides?.contractType || cat.defaultContract,
     remunerationType: overrides?.remunerationType || cat.defaultRemunerationType,
     amount: typeof overrides?.amount === 'number' && Number.isFinite(overrides.amount) ? Math.max(0, overrides.amount) : 0,
+    commissionPercent:
+      overrides?.commissionPercent !== undefined && Number.isFinite(Number(overrides.commissionPercent))
+        ? Math.max(0, Number(overrides.commissionPercent))
+        : undefined,
+    closingBonusPerEnrollment:
+      overrides?.closingBonusPerEnrollment !== undefined &&
+      Number.isFinite(Number(overrides.closingBonusPerEnrollment))
+        ? Math.max(0, Number(overrides.closingBonusPerEnrollment))
+        : undefined,
     expectedUnits: overrides?.expectedUnits,
     notes: overrides?.notes,
   };
@@ -296,6 +310,15 @@ export function getColaboradorFunctions(colab: Colaborador): ColaboradorFuncao[]
       ...f,
       id: f.id || `fn-${colab.id}-${idx}`,
       amount: Number.isFinite(Number(f.amount)) ? Math.max(0, Number(f.amount)) : 0,
+      commissionPercent:
+        f.commissionPercent !== undefined && Number.isFinite(Number(f.commissionPercent))
+          ? Math.max(0, Number(f.commissionPercent))
+          : undefined,
+      closingBonusPerEnrollment:
+        f.closingBonusPerEnrollment !== undefined &&
+        Number.isFinite(Number(f.closingBonusPerEnrollment))
+          ? Math.max(0, Number(f.closingBonusPerEnrollment))
+          : undefined,
       expectedUnits:
         f.expectedUnits !== undefined && Number.isFinite(Number(f.expectedUnits))
           ? Math.max(0, Number(f.expectedUnits))
@@ -425,6 +448,8 @@ export interface FuncaoRemuneracaoCalculada {
   minutosDesconto: number;
   minutosLiquidos: number;
   horasLiquidas: number;
+  fixedPart: number;
+  variablePart: number;
   gross: number;
   discount: number;
   net: number;
@@ -434,9 +459,9 @@ export interface FuncaoRemuneracaoCalculada {
 
 export interface ColaboradorRemuneracaoResumo {
   items: FuncaoRemuneracaoCalculada[];
-  totalFixo: number; // mensal + comissao fixa
+  totalFixo: number; // parcelas fixas mensais (mensal + parte fixa de fixo_comissao / fixo_fechamento)
   totalProLabore: number; // pro_labore
-  totalVariavel: number; // hora + diaria
+  totalVariavel: number; // hora + diaria + comissoes + fechamento por matricula
   totalBruto: number;
   totalDescontos: number;
   totalUnificado: number; // exact total to pay in the period
@@ -449,16 +474,157 @@ export interface ColaboradorRemuneracaoResumo {
   hasHourlyOrDaily: boolean;
 }
 
+export interface ClosingCommercialContext {
+  contracts?: Contract[];
+  leads?: Lead[];
+  mesAno?: string;
+}
+
+function normalizeSellerCompare(value?: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function computeCommercialMetricsForColab(
+  colabName: string,
+  colabId: string | undefined,
+  closingContext?: ClosingCommercialContext
+): { salesTotal: number; closedEnrollments: number } {
+  if (!closingContext) return { salesTotal: 0, closedEnrollments: 0 };
+  const target = normalizeSellerCompare(colabName);
+  if (!target && !colabId) return { salesTotal: 0, closedEnrollments: 0 };
+  const mesAno = closingContext.mesAno || '';
+
+  const splitMatchesColab = (split: { colaboradorId?: string; name?: string }) => {
+    if (colabId && split.colaboradorId && split.colaboradorId === colabId) return true;
+    return Boolean(target && normalizeSellerCompare(split.name) === target);
+  };
+
+  let salesTotalAcc = 0;
+  const countedKeys = new Set<string>();
+  const enrollmentWeights = new Map<string, number>();
+
+  (closingContext.contracts || []).forEach((c) => {
+    if (!c || c.status === 'Cancelado') return;
+    if (mesAno && !(c.startDate || '').startsWith(mesAno)) return;
+
+    const totalAmt = Number.isFinite(Number(c.totalAmount)) ? Number(c.totalAmount) : 0;
+    const key = c.studentId ? `st:${c.studentId}` : `ctr:${c.id}`;
+
+    if (c.saleSplits && c.saleSplits.length > 0) {
+      const matchedSplits = c.saleSplits.filter(splitMatchesColab);
+      if (matchedSplits.length === 0) return;
+
+      let amtForColab = 0;
+      let weightForColab = 0;
+      matchedSplits.forEach((sp) => {
+        const computedAmt =
+          typeof sp.computedAmount === 'number'
+            ? sp.computedAmount
+            : sp.shareType === 'amount'
+            ? Number(sp.value || 0)
+            : (totalAmt * Number(sp.value || 0)) / 100;
+        const computedPct =
+          typeof sp.computedPercent === 'number'
+            ? sp.computedPercent
+            : sp.shareType === 'percent'
+            ? Number(sp.value || 0)
+            : totalAmt > 0
+            ? (computedAmt / totalAmt) * 100
+            : 100 / c.saleSplits!.length;
+
+        amtForColab += Number.isFinite(computedAmt) ? computedAmt : 0;
+        weightForColab += Number.isFinite(computedPct) ? computedPct / 100 : 0;
+      });
+
+      salesTotalAcc += amtForColab;
+      countedKeys.add(key);
+      if (c.leadId) countedKeys.add(`lead:${c.leadId}`);
+      enrollmentWeights.set(key, Math.min(1, weightForColab));
+    } else if (target && normalizeSellerCompare(c.sellerName) === target) {
+      salesTotalAcc += totalAmt;
+      countedKeys.add(key);
+      if (c.leadId) countedKeys.add(`lead:${c.leadId}`);
+      enrollmentWeights.set(key, 1);
+    }
+  });
+
+  (closingContext.leads || []).forEach((l) => {
+    if (!l) return;
+    if (l.stage !== 'matriculado' && !l.convertedStudentId) return;
+    const refDate = l.closedAt || l.createdAt || '';
+    if (mesAno && !refDate.startsWith(mesAno)) return;
+
+    const studentKey = l.convertedStudentId ? `st:${l.convertedStudentId}` : `lead:${l.id}`;
+    if (countedKeys.has(studentKey) || countedKeys.has(`lead:${l.id}`)) return;
+
+    const leadVal = Number.isFinite(Number(l.closedValue))
+      ? Number(l.closedValue)
+      : Number(l.estimatedValue || 0);
+
+    if (l.closingSplits && l.closingSplits.length > 0) {
+      const matchedSplits = l.closingSplits.filter(splitMatchesColab);
+      if (matchedSplits.length === 0) return;
+
+      let amtForColab = 0;
+      let weightForColab = 0;
+      matchedSplits.forEach((sp) => {
+        const computedAmt =
+          typeof sp.computedAmount === 'number'
+            ? sp.computedAmount
+            : sp.shareType === 'amount'
+            ? Number(sp.value || 0)
+            : (leadVal * Number(sp.value || 0)) / 100;
+        const computedPct =
+          typeof sp.computedPercent === 'number'
+            ? sp.computedPercent
+            : sp.shareType === 'percent'
+            ? Number(sp.value || 0)
+            : leadVal > 0
+            ? (computedAmt / leadVal) * 100
+            : 100 / l.closingSplits!.length;
+
+        amtForColab += Number.isFinite(computedAmt) ? computedAmt : 0;
+        weightForColab += Number.isFinite(computedPct) ? computedPct / 100 : 0;
+      });
+
+      salesTotalAcc += amtForColab;
+      countedKeys.add(studentKey);
+      enrollmentWeights.set(studentKey, Math.min(1, weightForColab));
+    } else if (target && normalizeSellerCompare(l.assignedTo) === target) {
+      salesTotalAcc += leadVal;
+      countedKeys.add(studentKey);
+      enrollmentWeights.set(studentKey, 1);
+    }
+  });
+
+  const closedEnrollments = Number(
+    Array.from(enrollmentWeights.values())
+      .reduce((acc, w) => acc + w, 0)
+      .toFixed(2)
+  );
+
+  return {
+    salesTotal: Number(salesTotalAcc.toFixed(2)),
+    closedEnrollments,
+  };
+}
+
 /**
  * Computes separate monthly remuneration per accumulated function AND unified total,
  * ensuring each PontoRecord is counted AT MOST ONCE (never double-counted).
  */
 export function computeColaboradorMonthlyRemuneration(
   colab: Colaborador,
-  pontosDoMes: PontoRecord[]
+  pontosDoMes: PontoRecord[],
+  closingContext?: ClosingCommercialContext
 ): ColaboradorRemuneracaoResumo {
   const funcoes = getColaboradorFunctions(colab);
   const hourlyFns = funcoes.filter((f) => f.remunerationType === 'hora');
+  const commercialMetrics = computeCommercialMetricsForColab(colab.name, colab.id, closingContext);
 
   // Assign each ponto record to a single hourly function (explicit funcaoId first,
   // then aula_turma -> professor/instrutor, otherwise first hourly function).
@@ -492,27 +658,139 @@ export function computeColaboradorMonthlyRemuneration(
     const assigned = pontosByFuncaoId.get(fn.id) || [];
     const amount = Number.isFinite(Number(fn.amount)) ? Math.max(0, Number(fn.amount)) : 0;
 
-    if (fn.remunerationType === 'mensal' || fn.remunerationType === 'pro_labore' || fn.remunerationType === 'comissao') {
+    if (fn.remunerationType === 'mensal' || fn.remunerationType === 'pro_labore') {
       const val = Number(amount.toFixed(2));
       return {
         funcao: fn,
         typeLabel: typeMeta.short,
-        unitsLabel:
-          fn.remunerationType === 'pro_labore'
-            ? 'Retirada mensal'
-            : fn.remunerationType === 'comissao'
-            ? 'Fixo / previsto'
-            : 'Fixo mensal',
+        unitsLabel: fn.remunerationType === 'pro_labore' ? 'Retirada mensal' : 'Fixo mensal',
         pontosCount: 0,
         minutosBrutos: 0,
         minutosDesconto: 0,
         minutosLiquidos: 0,
         horasLiquidas: 0,
+        fixedPart: fn.remunerationType === 'mensal' ? val : 0,
+        variablePart: 0,
         gross: val,
         discount: 0,
         net: val,
         estimatedMonthly: val,
-        isVariable: fn.remunerationType === 'comissao',
+        isVariable: false,
+      };
+    }
+
+    if (fn.remunerationType === 'comissao') {
+      const pct = Math.max(0, Number(fn.commissionPercent || 0));
+      const salesCommission =
+        pct > 0 && commercialMetrics.salesTotal > 0
+          ? Number(((commercialMetrics.salesTotal * pct) / 100).toFixed(2))
+          : 0;
+      const val = Number((amount + salesCommission).toFixed(2));
+      const expectedSales = fn.expectedUnits && fn.expectedUnits > 0 ? fn.expectedUnits : 0;
+      const estimatedMonthly = Number(
+        (
+          amount +
+          (salesCommission > 0 ? salesCommission : (expectedSales * pct) / 100)
+        ).toFixed(2)
+      );
+      return {
+        funcao: fn,
+        typeLabel: typeMeta.short,
+        unitsLabel:
+          pct > 0
+            ? commercialMetrics.salesTotal > 0
+              ? `${pct}% s/ ${formatCurrencyBRL(commercialMetrics.salesTotal)}${amount > 0 ? ` + bônus ${formatCurrencyBRL(amount)}` : ''}`
+              : `${pct}% sobre vendas${amount > 0 ? ` + bônus ${formatCurrencyBRL(amount)}` : ''}`
+            : 'Comissão / bônus previsto',
+        pontosCount: 0,
+        minutosBrutos: 0,
+        minutosDesconto: 0,
+        minutosLiquidos: 0,
+        horasLiquidas: 0,
+        fixedPart: 0,
+        variablePart: val,
+        gross: val,
+        discount: 0,
+        net: val,
+        estimatedMonthly,
+        isVariable: true,
+      };
+    }
+
+    if (fn.remunerationType === 'fixo_comissao') {
+      const fixedVal = Number(amount.toFixed(2));
+      const pct = Math.max(0, Number(fn.commissionPercent || 0));
+      const salesTotal = commercialMetrics.salesTotal;
+      const commissionVal =
+        pct > 0 && salesTotal > 0 ? Number(((salesTotal * pct) / 100).toFixed(2)) : 0;
+      const net = Number((fixedVal + commissionVal).toFixed(2));
+      const expectedSales = fn.expectedUnits && fn.expectedUnits > 0 ? fn.expectedUnits : 0;
+      const estimatedMonthly = Number(
+        (
+          fixedVal +
+          (commissionVal > 0 ? commissionVal : (expectedSales * pct) / 100)
+        ).toFixed(2)
+      );
+
+      return {
+        funcao: fn,
+        typeLabel: typeMeta.short,
+        unitsLabel:
+          salesTotal > 0
+            ? `Fixo ${formatCurrencyBRL(fixedVal)} + ${pct}% s/ ${formatCurrencyBRL(salesTotal)} (${commercialMetrics.closedEnrollments} matr.)`
+            : expectedSales > 0
+            ? `Fixo ${formatCurrencyBRL(fixedVal)} + ${pct}% (prev. s/ ${formatCurrencyBRL(expectedSales)})`
+            : `Fixo ${formatCurrencyBRL(fixedVal)} + ${pct}% de comissão`,
+        pontosCount: 0,
+        minutosBrutos: 0,
+        minutosDesconto: 0,
+        minutosLiquidos: 0,
+        horasLiquidas: 0,
+        fixedPart: fixedVal,
+        variablePart: commissionVal,
+        gross: net,
+        discount: 0,
+        net,
+        estimatedMonthly,
+        isVariable: true,
+      };
+    }
+
+    if (fn.remunerationType === 'fixo_fechamento') {
+      const fixedVal = Number(amount.toFixed(2));
+      const bonusPerEnrollment = Math.max(0, Number(fn.closingBonusPerEnrollment || 0));
+      const closedCount = closingContext ? commercialMetrics.closedEnrollments : 0;
+      const closingEarnings = Number((closedCount * bonusPerEnrollment).toFixed(2));
+      const net = Number((fixedVal + closingEarnings).toFixed(2));
+      const expectedClosings = fn.expectedUnits && fn.expectedUnits > 0 ? fn.expectedUnits : 0;
+      const estimatedMonthly = Number(
+        (
+          fixedVal +
+          (closedCount > 0 ? closingEarnings : expectedClosings * bonusPerEnrollment)
+        ).toFixed(2)
+      );
+
+      return {
+        funcao: fn,
+        typeLabel: typeMeta.short,
+        unitsLabel:
+          closedCount > 0
+            ? `Fixo ${formatCurrencyBRL(fixedVal)} + ${closedCount} matr. × ${formatCurrencyBRL(bonusPerEnrollment)}`
+            : expectedClosings > 0
+            ? `Fixo ${formatCurrencyBRL(fixedVal)} + ${formatCurrencyBRL(bonusPerEnrollment)}/matr. (prev. ${expectedClosings})`
+            : `Fixo ${formatCurrencyBRL(fixedVal)} + ${formatCurrencyBRL(bonusPerEnrollment)}/matrícula fechada`,
+        pontosCount: 0,
+        minutosBrutos: 0,
+        minutosDesconto: 0,
+        minutosLiquidos: 0,
+        horasLiquidas: 0,
+        fixedPart: fixedVal,
+        variablePart: closingEarnings,
+        gross: net,
+        discount: 0,
+        net,
+        estimatedMonthly,
+        isVariable: true,
       };
     }
 
@@ -537,6 +815,8 @@ export function computeColaboradorMonthlyRemuneration(
         horasLiquidas: Number(
           (assigned.reduce((s, p) => s + p.durationMinutes, 0) / 60).toFixed(2)
         ),
+        fixedPart: 0,
+        variablePart: net,
         gross: net,
         discount: 0,
         net,
@@ -570,6 +850,8 @@ export function computeColaboradorMonthlyRemuneration(
       minutosDesconto: minDesc,
       minutosLiquidos: minLiq,
       horasLiquidas: hrsLiq,
+      fixedPart: 0,
+      variablePart: net,
       gross,
       discount,
       net,
@@ -578,29 +860,14 @@ export function computeColaboradorMonthlyRemuneration(
     };
   });
 
-  const totalFixo = Number(
-    items
-      .filter((i) => i.funcao.remunerationType === 'mensal')
-      .reduce((s, i) => s + i.net, 0)
-      .toFixed(2)
-  );
+  const totalFixo = Number(items.reduce((s, i) => s + i.fixedPart, 0).toFixed(2));
   const totalProLabore = Number(
     items
       .filter((i) => i.funcao.remunerationType === 'pro_labore')
       .reduce((s, i) => s + i.net, 0)
       .toFixed(2)
   );
-  const totalVariavel = Number(
-    items
-      .filter(
-        (i) =>
-          i.funcao.remunerationType === 'hora' ||
-          i.funcao.remunerationType === 'diaria' ||
-          i.funcao.remunerationType === 'comissao'
-      )
-      .reduce((s, i) => s + i.net, 0)
-      .toFixed(2)
-  );
+  const totalVariavel = Number(items.reduce((s, i) => s + i.variablePart, 0).toFixed(2));
   const totalBruto = Number(items.reduce((s, i) => s + i.gross, 0).toFixed(2));
   const totalDescontos = Number(items.reduce((s, i) => s + i.discount, 0).toFixed(2));
   const totalUnificado = Number(items.reduce((s, i) => s + i.net, 0).toFixed(2));
