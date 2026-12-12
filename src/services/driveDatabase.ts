@@ -138,6 +138,7 @@ export function buildDriveDownloadUrl(urlOrId?: string): string | null {
 const CONFIG_KEY = 'guie_drive_engine_config_v2';
 const LEGACY_URL_KEY = 'sistema_escolar_apps_script_url';
 const SAVED_DRIVES_KEY = 'sistema_escolar_saved_drives_v1';
+const LAST_RUNTIME_ENV_URL_KEY = 'guie_last_runtime_env_url_v1';
 
 let runtimeConfigState: RuntimeServerConfig = {
   webappUrl: normalizeGasUrl(GLOBAL_GAS_CONFIG.WEBAPP_URL),
@@ -156,6 +157,14 @@ function notifyConfigListeners() {
 
 function notifyRuntimeListeners() {
   runtimeListeners.forEach((cb) => cb());
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (ev) => {
+    if (ev.key === CONFIG_KEY || ev.key === LEGACY_URL_KEY) {
+      notifyConfigListeners();
+    }
+  });
 }
 
 export function normalizeGasUrl(rawUrl: string): string {
@@ -235,11 +244,40 @@ export async function hydrateRuntimeConfig(): Promise<RuntimeServerConfig> {
     if (res.ok) {
       const json = await res.json();
       const serverUrl = normalizeGasUrl(json.webappUrl || '');
+      const nextSource: RuntimeServerConfig['source'] = serverUrl
+        ? json.source || 'env'
+        : GLOBAL_GAS_CONFIG.WEBAPP_URL
+        ? 'global'
+        : 'none';
+
+      if (serverUrl && typeof localStorage !== 'undefined') {
+        try {
+          const prevRuntimeUrl = normalizeGasUrl(localStorage.getItem(LAST_RUNTIME_ENV_URL_KEY) || '');
+          localStorage.setItem(LAST_RUNTIME_ENV_URL_KEY, serverUrl);
+          if (prevRuntimeUrl && prevRuntimeUrl !== serverUrl) {
+            const rawSaved = localStorage.getItem(CONFIG_KEY);
+            const parsedSaved = rawSaved ? JSON.parse(rawSaved) : null;
+            const localSavedUrl = normalizeGasUrl(
+              parsedSaved?.webappUrl || localStorage.getItem(LEGACY_URL_KEY) || ''
+            );
+            // If Vercel's GAS_WEBAPP_URL was updated to a new database link and this browser was still on the old server URL, switch cleanly
+            if (!localSavedUrl || localSavedUrl === prevRuntimeUrl) {
+              saveDriveConfig({
+                webappUrl: serverUrl,
+                syncStatus: 'disconnected',
+              });
+            }
+          }
+        } catch {
+          // ignore localStorage errors
+        }
+      }
+
       runtimeConfigState = {
         webappUrl: serverUrl || normalizeGasUrl(GLOBAL_GAS_CONFIG.WEBAPP_URL),
         hasToken: Boolean(json.hasToken || GLOBAL_GAS_CONFIG.API_TOKEN),
         autoSync: json.autoSync !== false,
-        source: serverUrl ? (json.source || 'env') : (GLOBAL_GAS_CONFIG.WEBAPP_URL ? 'global' : 'none'),
+        source: nextSource,
         hydrated: true,
       };
       notifyRuntimeListeners();

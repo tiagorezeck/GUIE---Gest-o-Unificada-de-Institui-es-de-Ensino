@@ -739,13 +739,14 @@ function writeLocalAuthFile(data: AuthStoreData) {
   }
 }
 
-function resolveDriveUrl(candidate?: string): string {
+function resolveDriveUrl(candidate?: string, preferCandidate = false): string {
   const effective = resolveEffectiveServerConfig();
-  if (effective.webappUrl) return effective.webappUrl;
-  if (candidate) {
-    const check = validateGasUrl(candidate);
-    if (check.valid) return check.normalizedUrl;
+  const checkedCandidate = candidate ? validateGasUrl(candidate) : null;
+  if (preferCandidate && checkedCandidate?.valid) {
+    return checkedCandidate.normalizedUrl;
   }
+  if (effective.webappUrl) return effective.webappUrl;
+  if (checkedCandidate?.valid) return checkedCandidate.normalizedUrl;
   return '';
 }
 
@@ -826,15 +827,23 @@ function mergeInviteArrays(primary: StoredInviteLink[], secondary: StoredInviteL
 async function loadAuthState(options?: {
   targetUrl?: string;
   preferCache?: boolean;
+  preferCandidate?: boolean;
 }): Promise<{
   store: AuthStoreData;
   driveDbSnapshot: Record<string, any> | null;
   driveUrl: string;
 }> {
   const local = readLocalAuthFile();
-  const driveUrl = resolveDriveUrl(options?.targetUrl);
+  const driveUrl = resolveDriveUrl(options?.targetUrl, Boolean(options?.preferCandidate));
+  const cachedDriveUrl = String(g.__learnupAuthStoreDriveUrl || '');
+  const urlChanged = Boolean(driveUrl && cachedDriveUrl && cachedDriveUrl !== driveUrl);
 
-  if (!driveUrl || (options?.preferCache && (local.userAccounts.length > 0 || Object.keys(local.credentials).length > 0))) {
+  if (
+    !driveUrl ||
+    (!urlChanged &&
+      options?.preferCache &&
+      (local.userAccounts.length > 0 || Object.keys(local.credentials).length > 0))
+  ) {
     return { store: local, driveDbSnapshot: null, driveUrl };
   }
 
@@ -943,6 +952,7 @@ async function loadAuthState(options?: {
     };
 
     writeLocalAuthFile(merged);
+    g.__learnupAuthStoreDriveUrl = driveUrl;
     return { store: merged, driveDbSnapshot: driveData, driveUrl };
   } catch {
     return { store: local, driveDbSnapshot: null, driveUrl };
@@ -2458,7 +2468,10 @@ export default async function handler(req: any, res: any) {
       return res.status(401).json({ status: 'unauthorized', message: 'Sessão expirada.' });
     }
 
-    const { store, driveDbSnapshot, driveUrl } = await loadAuthState({ targetUrl });
+    const { store, driveDbSnapshot, driveUrl } = await loadAuthState({
+      targetUrl,
+      preferCandidate: claims.role === 'master',
+    });
     const actor = store.userAccounts.find((u) => u.id === claims.sub);
     if (!actor || actor.status !== 'ativo') {
       return res.status(401).json({

@@ -45,7 +45,14 @@ export const DirectDeviceLinkPanel: React.FC<DirectDeviceLinkPanelProps> = ({
     | 'cadastro'
     | 'dados'
   >('app');
-  const [embedGasInLink, setEmbedGasInLink] = useState<boolean>(() => runtimeInfo.source === 'none');
+  const [embedGasInLink, setEmbedGasInLink] = useState<boolean>(
+    () => runtimeInfo.source === 'none' || (Boolean(effectiveUrl) && effectiveUrl !== runtimeInfo.webappUrl)
+  );
+  useEffect(() => {
+    if (effectiveUrl && effectiveUrl !== runtimeInfo.webappUrl) {
+      setEmbedGasInLink(true);
+    }
+  }, [effectiveUrl, runtimeInfo.webappUrl]);
   const [showQr, setShowQr] = useState(true);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);

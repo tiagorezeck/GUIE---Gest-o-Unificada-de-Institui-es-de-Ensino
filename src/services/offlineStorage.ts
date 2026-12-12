@@ -114,16 +114,38 @@ export interface OfflineStorageStatus {
 }
 
 const IDB_NAME = 'sistema_escolar_offline_db';
-const IDB_VERSION = 2;
+const IDB_VERSION = 3;
 const STORE_HANDLES = 'handles';
 const STORE_MEDIA = 'media_blobs';
 const STORE_QUEUE = 'sync_queue';
 const STORE_COLLECTIONS = 'collections_cache';
+const STORE_LOCAL_BACKUPS = 'local_backups';
 const DIR_HANDLE_KEY = 'desktop_dir_handle';
 const DB_DIRTY_KEY = 'sistema_escolar_offline_db_dirty_v1';
 const LAST_FLUSH_KEY = 'sistema_escolar_offline_last_flush_v1';
 const OFFLINE_ROOT_SUBFOLDER = 'SistemaEscolar_Offline';
 const OFFLINE_MEDIA_PREFIX = 'offline-media://';
+
+export interface LocalBackupStats {
+  students: number;
+  classes: number;
+  courses: number;
+  billets: number;
+  transactions: number;
+  leads: number;
+  colaboradores: number;
+  totalRecords: number;
+}
+
+export interface LocalBackupRecord {
+  id: string;
+  createdAt: number;
+  reason: 'url_connect' | 'cloud_pull' | 'pre_reset' | 'manual';
+  label: string;
+  sourceUrl?: string;
+  stats: LocalBackupStats;
+  snapshot: Record<string, any>;
+}
 
 export function isOfflineMediaRef(value?: string): boolean {
   return Boolean(value && value.startsWith(OFFLINE_MEDIA_PREFIX));
@@ -238,6 +260,9 @@ function openOfflineDB(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_COLLECTIONS)) {
         db.createObjectStore(STORE_COLLECTIONS);
+      }
+      if (!db.objectStoreNames.contains(STORE_LOCAL_BACKUPS)) {
+        db.createObjectStore(STORE_LOCAL_BACKUPS, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -1229,7 +1254,155 @@ export function initOfflineConnectivityWatcher() {
   });
 }
 
+function computeLocalBackupStats(snapshot: Record<string, any>): LocalBackupStats {
+  const len = (k: string) => (Array.isArray(snapshot?.[k]) ? snapshot[k].length : 0);
+  let totalRecords = 0;
+  if (snapshot && typeof snapshot === 'object') {
+    for (const v of Object.values(snapshot)) {
+      if (Array.isArray(v)) totalRecords += v.length;
+    }
+  }
+  return {
+    students: len('students'),
+    classes: len('classes'),
+    courses: len('courses'),
+    billets: len('billets'),
+    transactions: len('transactions'),
+    leads: len('leads'),
+    colaboradores: len('colaboradores'),
+    totalRecords,
+  };
+}
+
+export async function listLocalBackupSnapshots(): Promise<LocalBackupRecord[]> {
+  try {
+    const db = await openOfflineDB();
+    if (!db.objectStoreNames.contains(STORE_LOCAL_BACKUPS)) return [];
+    const all = await idbGetAll<LocalBackupRecord>(STORE_LOCAL_BACKUPS);
+    return (all || []).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  } catch {
+    return [];
+  }
+}
+
+export async function getLocalBackupSnapshot(id: string): Promise<LocalBackupRecord | undefined> {
+  try {
+    return await idbGet<LocalBackupRecord>(STORE_LOCAL_BACKUPS, id);
+  } catch {
+    return undefined;
+  }
+}
+
+export async function deleteLocalBackupSnapshot(id: string): Promise<void> {
+  try {
+    await idbDelete(STORE_LOCAL_BACKUPS, id);
+  } catch {
+    // ignore
+  }
+}
+
+export async function saveLocalBackupSnapshot(
+  snapshot: Record<string, any>,
+  options: {
+    reason: LocalBackupRecord['reason'];
+    label?: string;
+    sourceUrl?: string;
+  }
+): Promise<LocalBackupRecord | null> {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const stats = computeLocalBackupStats(snapshot);
+  if (stats.totalRecords === 0 && options.reason !== 'manual') {
+    return null;
+  }
+
+  let safeClone: Record<string, any> = snapshot;
+  try {
+    safeClone = JSON.parse(JSON.stringify(snapshot));
+  } catch {
+    // keep shallow reference if cloning fails
+  }
+
+  try {
+    const existing = await listLocalBackupSnapshots();
+    const latest = existing[0];
+    if (
+      latest &&
+      options.reason !== 'pre_reset' &&
+      options.reason !== 'manual' &&
+      Date.now() - latest.createdAt < 15000 &&
+      latest.stats?.totalRecords === stats.totalRecords &&
+      (latest.sourceUrl || '') === (options.sourceUrl || '')
+    ) {
+      return latest;
+    }
+
+    const record: LocalBackupRecord = {
+      id: `bkp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: Date.now(),
+      reason: options.reason,
+      label:
+        options.label ||
+        (options.reason === 'pre_reset'
+          ? 'Backup de Segurança (Antes de Zerar)'
+          : options.reason === 'url_connect'
+          ? 'Backup Automático ao Conectar URL'
+          : options.reason === 'cloud_pull'
+          ? 'Backup Sincronizado da Nuvem'
+          : 'Backup Local Manual'),
+      sourceUrl: options.sourceUrl || getEffectiveDriveUrl() || undefined,
+      stats,
+      snapshot: safeClone,
+    };
+
+    await idbPut(STORE_LOCAL_BACKUPS, record);
+
+    // Mantém até 12 backups locais mais recentes (preservando sempre pelo menos 1 pré-reset)
+    const updated = await listLocalBackupSnapshots();
+    if (updated.length > 12) {
+      const keptIds = new Set<string>(updated.slice(0, 10).map((b) => b.id));
+      const preResets = updated.filter((b) => b.reason === 'pre_reset').slice(0, 2);
+      preResets.forEach((b) => keptIds.add(b.id));
+      for (const old of updated) {
+        if (!keptIds.has(old.id)) {
+          await idbDelete(STORE_LOCAL_BACKUPS, old.id);
+        }
+      }
+    }
+
+    // Espelha também um arquivo protegido em BackupsLocais/ na Pasta PC ou OPFS
+    try {
+      const target = await getActiveWritableRoot();
+      if (target.rootDir) {
+        const bkpDir = await target.rootDir.getDirectoryHandle('BackupsLocais', { create: true });
+        await writeFileInDirectory(
+          bkpDir,
+          'backup_local_latest.json',
+          JSON.stringify({
+            _backupMeta: {
+              id: record.id,
+              createdAt: new Date(record.createdAt).toISOString(),
+              reason: record.reason,
+              label: record.label,
+              sourceUrl: record.sourceUrl,
+              stats: record.stats,
+            },
+            ...safeClone,
+          })
+        );
+      }
+    } catch {
+      // ignore folder mirror errors
+    }
+
+    return record;
+  } catch {
+    return null;
+  }
+}
+
 export async function clearAllOfflineStorage(): Promise<void> {
+  // IMPORTANTE: STORE_LOCAL_BACKUPS NÃO é apagado no reset para que o usuário
+  // consiga recuperar os dados locais caso tenha zerado o sistema ou perdido dados na nuvem.
   try {
     const db = await openOfflineDB();
     await new Promise<void>((resolve, reject) => {

@@ -93,24 +93,32 @@ import {
 import {
   CloudResetResult,
   fetchFromGoogleDrive,
+  getEffectiveDriveUrl,
   hasValidCloudUrl,
   hydrateRuntimeConfig,
   isCloudActive,
+  normalizeGasUrl,
   pushToGoogleDrive,
   resetGoogleDriveDatabase,
   saveDriveConfig,
+  subscribeDriveConfig,
 } from './driveDatabase';
 import {
   clearAllOfflineStorage,
+  deleteLocalBackupSnapshot,
   flushOfflineQueue,
+  getLocalBackupSnapshot,
   getOfflineStorageStatus,
   initOfflineConnectivityWatcher,
+  listLocalBackupSnapshots,
   loadAllCollectionsFromIndexedDB,
+  LocalBackupRecord,
   markDatabaseSyncDirty,
   PatchRecordTarget,
   readDatabaseSnapshotFromLocal,
   registerOfflineSyncBridge,
   saveCollectionToIndexedDB,
+  saveLocalBackupSnapshot,
   saveMediaOfflineFirst,
   scheduleDatabaseSnapshotMirror,
   writeDatabaseSnapshotToLocal,
@@ -837,6 +845,7 @@ function cloneBasicCargosRH(): CargoRH[] {
 }
 
 const RESET_AT_STORAGE_KEY = PREFIX + '_last_reset_at';
+const LAST_CONNECTED_DB_URL_KEY = PREFIX + '_last_connected_db_url_v1';
 
 function getStoredLastResetAt(): string {
   try {
@@ -853,6 +862,38 @@ function setStoredLastResetAt(iso: string) {
   } catch {
     // ignore
   }
+}
+
+function getLastConnectedDbUrl(): string {
+  try {
+    return normalizeGasUrl(localStorage.getItem(LAST_CONNECTED_DB_URL_KEY) || '');
+  } catch {
+    return '';
+  }
+}
+
+function setLastConnectedDbUrl(url: string) {
+  try {
+    const clean = normalizeGasUrl(url);
+    if (clean) localStorage.setItem(LAST_CONNECTED_DB_URL_KEY, clean);
+    else localStorage.removeItem(LAST_CONNECTED_DB_URL_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function hasMeaningfulCloudData(rawData: any): boolean {
+  if (!rawData || typeof rawData !== 'object') return false;
+  for (const key of PERSISTED_COLLECTIONS) {
+    const candidate = rawData[key] !== undefined ? rawData[key] : rawData[PREFIX + key];
+    if (Array.isArray(candidate) && candidate.length > 0) return true;
+    if (key === 'schoolInfo' && candidate && typeof candidate === 'object') {
+      const name = String(candidate.name || '').trim();
+      const cnpj = String(candidate.cnpj || '').trim();
+      if ((name && name !== 'Minha Escola') || Boolean(cnpj)) return true;
+    }
+  }
+  return false;
 }
 
 function buildEmptyDatabaseState(options?: {
@@ -1549,6 +1590,19 @@ export const SchoolStore = {
       autoSyncTimer = null;
     }
 
+    // 0. Salva um backup local protegido ANTES de zerar tudo para que o usuário
+    // possa restaurar os dados caso se arrependa ou tenha perdido os dados na nuvem.
+    try {
+      const preResetSnapshot = this.getFullDatabaseSnapshot();
+      await saveLocalBackupSnapshot(preResetSnapshot, {
+        reason: 'pre_reset',
+        label: 'Backup automático antes de Zerar Tudo',
+        sourceUrl: getEffectiveDriveUrl() || undefined,
+      });
+    } catch {
+      // não impede o reset caso IndexedDB/OPFS esteja indisponível
+    }
+
     const cleanState = buildEmptyDatabaseState({
       keepSchoolInfo: options.keepSchoolInfo ? state.schoolInfo : undefined,
       keepUsers: options.wipeUsers ? [] : state.userAccounts || [],
@@ -1910,6 +1964,112 @@ export const SchoolStore = {
     lastKnownCloudRev = 0;
   },
 
+  async switchDatabaseConnection(
+    newUrl: string,
+    options?: { mode?: 'pull' | 'auto' | 'keep_local' }
+  ): Promise<{
+    switched: boolean;
+    cloudHasData: boolean;
+    appliedCount: number;
+    rev: number;
+    source?: string;
+  }> {
+    if (demoSandboxActive) {
+      return { switched: false, cloudHasData: false, appliedCount: 0, rev: 0 };
+    }
+    const normalized = normalizeGasUrl(newUrl || getEffectiveDriveUrl());
+    if (!normalized) {
+      return { switched: false, cloudHasData: false, appliedCount: 0, rev: 0 };
+    }
+
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+
+    bootstrapPromise = null;
+    lastKnownCloudRev = 0;
+    lastBackgroundPullAt = 0;
+    dirtyCollections.clear();
+    deletedIdsByCollection.clear();
+    clearPendingSyncMetadata();
+    setStoredLastResetAt('');
+    setLastConnectedDbUrl(normalized);
+
+    if (options?.mode === 'keep_local') {
+      cloudState = {
+        ...cloudState,
+        bootstrapping: false,
+        syncing: false,
+        cloudRev: 0,
+        lastError: null,
+      };
+      notify();
+      return { switched: true, cloudHasData: false, appliedCount: 0, rev: 0 };
+    }
+
+    cloudState = { ...cloudState, syncing: true, lastError: null };
+    notify();
+
+    try {
+      const res = await fetchFromGoogleDrive(normalized, undefined, { nocache: true });
+      const cloudData = res?.data;
+      const remoteRev = extractCloudRev(res);
+      const meaningful = hasMeaningfulCloudData(cloudData);
+      const remoteResetAt = String(cloudData?._meta?.resetAt || '');
+      let appliedCount = 0;
+
+      if (cloudData && typeof cloudData === 'object' && (meaningful || remoteResetAt || options?.mode === 'pull')) {
+        appliedCount = this.applyDatabaseSnapshot(cloudData);
+        if (remoteResetAt) setStoredLastResetAt(remoteResetAt);
+        lastKnownCloudRev = remoteRev;
+        const snapshot = this.getFullDatabaseSnapshot();
+        await writeDatabaseSnapshotToLocal(snapshot, { dirtyCollections: [], deletedIds: {} });
+        if (meaningful || hasMeaningfulCloudData(snapshot)) {
+          await saveLocalBackupSnapshot(snapshot, {
+            reason: 'url_connect',
+            label: 'Backup automático ao conectar URL',
+            sourceUrl: normalized,
+          });
+        }
+        cloudState = {
+          bootstrapping: false,
+          loadedFromCloud: true,
+          syncing: false,
+          lastSyncTimestamp: Date.now(),
+          lastError: null,
+          source: res?.source || 'drive-json',
+          cloudRev: lastKnownCloudRev,
+        };
+      } else {
+        lastKnownCloudRev = remoteRev;
+        cloudState = {
+          ...cloudState,
+          bootstrapping: false,
+          loadedFromCloud: Boolean(res?.hasDatabase),
+          syncing: false,
+          lastSyncTimestamp: Date.now(),
+          lastError: null,
+          source: res?.source || 'empty-cloud',
+          cloudRev: lastKnownCloudRev,
+        };
+      }
+      notify();
+      return {
+        switched: true,
+        cloudHasData: meaningful,
+        appliedCount,
+        rev: lastKnownCloudRev,
+        source: res?.source,
+      };
+    } catch (err: any) {
+      const msg = err?.message || 'Erro ao sincronizar novo link do banco de dados.';
+      cloudState = { ...cloudState, syncing: false, lastError: msg };
+      notify();
+      throw err;
+    }
+  },
+
   startCloudLiveSync(intervalMs = 30000) {
     if (demoSandboxActive) return;
     if (typeof window === 'undefined') return;
@@ -1921,6 +2081,18 @@ export const SchoolStore = {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (cloudState.syncing || cloudState.bootstrapping) return;
+
+      const activeUrl = getEffectiveDriveUrl();
+      const prevUrl = getLastConnectedDbUrl();
+      if (activeUrl && prevUrl && activeUrl !== prevUrl) {
+        try {
+          await this.switchDatabaseConnection(activeUrl, { mode: 'auto' });
+        } catch {
+          // retry on next tick
+        }
+        return;
+      }
+
       const now = Date.now();
       if (!force && now - lastBackgroundPullAt < 10000) return;
       lastBackgroundPullAt = now;
@@ -1933,6 +2105,10 @@ export const SchoolStore = {
 
       try {
         const res = await fetchFromGoogleDrive(undefined, undefined, { nocache: true });
+        if (activeUrl && !prevUrl) {
+          setLastConnectedDbUrl(activeUrl);
+        }
+        const prevKnownRev = lastKnownCloudRev;
         const remoteRev = extractCloudRev(res);
         const cloudData = res?.data;
         if (cloudData && typeof cloudData === 'object' && Object.keys(cloudData).length > 0) {
@@ -1958,6 +2134,16 @@ export const SchoolStore = {
               if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
               if (offlineStatus.pendingUploadsCount > 0) {
                 await flushOfflineQueue();
+              }
+            }
+            if (remoteRev > prevKnownRev) {
+              const updatedSnap = this.getFullDatabaseSnapshot();
+              if (hasMeaningfulCloudData(updatedSnap)) {
+                void saveLocalBackupSnapshot(updatedSnap, {
+                  reason: 'cloud_pull',
+                  label: 'Backup automático sincronizado da nuvem',
+                  sourceUrl: activeUrl || undefined,
+                });
               }
             }
           } else if (hasPendingLocal) {
@@ -2011,11 +2197,19 @@ export const SchoolStore = {
           void runQuietPull(true);
         }, 600);
       };
+      const unsubscribeCfg = subscribeDriveConfig(() => {
+        const nextUrl = getEffectiveDriveUrl();
+        const prevUrl = getLastConnectedDbUrl();
+        if (nextUrl && prevUrl && nextUrl !== prevUrl && !cloudState.syncing && !cloudState.bootstrapping) {
+          void this.switchDatabaseConnection(nextUrl, { mode: 'auto' }).catch(() => {});
+        }
+      });
       window.addEventListener('focus', onVisibilityOrFocus);
       document.addEventListener('visibilitychange', onVisibilityOrFocus);
       window.addEventListener('online', onOnline);
       (window as any).__guieLiveSyncHandler = onVisibilityOrFocus;
       (window as any).__guieLiveSyncOnlineHandler = onOnline;
+      (window as any).__guieLiveSyncUnsubscribeCfg = unsubscribeCfg;
     }
   },
 
@@ -2033,6 +2227,10 @@ export const SchoolStore = {
       const onlineHandler = (window as any).__guieLiveSyncOnlineHandler;
       if (onlineHandler) {
         window.removeEventListener('online', onlineHandler);
+      }
+      const unsubCfg = (window as any).__guieLiveSyncUnsubscribeCfg;
+      if (typeof unsubCfg === 'function') {
+        unsubCfg();
       }
       liveSyncListenersAttached = false;
     }
@@ -2058,23 +2256,35 @@ export const SchoolStore = {
         return false;
       }
 
+      const activeUrl = getEffectiveDriveUrl();
+      const prevUrl = getLastConnectedDbUrl();
+      const switchedUrl = Boolean(activeUrl && prevUrl && activeUrl !== prevUrl);
+
+      if (switchedUrl) {
+        lastKnownCloudRev = 0;
+        dirtyCollections.clear();
+        deletedIdsByCollection.clear();
+        clearPendingSyncMetadata();
+        setStoredLastResetAt('');
+      }
+
       cloudState = { ...cloudState, bootstrapping: true, lastError: null };
       notify();
 
       try {
-        const res = await fetchFromGoogleDrive(undefined, undefined, { nocache: false });
+        const res = await fetchFromGoogleDrive(undefined, undefined, { nocache: switchedUrl || !prevUrl });
         const cloudData = res?.data;
         const remoteRev = extractCloudRev(res);
         if (cloudData && typeof cloudData === 'object' && Object.keys(cloudData).length > 0) {
           const remoteResetAt = String(cloudData?._meta?.resetAt || '');
           const localResetAt = getStoredLastResetAt();
           const isNewRemoteReset = Boolean(remoteResetAt && remoteResetAt !== localResetAt);
-          if (isNewRemoteReset) {
+          if (switchedUrl || isNewRemoteReset) {
             dirtyCollections.clear();
             deletedIdsByCollection.clear();
             clearPendingSyncMetadata();
             this.applyDatabaseSnapshot(cloudData);
-            setStoredLastResetAt(remoteResetAt);
+            if (remoteResetAt) setStoredLastResetAt(remoteResetAt);
           } else if (dirtyCollections.size > 0) {
             // Havia edições feitas localmente offline: mescla com a nuvem, envia tudo e limpa fila temporária
             this.mergeRemoteSnapshot(cloudData);
@@ -2085,7 +2295,23 @@ export const SchoolStore = {
             clearPendingSyncMetadata();
           }
         }
+        if (activeUrl) setLastConnectedDbUrl(activeUrl);
         if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
+        const postBootstrapSnapshot = this.getFullDatabaseSnapshot();
+        if (hasMeaningfulCloudData(postBootstrapSnapshot)) {
+          await writeDatabaseSnapshotToLocal(postBootstrapSnapshot, {
+            dirtyCollections: Array.from(dirtyCollections),
+            deletedIds: serializeDeletedIdsMap(),
+          });
+          void saveLocalBackupSnapshot(postBootstrapSnapshot, {
+            reason: switchedUrl || !prevUrl ? 'url_connect' : 'cloud_pull',
+            label:
+              switchedUrl || !prevUrl
+                ? 'Backup automático ao conectar URL'
+                : 'Backup automático da nuvem',
+            sourceUrl: activeUrl || undefined,
+          });
+        }
         cloudState = {
           bootstrapping: false,
           loadedFromCloud: true,
@@ -2144,6 +2370,8 @@ export const SchoolStore = {
         }
       }
 
+      const activeUrl = getEffectiveDriveUrl();
+      if (activeUrl) setLastConnectedDbUrl(activeUrl);
       const snapshot = this.getFullDatabaseSnapshot();
       const res = await pushToGoogleDrive(undefined, snapshot, undefined);
       const nextRev = extractCloudRev(res);
@@ -2158,6 +2386,13 @@ export const SchoolStore = {
       clearPendingSyncMetadata();
       markDatabaseSyncDirty(false);
       await writeDatabaseSnapshotToLocal(snapshot, { dirtyCollections: [], deletedIds: {} });
+      if (hasMeaningfulCloudData(snapshot)) {
+        void saveLocalBackupSnapshot(snapshot, {
+          reason: 'cloud_pull',
+          label: 'Backup automático após envio à nuvem',
+          sourceUrl: activeUrl || undefined,
+        });
+      }
       cloudState = {
         ...cloudState,
         syncing: false,
@@ -2184,6 +2419,16 @@ export const SchoolStore = {
     if (demoSandboxActive) {
       throw new Error('Modo Demonstração ativo: saia do modo demo para puxar dados reais da nuvem.');
     }
+    const activeUrl = getEffectiveDriveUrl();
+    const prevUrl = getLastConnectedDbUrl();
+    const switchedUrl = Boolean(activeUrl && prevUrl && activeUrl !== prevUrl);
+    if (switchedUrl) {
+      lastKnownCloudRev = 0;
+      dirtyCollections.clear();
+      deletedIdsByCollection.clear();
+      clearPendingSyncMetadata();
+      setStoredLastResetAt('');
+    }
     cloudState = { ...cloudState, syncing: true, lastError: null };
     notify();
 
@@ -2194,11 +2439,24 @@ export const SchoolStore = {
       let appliedCount = 0;
       if (cloudData && typeof cloudData === 'object') {
         appliedCount =
-          dirtyCollections.size > 0
+          !switchedUrl && dirtyCollections.size > 0
             ? this.mergeRemoteSnapshot(cloudData)
             : this.applyDatabaseSnapshot(cloudData);
       }
+      if (activeUrl) setLastConnectedDbUrl(activeUrl);
       if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
+      const postPullSnapshot = this.getFullDatabaseSnapshot();
+      if (appliedCount > 0 && hasMeaningfulCloudData(postPullSnapshot)) {
+        await writeDatabaseSnapshotToLocal(postPullSnapshot, {
+          dirtyCollections: Array.from(dirtyCollections),
+          deletedIds: serializeDeletedIdsMap(),
+        });
+        await saveLocalBackupSnapshot(postPullSnapshot, {
+          reason: switchedUrl ? 'url_connect' : 'cloud_pull',
+          label: switchedUrl ? 'Backup automático ao conectar URL' : 'Backup sincronizado da nuvem',
+          sourceUrl: activeUrl || undefined,
+        });
+      }
       cloudState = {
         bootstrapping: false,
         loadedFromCloud: true,
@@ -2217,6 +2475,81 @@ export const SchoolStore = {
       notify();
       throw err;
     }
+  },
+
+  async listLocalBackups(): Promise<LocalBackupRecord[]> {
+    return listLocalBackupSnapshots();
+  },
+
+  async createManualLocalBackup(label?: string): Promise<LocalBackupRecord | null> {
+    const snapshot = this.getFullDatabaseSnapshot();
+    return saveLocalBackupSnapshot(snapshot, {
+      reason: 'manual',
+      label: label?.trim() || 'Backup Local Manual',
+      sourceUrl: getEffectiveDriveUrl() || undefined,
+    });
+  },
+
+  async restoreLocalBackup(
+    backupId: string,
+    options?: { syncCloud?: boolean }
+  ): Promise<{
+    appliedCount: number;
+    cloudSynced: boolean;
+    warning?: string;
+    record: LocalBackupRecord;
+  }> {
+    if (demoSandboxActive) {
+      throw new Error('Saia do Modo Demonstração antes de restaurar um backup local.');
+    }
+    const record = await getLocalBackupSnapshot(backupId);
+    if (!record || !record.snapshot || typeof record.snapshot !== 'object') {
+      throw new Error('Backup local não encontrado ou corrompido.');
+    }
+
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+
+    dirtyCollections.clear();
+    deletedIdsByCollection.clear();
+    clearPendingSyncMetadata();
+    setStoredLastResetAt('');
+
+    const appliedCount = this.applyDatabaseSnapshot(record.snapshot);
+    const snapshot = this.getFullDatabaseSnapshot();
+    await writeDatabaseSnapshotToLocal(snapshot, { dirtyCollections: [], deletedIds: {} });
+
+    let cloudSynced = false;
+    let warning: string | undefined;
+    const shouldSync =
+      options?.syncCloud !== false &&
+      isCloudActive() &&
+      hasValidCloudUrl() &&
+      (typeof navigator === 'undefined' || navigator.onLine);
+
+    if (shouldSync) {
+      try {
+        await this.pushToCloud({ silent: false, skipPreMerge: true });
+        cloudSynced = true;
+      } catch (err: any) {
+        markDatabaseSyncDirty(true);
+        warning =
+          err?.message ||
+          'Backup restaurado localmente, mas não foi possível reenviar para a nuvem agora.';
+      }
+    } else if (options?.syncCloud !== false && hasValidCloudUrl()) {
+      markDatabaseSyncDirty(true);
+      warning = 'Backup restaurado localmente (offline). Será enviado automaticamente quando a rede voltar.';
+    }
+
+    notify();
+    return { appliedCount, cloudSynced, warning, record };
+  },
+
+  async deleteLocalBackup(backupId: string): Promise<void> {
+    await deleteLocalBackupSnapshot(backupId);
   },
 
   saveRbacConfig(config: Partial<RbacConfig>) {
@@ -5182,9 +5515,16 @@ export function useSchoolStore() {
     reconcileOverdueBillets: () => SchoolStore.reconcileOverdueBillets(),
     saveRbacConfig: (cfg: Partial<RbacConfig>) => SchoolStore.saveRbacConfig(cfg),
     bootstrapFromCloud: () => SchoolStore.bootstrapFromCloud(),
+    switchDatabaseConnection: (newUrl: string, options?: { mode?: 'pull' | 'auto' | 'keep_local' }) =>
+      SchoolStore.switchDatabaseConnection(newUrl, options),
     pushToCloud: (options?: { silent?: boolean; skipPreMerge?: boolean }) =>
       SchoolStore.pushToCloud(options),
     pullFromCloud: (nocache?: boolean) => SchoolStore.pullFromCloud(nocache),
+    listLocalBackups: () => SchoolStore.listLocalBackups(),
+    createManualLocalBackup: (label?: string) => SchoolStore.createManualLocalBackup(label),
+    restoreLocalBackup: (backupId: string, options?: { syncCloud?: boolean }) =>
+      SchoolStore.restoreLocalBackup(backupId, options),
+    deleteLocalBackup: (backupId: string) => SchoolStore.deleteLocalBackup(backupId),
     getFullDatabaseSnapshot: () => SchoolStore.getFullDatabaseSnapshot(),
     getDemoSnapshotForExport: () => SchoolStore.getDemoSnapshotForExport(),
     applyDatabaseSnapshot: (raw: Record<string, any>) => SchoolStore.applyDatabaseSnapshot(raw),

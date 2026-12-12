@@ -52,9 +52,11 @@ import {
   DriveEngineConfig,
   DriveFileEntry,
   getDriveConfig,
+  getEffectiveDriveUrl,
   getRuntimeServerConfig,
   getSavedDrives,
   listDriveFiles,
+  normalizeGasUrl,
   removeSavedDriveProfile,
   restoreDriveCheckpoint,
   saveAndPinDriveProfile,
@@ -71,6 +73,7 @@ import {
   disconnectDesktopFolder,
   downloadFileSmart,
   flushOfflineQueue,
+  LocalBackupRecord,
   OFFLINE_CATEGORIES,
   pickLocalDesktopFolder,
   reauthorizeDesktopFolder,
@@ -179,11 +182,22 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
   const [pendingRestoreFile, setPendingRestoreFile] = useState<string | null>(null);
   const [savedDrives, setSavedDrives] = useState<SavedDriveProfile[]>(() => getSavedDrives());
   const [profileLabelInput, setProfileLabelInput] = useState('');
+  const [serverReadOnlyNotice, setServerReadOnlyNotice] = useState<string | null>(null);
+  const [localBackups, setLocalBackups] = useState<LocalBackupRecord[]>([]);
+  const [isLoadingLocalBackups, setIsLoadingLocalBackups] = useState(false);
+  const [isRestoringLocalBackup, setIsRestoringLocalBackup] = useState(false);
+  const [pendingLocalRestoreId, setPendingLocalRestoreId] = useState<string | null>(null);
+  const [pendingDeleteLocalId, setPendingDeleteLocalId] = useState<string | null>(null);
+  const [localBackupLabelInput, setLocalBackupLabelInput] = useState('');
+  const [localBackupPushToCloud, setLocalBackupPushToCloud] = useState(true);
 
   React.useEffect(() => {
     const unsubCfg = subscribeDriveConfig(() => {
       const next = getDriveConfig();
       setDriveConfig(next);
+      if (next.webappUrl) {
+        setAppsScriptUrl((prev) => (prev !== next.webappUrl ? next.webappUrl : prev));
+      }
     });
     const unsubRt = subscribeRuntimeConfig(() => {
       const rt = getRuntimeServerConfig();
@@ -197,6 +211,22 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
       unsubRt();
     };
   }, []);
+
+  const refreshLocalBackups = React.useCallback(async () => {
+    setIsLoadingLocalBackups(true);
+    try {
+      const list = await store.listLocalBackups();
+      setLocalBackups(list);
+    } finally {
+      setIsLoadingLocalBackups(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (isMaster) {
+      void refreshLocalBackups();
+    }
+  }, [isMaster, activeTab, store.cloudState.lastSyncTimestamp, refreshLocalBackups]);
 
   // System Modules Toggles State (for testing feature visibility)
   const [modules, setModules] = useState<ModuleToggle[]>([
@@ -572,6 +602,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
         const parsed = JSON.parse(event.target?.result as string);
         const applied = store.applyDatabaseSnapshot(parsed);
         if (applied > 0) {
+          void store.createManualLocalBackup('Backup salvo após importar JSON').then(() => refreshLocalBackups());
           showNotification(`Backup restaurado com sucesso (${applied} coleções carregadas)!`);
         } else {
           showNotification('Formato JSON inválido ou sem coleções reconhecidas.', 'error');
@@ -607,27 +638,73 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
       return;
     }
 
+    const previousUrl = normalizeGasUrl(getEffectiveDriveUrl());
+    const urlChanged = Boolean(previousUrl && previousUrl !== validation.normalizedUrl);
+
     setAppsScriptUrl(validation.normalizedUrl);
     saveDriveConfig({
       webappUrl: validation.normalizedUrl,
       apiToken: apiTokenInput.trim(),
     });
 
-    if (saveServerAlso) {
-      saveServerConfigOnBackend({
-        webappUrl: validation.normalizedUrl,
-        apiToken: apiTokenInput.trim(),
-        autoSync: driveConfig.autoSync,
-      }).catch(() => {});
-    }
-
     setIsTestingAppsScript(true);
     try {
-      const res = await testDriveConnection(validation.normalizedUrl, apiTokenInput.trim());
-      showNotification(res.message || 'Conexão confirmada com o Google Drive e Sheets!', 'success');
+      const serverSavePromise = saveServerAlso
+        ? saveServerConfigOnBackend({
+            webappUrl: validation.normalizedUrl,
+            apiToken: apiTokenInput.trim(),
+            autoSync: driveConfig.autoSync,
+          }).catch(() => null)
+        : Promise.resolve(null);
+
+      const [res, serverSaveRes] = await Promise.all([
+        testDriveConnection(validation.normalizedUrl, apiTokenInput.trim()),
+        serverSavePromise,
+      ]);
+
+      if (serverSaveRes && serverSaveRes.persistedOnServer === false) {
+        setServerReadOnlyNotice(
+          'Na Vercel, salvar pelo navegador atualiza este navegador (e outras guias dele). Para que novas guias anônimas, outros dispositivos ou novas URLs carreguem este novo banco automaticamente, atualize GAS_WEBAPP_URL nas variáveis de ambiente da Vercel (e faça Redeploy) ou use o Link Direto (?gas=...) abaixo.'
+        );
+      } else if (serverSaveRes && serverSaveRes.persistedOnServer === true) {
+        setServerReadOnlyNotice(null);
+      }
+
+      if (urlChanged || isLocalDatabaseEmpty || !store.cloudState.loadedFromCloud) {
+        const switchRes = await store.switchDatabaseConnection(validation.normalizedUrl, { mode: 'auto' });
+        if (switchRes.cloudHasData) {
+          showNotification(
+            `Banco conectado, dados reais puxados da nuvem (${switchRes.appliedCount} coleções) e backup local salvo!`,
+            'success'
+          );
+        } else if (urlChanged) {
+          showNotification(
+            'Novo link conectado! O banco na nuvem ainda está vazio — clique em "Enviar para Nuvem (Push Agora)" se quiser subir os dados locais.',
+            'info'
+          );
+        } else {
+          showNotification(res.message || 'Conexão confirmada com o Google Drive e Sheets!', 'success');
+        }
+      } else {
+        const pullRes = await store.pullFromCloud(true).catch(() => null);
+        if ((pullRes?.appliedCount || 0) > 0) {
+          showNotification(
+            `Conexão confirmada! Dados atuais puxados da nuvem (${pullRes.appliedCount} coleções) e backup local atualizado.`,
+            'success'
+          );
+        } else {
+          await store.createManualLocalBackup('Backup automático ao validar URL').catch(() => null);
+          showNotification(
+            `${res.message || 'Conexão confirmada com o Google Drive e Sheets!'} Backup local salvo.`,
+            'success'
+          );
+        }
+      }
+
       if ((sessionRole || store.currentUser.role) === 'master') {
         syncAuthStoreToDrive().catch(() => {});
       }
+      await refreshLocalBackups();
       await handleRefreshFiles(validation.normalizedUrl, apiTokenInput.trim());
     } catch (err: any) {
       showNotification(err?.message || 'Falha ao conectar ao Google Apps Script.', 'error');
@@ -718,8 +795,9 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
     setIsSyncingSheets(true);
     try {
       const res = await store.pullFromCloud(true);
+      await refreshLocalBackups();
       showNotification(
-        `Dados baixados da nuvem (${res?.source || 'drive-json'})! ${res?.appliedCount || 0} coleções atualizadas.`,
+        `Dados baixados da nuvem (${res?.source || 'drive-json'})! ${res?.appliedCount || 0} coleções atualizadas e salvas em backup local.`,
         'success'
       );
     } catch (err: any) {
@@ -727,6 +805,95 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
     } finally {
       setIsSyncingSheets(false);
     }
+  };
+
+  const handleCreateLocalBackupNow = async () => {
+    setIsLoadingLocalBackups(true);
+    try {
+      const created = await store.createManualLocalBackup(localBackupLabelInput.trim() || undefined);
+      setLocalBackupLabelInput('');
+      await refreshLocalBackups();
+      showNotification(
+        created
+          ? `Backup local "${created.label}" salvo com ${created.stats.totalRecords} registros!`
+          : 'Não foi possível criar o backup local agora.',
+        created ? 'success' : 'error'
+      );
+    } finally {
+      setIsLoadingLocalBackups(false);
+    }
+  };
+
+  const handleRestoreLocalBackup = async (backupId: string, overrideSyncCloud?: boolean) => {
+    setPendingLocalRestoreId(null);
+    setIsRestoringLocalBackup(true);
+    try {
+      const wantCloud =
+        overrideSyncCloud !== undefined
+          ? overrideSyncCloud
+          : localBackupPushToCloud && Boolean(urlCheck?.valid);
+      const res = await store.restoreLocalBackup(backupId, { syncCloud: wantCloud });
+      if ((sessionRole || store.currentUser.role) === 'master' && res.cloudSynced) {
+        syncAuthStoreToDrive().catch(() => {});
+      }
+      await refreshLocalBackups();
+      if (wantCloud && res.cloudSynced) {
+        await handleRefreshFiles().catch(() => {});
+        showNotification(
+          `Backup "${res.record.label}" restaurado (${res.appliedCount} coleções) e reenviado para o Drive & Sheets!`,
+          'success'
+        );
+      } else if (res.warning) {
+        showNotification(
+          `Backup "${res.record.label}" restaurado (${res.appliedCount} coleções)! ${res.warning}`,
+          'info'
+        );
+      } else {
+        showNotification(
+          `Backup "${res.record.label}" restaurado no sistema local (${res.appliedCount} coleções)!`,
+          'success'
+        );
+      }
+    } catch (err: any) {
+      showNotification(err?.message || 'Erro ao restaurar backup local.', 'error');
+    } finally {
+      setIsRestoringLocalBackup(false);
+    }
+  };
+
+  const handleDownloadLocalBackupRecord = (bkp: LocalBackupRecord) => {
+    try {
+      const payload = {
+        _backupMeta: {
+          id: bkp.id,
+          createdAt: new Date(bkp.createdAt).toISOString(),
+          reason: bkp.reason,
+          label: bkp.label,
+          sourceUrl: bkp.sourceUrl,
+          stats: bkp.stats,
+        },
+        ...bkp.snapshot,
+      };
+      const jsonString = `data:text/json;charset=utf-8,${encodeURIComponent(
+        JSON.stringify(payload, null, 2)
+      )}`;
+      const a = document.createElement('a');
+      a.setAttribute('href', jsonString);
+      a.setAttribute('download', `backup-local-${new Date(bkp.createdAt).toISOString().slice(0, 10)}.json`);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showNotification(`Backup "${bkp.label}" baixado em JSON.`, 'success');
+    } catch {
+      showNotification('Erro ao baixar backup local.', 'error');
+    }
+  };
+
+  const handleDeleteLocalBackupRecord = async (backupId: string) => {
+    setPendingDeleteLocalId(null);
+    await store.deleteLocalBackup(backupId);
+    await refreshLocalBackups();
+    showNotification('Backup local removido da lista.', 'info');
   };
 
   const handleCreateDriveCheckpointNow = async () => {
@@ -796,9 +963,15 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
     setDriveConfig(next);
     showNotification('Banco selecionado. Sincronizando dados da nuvem...', 'info');
     try {
-      await store.pullFromCloud(true);
+      const res = await store.switchDatabaseConnection(next.webappUrl, { mode: 'auto' });
+      await refreshLocalBackups();
       await handleRefreshFiles(next.webappUrl, next.apiToken);
-      showNotification('Banco conectado e sincronizado com sucesso!', 'success');
+      showNotification(
+        res.cloudHasData
+          ? `Banco conectado, ${res.appliedCount} coleções atualizadas e backup local salvo!`
+          : 'Banco selecionado e conectado (planilha vazia na nuvem).',
+        'success'
+      );
     } catch (err: any) {
       showNotification(err?.message || 'Perfil carregado, mas houve erro ao buscar dados.', 'error');
     }
@@ -874,11 +1047,12 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
       setIsResetConfirmOpen(false);
       setResetConfirmInput('');
       setDriveFiles([]);
+      await refreshLocalBackups().catch(() => {});
 
       if (shouldLogout) {
         await forgetTrustedDevice().catch(() => {});
         showNotification(
-          'Sistema, banco de dados e contas zerados! Redirecionando para o primeiro acesso (admin / admin)...',
+          'Sistema zerado! Um backup automático pré-reset permaneceu salvo neste aparelho. Redirecionando para o login...',
           'success'
         );
         await onLogout?.();
@@ -901,12 +1075,12 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
         if (typeof res.stats.checkpointsTrashed === 'number') parts.push(`${res.stats.checkpointsTrashed} checkpoint(s)`);
         if (typeof res.stats.backupsTrashed === 'number') parts.push(`${res.stats.backupsTrashed} backup(s)`);
         showNotification(
-          `Sistema zerado por completo (Local + Sheets + Drive)${parts.length ? `: ${parts.join(', ')}.` : '!'}`,
+          `Sistema zerado por completo (Local + Sheets + Drive)${parts.length ? `: ${parts.join(', ')}.` : '!'} Backup pré-reset mantido no cofre local.`,
           'success'
         );
       } else {
         showNotification(
-          'Sistema e armazenamento local (navegador, fila offline e servidor) zerados por completo!',
+          'Sistema zerado! Seu backup local pré-reset continua protegido na aba Dados para restauração.',
           'success'
         );
       }
@@ -1395,6 +1569,46 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                 </div>
                 {urlCheck && !urlCheck.valid && (
                   <p className="text-xs text-rose-400 font-medium mt-1.5">{urlCheck.error}</p>
+                )}
+
+                {(serverReadOnlyNotice ||
+                  (runtimeInfo.hydrated &&
+                    urlCheck?.valid &&
+                    runtimeInfo.webappUrl &&
+                    runtimeInfo.webappUrl !== urlCheck.normalizedUrl)) && (
+                  <div className="mt-2.5 p-3 rounded-xl bg-amber-500/15 border border-amber-400/35 text-amber-100 text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-amber-200">
+                        {runtimeInfo.webappUrl && urlCheck?.valid && runtimeInfo.webappUrl !== urlCheck.normalizedUrl
+                          ? 'Vercel (GAS_WEBAPP_URL) ainda aponta para o link antigo'
+                          : 'Sincronização em novas guias / outros dispositivos na Vercel'}
+                      </p>
+                      <p className="text-amber-100/90 leading-relaxed">
+                        {serverReadOnlyNotice ||
+                          'Este navegador já está no novo link, mas novas abas anônimas ou outros usuários usarão o GAS_WEBAPP_URL da Vercel até você atualizar a variável na Vercel (+ Redeploy) ou abrir pelo Link Direto (?gas=...).'}
+                      </p>
+                    </div>
+                    {urlCheck?.valid && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard
+                            .writeText(urlCheck.normalizedUrl)
+                            .then(() =>
+                              showNotification(
+                                'Nova URL copiada! Cole em Vercel > Settings > Environment Variables > GAS_WEBAPP_URL e faça Redeploy.',
+                                'success'
+                              )
+                            )
+                            .catch(() => {});
+                        }}
+                        className="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold rounded-lg text-[11px] whitespace-nowrap shrink-0 flex items-center gap-1"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>Copiar Nova GAS_WEBAPP_URL</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -2222,6 +2436,216 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                 </button>
               </div>
             </div>
+          </div>
+
+          {/* COFRE DE BACKUPS LOCAIS PROTEGIDOS (SOBREVIVEM AO ZERAR TUDO) */}
+          <div className="p-6 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center border border-emerald-200 shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-bold text-base text-slate-900 tracking-tight">
+                      Backups Locais Protegidos ({localBackups.length})
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Sobrevive ao &quot;Zerar Tudo&quot;
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Sempre que você conecta um link do banco, puxa dados da nuvem ou clica em <strong>Zerar Tudo</strong>, um snapshot completo é guardado no cofre deste aparelho (e espelhado em <code className="font-mono text-slate-700">BackupsLocais/backup_local_latest.json</code>) para restauração imediata.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={isLoadingLocalBackups}
+                onClick={refreshLocalBackups}
+                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingLocalBackups ? 'animate-spin' : ''}`} />
+                <span>Atualizar Lista</span>
+              </button>
+            </div>
+
+            {isLocalDatabaseEmpty && localBackups.length > 0 && (
+              <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <p className="text-xs font-bold text-emerald-900">
+                    Sistema vazio no momento — encontramos {localBackups.length} backup(s) local(is) neste aparelho!
+                  </p>
+                  <p className="text-[11px] text-emerald-800">
+                    Último snapshot: <strong>{localBackups[0].label}</strong> ({localBackups[0].stats.students} aluno(s), {localBackups[0].stats.classes} turma(s), {localBackups[0].stats.billets} boleto(s)).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isRestoringLocalBackup}
+                  onClick={() => handleRestoreLocalBackup(localBackups[0].id)}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{isRestoringLocalBackup ? 'Restaurando...' : 'Restaurar Último Backup'}</span>
+                </button>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-1 gap-2">
+                <input
+                  type="text"
+                  placeholder="Nome do backup local manual (opcional)"
+                  value={localBackupLabelInput}
+                  onChange={(e) => setLocalBackupLabelInput(e.target.value)}
+                  className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                />
+                <button
+                  type="button"
+                  disabled={isLoadingLocalBackups || isRestoringLocalBackup}
+                  onClick={handleCreateLocalBackupNow}
+                  className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Salvar Backup Local Agora</span>
+                </button>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={localBackupPushToCloud}
+                  onChange={(e) => setLocalBackupPushToCloud(e.target.checked)}
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>Ao restaurar, também reenviar para a nuvem (Drive + Sheets)</span>
+              </label>
+            </div>
+
+            {localBackups.length === 0 ? (
+              <div className="p-5 text-center text-xs text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                Nenhum snapshot salvo no cofre local ainda. Conecte uma URL do banco ou clique em &quot;Salvar Backup Local Agora&quot;.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto subtle-scrollbar">
+                {localBackups.map((bkp) => {
+                  const reasonLabel =
+                    bkp.reason === 'pre_reset'
+                      ? 'Pré-Reset'
+                      : bkp.reason === 'url_connect'
+                      ? 'Conexão URL'
+                      : bkp.reason === 'cloud_pull'
+                      ? 'Sync Nuvem'
+                      : 'Manual';
+                  const reasonBadgeClass =
+                    bkp.reason === 'pre_reset'
+                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      : bkp.reason === 'url_connect'
+                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                      : bkp.reason === 'cloud_pull'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-slate-100 text-slate-700 border-slate-200';
+
+                  return (
+                    <div
+                      key={bkp.id}
+                      className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-slate-900 truncate">{bkp.label}</span>
+                          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold shrink-0 ${reasonBadgeClass}`}>
+                            {reasonLabel}
+                          </span>
+                          <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                            {new Date(bkp.createdAt).toLocaleString('pt-BR')}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 font-mono tabular-nums">
+                          {bkp.stats.students} alunos • {bkp.stats.classes} turmas • {bkp.stats.courses} cursos • {bkp.stats.billets} boletos • {bkp.stats.transactions} lançamentos ({bkp.stats.totalRecords} registros)
+                        </p>
+                        {bkp.sourceUrl && (
+                          <p className="text-[10px] font-mono text-slate-400 truncate max-w-xl">
+                            Origem: {bkp.sourceUrl}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {pendingLocalRestoreId === bkp.id ? (
+                          <div className="flex items-center gap-1 bg-white px-2 py-1 rounded-lg border border-emerald-300">
+                            <button
+                              type="button"
+                              disabled={isRestoringLocalBackup}
+                              onClick={() => handleRestoreLocalBackup(bkp.id)}
+                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[11px] font-bold disabled:opacity-50"
+                            >
+                              {isRestoringLocalBackup ? 'Restaurando...' : 'Confirmar'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingLocalRestoreId(null)}
+                              className="px-1.5 py-1 text-slate-500 hover:text-slate-800 text-[11px]"
+                            >
+                              Não
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isRestoringLocalBackup}
+                            onClick={() => setPendingLocalRestoreId(bkp.id)}
+                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Restaurar Backup</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadLocalBackupRecord(bkp)}
+                          className="p-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 rounded-lg"
+                          title="Baixar snapshot em JSON"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
+
+                        {pendingDeleteLocalId === bkp.id ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteLocalBackupRecord(bkp.id)}
+                              className="px-2 py-1 bg-rose-600 text-white rounded text-[10px] font-bold"
+                            >
+                              Excluir
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteLocalId(null)}
+                              className="px-1 py-1 text-slate-500 text-[10px]"
+                            >
+                              Não
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteLocalId(bkp.id)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50"
+                            title="Remover este backup local"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
