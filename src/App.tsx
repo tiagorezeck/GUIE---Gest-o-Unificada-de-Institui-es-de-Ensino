@@ -1270,10 +1270,29 @@ export default function App() {
             }
           }}
           onInstalled={async () => {
-            setLocalDriveConnected(Boolean(getEffectiveDriveUrl()));
+            const effectiveUrl = getEffectiveDriveUrl();
+            setLocalDriveConnected(Boolean(effectiveUrl));
             await refreshAuthStatus();
-            store.resetBootstrapLock();
-            await store.bootstrapFromCloud().catch(() => {});
+            if (effectiveUrl) {
+              try {
+                const res = await store.switchDatabaseConnection(effectiveUrl, { mode: 'auto' });
+                if (res.cloudHasData) {
+                  toast.success(
+                    `Dados reais da escola carregados do Google Drive/Sheets (${res.appliedCount} registros)!`
+                  );
+                }
+              } catch (err: any) {
+                toast.error(
+                  err?.message ||
+                    'URL conectada, mas não foi possível carregar os dados da nuvem.'
+                );
+              }
+            } else {
+              store.resetBootstrapLock();
+              await store.bootstrapFromCloud().catch((err: any) => {
+                toast.error(err?.message || 'Não foi possível carregar os dados da nuvem.');
+              });
+            }
             store.startCloudLiveSync(30000);
           }}
           onAdminCompleted={async ({ user, userAccounts, inviteLinks }) => {

@@ -1,5 +1,5 @@
-import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from './_driveUtils.js';
-import { applySameOriginCors, checkRateLimit, getClientIpAddress } from './_sessionUtils.js';
+import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from '../_driveUtils.js';
+import { applySameOriginCors, checkRateLimit, getClientIpAddress } from '../_sessionUtils.js';
 
 export default async function handler(req: any, res: any) {
   const originAllowed = applySameOriginCors(req, res, 'GET, POST, OPTIONS');

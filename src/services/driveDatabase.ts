@@ -1,6 +1,7 @@
 import { GLOBAL_GAS_CONFIG } from '../config/gasConfig';
 import {
   buildAuthHeaders,
+  notifySessionExpired,
   tryRenewSessionToken,
 } from './sessionToken';
 
@@ -20,10 +21,16 @@ async function fetchJsonWithSessionRetry(
     return { res, rawText, json };
   };
 
-  const checkExpired = (a: { res: Response; json: any | null }) =>
-    a.res.status === 401 &&
-    (a.json?.code === 'SESSION_EXPIRED' ||
-      String(a.json?.message || '').toLowerCase().includes('faça login'));
+  const checkExpired = (a: { res: Response; json: any | null }) => {
+    if (a.res.status !== 401) return false;
+    const msg = String(a.json?.message || '').toLowerCase();
+    return (
+      a.json?.code === 'SESSION_EXPIRED' ||
+      msg.includes('faça login') ||
+      msg.includes('sessão expirada') ||
+      msg.includes('autenticação necessária')
+    );
+  };
 
   let attempt = await exec();
 
@@ -31,6 +38,9 @@ async function fetchJsonWithSessionRetry(
     const renewed = await tryRenewSessionToken(getEffectiveDriveUrl());
     if (renewed) {
       attempt = await exec();
+    }
+    if (checkExpired(attempt)) {
+      notifySessionExpired(attempt.json?.message);
     }
   }
 

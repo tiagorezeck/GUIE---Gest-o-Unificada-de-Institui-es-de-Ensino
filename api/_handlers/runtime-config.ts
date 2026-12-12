@@ -1,4 +1,4 @@
-import { resolveEffectiveServerConfig } from './_driveUtils.js';
+import { resolveEffectiveServerConfig } from '../_driveUtils.js';
 
 export default async function handler(req: any, res: any) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');

@@ -1,12 +1,12 @@
 import fs from 'fs';
 import path from 'path';
-import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from './_driveUtils.js';
+import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from '../_driveUtils.js';
 import {
   applySameOriginCors,
   checkRateLimit,
   getClientIpAddress,
   verifyRequestSession,
-} from './_sessionUtils.js';
+} from '../_sessionUtils.js';
 
 const SERVER_ONLY_ACTIONS = new Set([
   'get_credentials',

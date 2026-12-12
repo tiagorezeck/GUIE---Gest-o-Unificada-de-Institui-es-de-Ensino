@@ -57,9 +57,52 @@ export const DirectDeviceLinkPanel: React.FC<DirectDeviceLinkPanelProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const PUBLIC_ORIGIN_KEY = 'guie_custom_public_origin_v1';
+  const [customOriginInput, setCustomOriginInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem(PUBLIC_ORIGIN_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const isPreviewHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname.includes('run.app') ||
+      window.location.hostname.includes('aistudio'));
+
+  const resolvedOrigin = useMemo(() => {
+    const trimmed = customOriginInput.trim();
+    if (trimmed) {
+      try {
+        const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+        const parsed = new URL(candidate);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          return parsed.origin;
+        }
+      } catch {
+        // Fallback to window origin while user is typing
+      }
+    }
+    return typeof window !== 'undefined' ? window.location.origin : '';
+  }, [customOriginInput]);
+
+  useEffect(() => {
+    try {
+      const clean = customOriginInput.trim();
+      if (clean) {
+        localStorage.setItem(PUBLIC_ORIGIN_KEY, clean);
+      } else {
+        localStorage.removeItem(PUBLIC_ORIGIN_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [customOriginInput]);
+
   const directUrl = useMemo(() => {
-    if (typeof window === 'undefined') return '/';
-    const base = new URL(window.location.origin);
+    if (typeof window === 'undefined' || !resolvedOrigin) return '/';
+    const base = new URL(resolvedOrigin);
     if (targetDestination === 'dados') {
       base.pathname = '/configuracoes';
       base.searchParams.set('aba', 'dados');
@@ -94,7 +137,7 @@ export const DirectDeviceLinkPanel: React.FC<DirectDeviceLinkPanelProps> = ({
       base.searchParams.set('gas', effectiveUrl);
     }
     return base.toString();
-  }, [targetDestination, embedGasInLink, effectiveUrl]);
+  }, [resolvedOrigin, targetDestination, embedGasInLink, effectiveUrl]);
 
   useEffect(() => {
     let mounted = true;
@@ -215,13 +258,50 @@ export const DirectDeviceLinkPanel: React.FC<DirectDeviceLinkPanelProps> = ({
             ))}
           </div>
 
+          {/* Optional Public Vercel Domain Override (crucial when generating links inside AI Studio) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Domínio Público do Sistema (ex: sua URL da Vercel)
+              </label>
+              {customOriginInput && (
+                <button
+                  type="button"
+                  onClick={() => setCustomOriginInput('')}
+                  className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-700"
+                >
+                  Usar domínio atual
+                </button>
+              )}
+            </div>
+            <input
+              type="text"
+              value={customOriginInput}
+              onChange={(e) => setCustomOriginInput(e.target.value)}
+              placeholder={
+                typeof window !== 'undefined'
+                  ? `Padrão atual: ${window.location.origin} (ou cole https://seu-app.vercel.app)`
+                  : 'https://seu-app.vercel.app'
+              }
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+            />
+            {isPreviewHost && !customOriginInput.trim() && (
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-start gap-2">
+                <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  Você está no ambiente de visualização do AI Studio. Para abrir o Link Direto em outro navegador ou celular, informe acima o endereço publicado na Vercel (ex.: <code className="font-mono">https://seu-app.vercel.app</code>).
+                </span>
+              </div>
+            )}
+          </div>
+
           {/* Direct Link Box */}
           <div className="space-y-2">
             <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
               Link Direto Multi-Dispositivo
             </label>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <div className="relative flex-1">
+            <div className="flex flex-col sm:flex-row flex-wrap gap-2">
+              <div className="relative flex-1 min-w-52">
                 <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
                   type="text"
@@ -252,9 +332,19 @@ export const DirectDeviceLinkPanel: React.FC<DirectDeviceLinkPanelProps> = ({
               </button>
 
               <a
+                href={directUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Abrir em Nova Aba</span>
+              </a>
+
+              <a
                 href={whatsappShareUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
               >
                 <MessageSquare className="w-3.5 h-3.5" />

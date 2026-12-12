@@ -5,13 +5,13 @@ import {
   resolveEffectiveServerConfig,
   validateGasUrl,
   writeLocalServerConfig,
-} from './_driveUtils.js';
+} from '../_driveUtils.js';
 import {
   applySameOriginCors,
   checkRateLimit,
   getClientIpAddress,
   verifyRequestSession,
-} from './_sessionUtils.js';
+} from '../_sessionUtils.js';
 
 function safeCompareSecret(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, 'utf8');

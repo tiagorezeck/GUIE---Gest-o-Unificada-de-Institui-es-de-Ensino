@@ -2279,7 +2279,8 @@ export const SchoolStore = {
           const remoteResetAt = String(cloudData?._meta?.resetAt || '');
           const localResetAt = getStoredLastResetAt();
           const isNewRemoteReset = Boolean(remoteResetAt && remoteResetAt !== localResetAt);
-          if (switchedUrl || isNewRemoteReset) {
+          const isFirstConnectWithData = !prevUrl && hasMeaningfulCloudData(cloudData);
+          if (switchedUrl || isNewRemoteReset || isFirstConnectWithData) {
             dirtyCollections.clear();
             deletedIdsByCollection.clear();
             clearPendingSyncMetadata();

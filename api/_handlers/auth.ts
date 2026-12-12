@@ -11,8 +11,8 @@ import {
   forwardToGoogleAppsScript,
   resolveEffectiveServerConfig,
   validateGasUrl,
-} from './_driveUtils.js';
-import { extractSessionToken, getSessionSigningKey } from './_sessionUtils.js';
+} from '../_driveUtils.js';
+import { extractSessionToken, getSessionSigningKey } from '../_sessionUtils.js';
 
 type UserRole =
   | 'master'
@@ -768,6 +768,53 @@ function hasRealConfiguredAdmin(store: AuthStoreData): boolean {
   );
 }
 
+function resolveAccountFromClaims(
+  claims: { sub: string; role?: UserRole; name?: string } | null | undefined,
+  store: AuthStoreData
+): StoredAccount | undefined {
+  if (!claims?.sub) return undefined;
+  const direct = store.userAccounts.find((u) => u.id === claims.sub);
+  if (direct) return direct;
+
+  const nowIso = new Date().toISOString();
+  if (claims.sub === DEFAULT_ADMIN_ID && !hasRealConfiguredAdmin(store)) {
+    return {
+      id: DEFAULT_ADMIN_ID,
+      name: 'Administrador',
+      email: '',
+      role: 'master',
+      requestedRole: 'master',
+      status: 'ativo',
+      isDefaultAdmin: true,
+      avatar: defaultAvatarForRole('master'),
+      createdAt: nowIso,
+      approvedAt: nowIso,
+      approvedBy: 'Primeiro Acesso (Pendente Conclusão)',
+    };
+  }
+
+  if (isDevQuickLoginAllowed() && claims.sub.startsWith('usr-dev-')) {
+    const devRole = claims.sub.slice('usr-dev-'.length) as UserRole;
+    if (ALL_ROLES.includes(devRole)) {
+      return {
+        id: claims.sub,
+        name: String(claims.name || 'Dev User'),
+        email: '',
+        phone: '',
+        role: devRole,
+        requestedRole: devRole,
+        status: 'ativo',
+        avatar: defaultAvatarForRole(devRole),
+        createdAt: nowIso,
+        approvedAt: nowIso,
+        approvedBy: 'Modo Desenvolvimento',
+      };
+    }
+  }
+
+  return undefined;
+}
+
 function sanitizeAccount(
   acc: StoredAccount,
   options?: { store?: AuthStoreData; includeSensitivePending?: boolean }
@@ -1131,13 +1178,14 @@ export default async function handler(req: any, res: any) {
       const { store } = await loadAuthState({
         targetUrl,
         preferCache: !forceRefresh,
+        preferCandidate: claims?.role === 'master',
       });
 
       let account: StoredAccount | undefined;
       let activeSessionToken = token;
 
       if (claims) {
-        account = store.userAccounts.find((u) => u.id === claims.sub);
+        account = resolveAccountFromClaims(claims, store);
         if (account && account.status === 'ativo') {
           const existingDeviceMatch = findAccountByDeviceCookie(req, store);
           if (!existingDeviceMatch) {
@@ -1459,8 +1507,11 @@ export default async function handler(req: any, res: any) {
         });
       }
 
-      const { store, driveDbSnapshot, driveUrl } = await loadAuthState({ targetUrl });
-      const caller = store.userAccounts.find((u) => u.id === claims.sub);
+      const { store, driveDbSnapshot, driveUrl } = await loadAuthState({
+        targetUrl,
+        preferCandidate: true,
+      });
+      const caller = resolveAccountFromClaims(claims, store);
       const alreadyHasRealAdmin = hasRealConfiguredAdmin(store);
 
       if (alreadyHasRealAdmin && !isPlaceholderAdmin(caller)) {
@@ -2472,7 +2523,7 @@ export default async function handler(req: any, res: any) {
       targetUrl,
       preferCandidate: claims.role === 'master',
     });
-    const actor = store.userAccounts.find((u) => u.id === claims.sub);
+    const actor = resolveAccountFromClaims(claims, store);
     if (!actor || actor.status !== 'ativo') {
       return res.status(401).json({
         status: 'unauthorized',
