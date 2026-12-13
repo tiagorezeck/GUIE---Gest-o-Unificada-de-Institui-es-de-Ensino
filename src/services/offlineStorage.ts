@@ -62,7 +62,14 @@ export const OFFLINE_CATEGORIES: {
 ];
 
 export interface PatchRecordTarget {
-  collection: 'colaboradores' | 'students' | 'schoolInfo' | 'studyMaterials' | 'assignments' | 'submissions';
+  collection:
+    | 'colaboradores'
+    | 'students'
+    | 'schoolInfo'
+    | 'studyMaterials'
+    | 'assignments'
+    | 'submissions'
+    | 'rhDocuments';
   recordId: string;
   field: string;
   downloadField?: string;

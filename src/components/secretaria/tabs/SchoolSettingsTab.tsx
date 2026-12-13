@@ -22,6 +22,12 @@ import { saveMediaOfflineFirst } from '../../../services/offlineStorage';
 import { formatSequentialNumber } from '../../../services/store';
 import { ResolvedImage } from '../../shared/ResolvedImage';
 import { ConfirmDialog } from '../../shared/ConfirmDialog';
+import {
+  maskCNPJ,
+  maskPhone,
+  normalizeEmail,
+  STANDARD_PLACEHOLDERS,
+} from '../../../utils/masks';
 
 interface Props {
   courses: Course[];
@@ -376,19 +382,21 @@ export const SchoolSettingsTab: React.FC<Props> = ({
               <label className="block font-medium text-slate-700 mb-1">CNPJ</label>
               <input
                 type="text"
+                placeholder={STANDARD_PLACEHOLDERS.cnpj}
                 value={infoCnpj}
-                onChange={(e) => setInfoCnpj(e.target.value)}
-                className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                onChange={(e) => setInfoCnpj(maskCNPJ(e.target.value))}
+                className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                 required
               />
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">Telefone Principal</label>
+              <label className="block font-medium text-slate-700 mb-1">Contato Principal</label>
               <input
-                type="text"
+                type="tel"
+                placeholder={STANDARD_PLACEHOLDERS.phone}
                 value={infoPhone}
-                onChange={(e) => setInfoPhone(e.target.value)}
-                className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                onChange={(e) => setInfoPhone(maskPhone(e.target.value))}
+                className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                 required
               />
             </div>
@@ -396,8 +404,9 @@ export const SchoolSettingsTab: React.FC<Props> = ({
               <label className="block font-medium text-slate-700 mb-1">E-mail Institucional</label>
               <input
                 type="email"
+                placeholder={STANDARD_PLACEHOLDERS.email}
                 value={infoEmail}
-                onChange={(e) => setInfoEmail(e.target.value)}
+                onChange={(e) => setInfoEmail(normalizeEmail(e.target.value))}
                 className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
                 required
               />

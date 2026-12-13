@@ -37,11 +37,17 @@ import {
   KeyRound,
   Link2,
   Eye,
-  EyeOff
+  EyeOff,
+  Download,
+  TrendingUp,
+  FileCheck2,
+  PenTool,
 } from 'lucide-react';
 import { 
   Colaborador, 
   ColaboradorFuncao,
+  EmployeeDocumentCategory,
+  EmployeeDocumentRecord,
   PontoRecord, 
   OcorrenciaRH, 
   ClassItem, 
@@ -55,7 +61,14 @@ import {
   Contract,
   Lead,
 } from '../../types';
-import { maskCPF, maskPhone, formatCurrencyBRL } from '../../utils/masks';
+import {
+  maskCPF,
+  maskPhone,
+  maskRG,
+  normalizeEmail,
+  formatCurrencyBRL,
+  STANDARD_PLACEHOLDERS,
+} from '../../utils/masks';
 import {
   calculateDistanceMeters,
   formatDistanceLabel,
@@ -64,7 +77,19 @@ import {
 import { toast } from 'sonner';
 import { ReciboDocenteModal } from './ReciboDocenteModal';
 import { ColaboradorFuncoesEditor } from './ColaboradorFuncoesEditor';
-import { attachPatchTargetToQueuedMedia, saveMediaOfflineFirst } from '../../services/offlineStorage';
+import {
+  attachPatchTargetToQueuedMedia,
+  downloadFileSmart,
+  resolveMediaUrl,
+  saveMediaOfflineFirst,
+} from '../../services/offlineStorage';
+import {
+  computeExpectedDailyWorkloadMinutes,
+  extractLunchTimesFromPonto,
+  formatMinutesHM,
+  formatSignedMinutesHM,
+} from '../../utils/pontoUtils';
+import { generateEspelhoPontoPdf } from '../../utils/pontoDocumentPdf';
 import { ResolvedImage } from '../shared/ResolvedImage';
 import { DigitalSignaturePad } from '../shared/DigitalSignaturePad';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
@@ -150,6 +175,31 @@ interface ColaboradoresRHProps {
       discountMinutes?: number;
     }
   ) => void;
+  onEditPontoFullAdmin?: (
+    pontoId: string,
+    updates: {
+      date?: string;
+      startTime?: string;
+      lunchStart?: string;
+      lunchEnd?: string;
+      realEndTime?: string;
+      locationName?: string;
+      discountMinutes?: number;
+      discountReason?: string;
+      manualDurationMinutes?: number | null;
+      notes?: string;
+      adjustedBy: string;
+    }
+  ) => void;
+  onDeletePonto?: (pontoId: string) => void;
+  onUpdateColaboradorHourBank?: (
+    colaboradorId: string,
+    hourBankMinutes: number,
+    options?: { dailyWorkloadHours?: number; notes?: string; updatedBy?: string }
+  ) => void;
+  employeeDocuments?: EmployeeDocumentRecord[];
+  onAddEmployeeDocument?: (docData: Omit<EmployeeDocumentRecord, 'id'>) => EmployeeDocumentRecord | void;
+  onDeleteEmployeeDocument?: (docId: string) => void;
   onOpenStandalonePonto?: () => void;
   financialAccounts?: FinancialAccount[];
   onPostPayrollToFinance?: (
@@ -206,6 +256,12 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   onFecharPontoColaborador,
   onUpdateSchoolInfo,
   onReviewPontoAdjustment,
+  onEditPontoFullAdmin,
+  onDeletePonto,
+  onUpdateColaboradorHourBank,
+  employeeDocuments = [],
+  onAddEmployeeDocument,
+  onDeleteEmployeeDocument,
   onOpenStandalonePonto,
   financialAccounts = [],
   onPostPayrollToFinance,
@@ -215,7 +271,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   onUpdateAuthCollections,
 }) => {
   const canManageAuth = isSchoolManagerRole(currentUser.role);
-  const [activeTab, setActiveTab] = useState<'colaboradores' | 'pontos' | 'fechamento' | 'ocorrencias' | 'cargos'>('colaboradores');
+  const [activeTab, setActiveTab] = useState<'colaboradores' | 'pontos' | 'documentos' | 'fechamento' | 'ocorrencias' | 'cargos'>('colaboradores');
   const [passwordModalTarget, setPasswordModalTarget] = useState<PasswordModalTarget | null>(null);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [inviteModalColab, setInviteModalColab] = useState<Colaborador | null>(null);
@@ -265,6 +321,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   const [baseSalary, setBaseSalary] = useState<string>('');
   const [hourlyRate, setHourlyRate] = useState<string>('50');
   const [weeklyHours, setWeeklyHours] = useState<string>('24');
+  const [dailyWorkloadHours, setDailyWorkloadHours] = useState<string>('8');
   const [hireDate, setHireDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [status, setStatus] = useState<Colaborador['status']>('Ativo');
   const [avatar, setAvatar] = useState('');
@@ -280,13 +337,40 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Modais Ponto & GPS
+  // Modais Ponto & GPS (upgrade pontoHM: edição completa + filtros data/mês + Banco de Horas)
   const [isGettingLocation, setIsGettingLocation] = useState(false);
   const [adjustingPonto, setAdjustingPonto] = useState<PontoRecord | null>(null);
+  const [adjustDate, setAdjustDate] = useState('');
+  const [adjustStartTime, setAdjustStartTime] = useState('');
+  const [adjustLunchStart, setAdjustLunchStart] = useState('');
+  const [adjustLunchEnd, setAdjustLunchEnd] = useState('');
   const [adjustRealEndTime, setAdjustRealEndTime] = useState('');
+  const [adjustLocationName, setAdjustLocationName] = useState('');
   const [adjustDiscountMinutes, setAdjustDiscountMinutes] = useState(0);
   const [adjustDiscountReason, setAdjustDiscountReason] = useState('');
+  const [adjustManualHours, setAdjustManualHours] = useState<string>('');
   const [adjustNotes, setAdjustNotes] = useState('');
+
+  // Banco de Horas Modal (Admin)
+  const [hourBankTarget, setHourBankTarget] = useState<Colaborador | null>(null);
+  const [hourBankEditHours, setHourBankEditHours] = useState<string>('0');
+  const [hourBankDailyWorkload, setHourBankDailyWorkload] = useState<string>('8');
+  const [hourBankEditNotes, setHourBankEditNotes] = useState<string>('');
+
+  // Holerites & Documentos RH (Admin)
+  const [showDocUploadModal, setShowDocUploadModal] = useState(false);
+  const [docColabId, setDocColabId] = useState(colaboradores[0]?.id || '');
+  const [docTitle, setDocTitle] = useState('');
+  const [docCategory, setDocCategory] = useState<EmployeeDocumentCategory>('Holerite');
+  const [docRefMonth, setDocRefMonth] = useState<string>(new Date().toISOString().slice(0, 7));
+  const [docRequiresSign, setDocRequiresSign] = useState(true);
+  const [docNotes, setDocNotes] = useState('');
+  const [docSelectedFile, setDocSelectedFile] = useState<File | null>(null);
+  const [docUploading, setDocUploading] = useState(false);
+  const [docFilterColab, setDocFilterColab] = useState('todos');
+  const [adminPreviewDoc, setAdminPreviewDoc] = useState<EmployeeDocumentRecord | null>(null);
+  const [adminPreviewUrl, setAdminPreviewUrl] = useState<string>('');
+  const [adminPreviewSigned, setAdminPreviewSigned] = useState(false);
 
   // Pausa Modal
   const [pausaPontoTarget, setPausaPontoTarget] = useState<PontoRecord | null>(null);
@@ -304,6 +388,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   // Filtros Ponto
   const [pontoColabFilter, setPontoColabFilter] = useState('todos');
   const [pontoStatusFilter, setPontoStatusFilter] = useState('todos');
+  const [pontoDateFilter, setPontoDateFilter] = useState('');
+  const [pontoMonthFilter, setPontoMonthFilter] = useState('');
 
   // Modais Ocorrência
   const [showAddOcModal, setShowAddOcModal] = useState(false);
@@ -388,6 +474,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     setBaseSalary('');
     setHourlyRate('');
     setWeeklyHours('24');
+    setDailyWorkloadHours('8');
     setHireDate(new Date().toISOString().split('T')[0]);
     setStatus('Ativo');
     setAvatar('');
@@ -540,6 +627,9 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     setBaseSalary(colab.baseSalary ? String(colab.baseSalary) : '');
     setHourlyRate(colab.hourlyRate ? String(colab.hourlyRate) : '');
     setWeeklyHours(colab.weeklyHours ? String(colab.weeklyHours) : '');
+    setDailyWorkloadHours(
+      colab.dailyWorkloadHours !== undefined ? String(colab.dailyWorkloadHours) : '8'
+    );
     setHireDate(colab.hireDate);
     setStatus(colab.status);
     setAvatar(colab.avatar || '');
@@ -747,6 +837,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
       baseSalary: sumFixed > 0 ? sumFixed : baseSalary ? Number(baseSalary) : undefined,
       hourlyRate: firstHourly ? firstHourly.amount : undefined,
       weeklyHours: weeklyHours ? Number(weeklyHours) : undefined,
+      dailyWorkloadHours: dailyWorkloadHours ? Number(dailyWorkloadHours) : 8,
       hireDate,
       status,
       avatar: avatar.trim() || undefined,
@@ -1044,12 +1135,19 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     toast.success(`Ponto finalizado com sucesso às ${timeStr}!`);
   };
 
-  // Ajuste de Ponto pelo Gestor
+  // Ajuste / Edição Completa de Ponto pelo Gestor (espelho de admin.html do pontoHM)
   const handleOpenAdjustPonto = (p: PontoRecord) => {
+    const lunch = extractLunchTimesFromPonto(p);
     setAdjustingPonto(p);
-    setAdjustRealEndTime(p.realEndTime || p.expectedEndTime || p.startTime);
+    setAdjustDate(p.date || '');
+    setAdjustStartTime(p.startTime || '08:00');
+    setAdjustLunchStart(lunch.lunchStart || '');
+    setAdjustLunchEnd(lunch.lunchEnd || '');
+    setAdjustRealEndTime(p.realEndTime || p.expectedEndTime || '');
+    setAdjustLocationName(p.locationName || '');
     setAdjustDiscountMinutes(p.discountMinutes || 0);
     setAdjustDiscountReason(p.discountReason || '');
+    setAdjustManualHours('');
     setAdjustNotes(p.notes || '');
   };
 
@@ -1062,16 +1160,134 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
       return;
     }
 
-    onAjustarPontoGestor(adjustingPonto.id, {
-      realEndTime: adjustRealEndTime,
-      discountMinutes: Number(adjustDiscountMinutes),
-      discountReason: adjustDiscountReason.trim(),
-      adjustedBy: currentUser.name || 'Gestor / Diretor',
-      notes: adjustNotes.trim(),
-    });
+    const manualTrim = adjustManualHours.trim().replace(',', '.');
+    const parsedManualMinutes =
+      manualTrim !== '' && Number.isFinite(Number(manualTrim)) && Number(manualTrim) >= 0
+        ? Math.round(Number(manualTrim) * 60)
+        : null;
+
+    if (onEditPontoFullAdmin) {
+      onEditPontoFullAdmin(adjustingPonto.id, {
+        date: adjustDate || adjustingPonto.date,
+        startTime: adjustStartTime || adjustingPonto.startTime,
+        lunchStart: adjustLunchStart,
+        lunchEnd: adjustLunchEnd,
+        realEndTime: adjustRealEndTime,
+        locationName: adjustLocationName.trim(),
+        discountMinutes: Number(adjustDiscountMinutes),
+        discountReason: adjustDiscountReason.trim(),
+        manualDurationMinutes: parsedManualMinutes,
+        notes: adjustNotes.trim(),
+        adjustedBy: currentUser.name || 'Gestor / Diretor',
+      });
+    } else {
+      onAjustarPontoGestor(adjustingPonto.id, {
+        realEndTime: adjustRealEndTime,
+        discountMinutes: Number(adjustDiscountMinutes),
+        discountReason: adjustDiscountReason.trim(),
+        adjustedBy: currentUser.name || 'Gestor / Diretor',
+        notes: adjustNotes.trim(),
+      });
+    }
 
     toast.success(`Espelho de ponto de ${adjustingPonto.colaboradorNome} atualizado.`);
     setAdjustingPonto(null);
+  };
+
+  const handleOpenHourBankModal = (colab: Colaborador) => {
+    setHourBankTarget(colab);
+    const currentHours = Number(((colab.hourBankMinutes || 0) / 60).toFixed(2));
+    setHourBankEditHours(String(currentHours));
+    const expectedMin = computeExpectedDailyWorkloadMinutes(colab);
+    setHourBankDailyWorkload(String(Number((expectedMin / 60).toFixed(2))));
+    setHourBankEditNotes(colab.hourBankNotes || '');
+  };
+
+  const handleSaveHourBank = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hourBankTarget || !onUpdateColaboradorHourBank) return;
+    const hoursVal = Number(String(hourBankEditHours).replace(',', '.'));
+    const dailyVal = Number(String(hourBankDailyWorkload).replace(',', '.'));
+    if (!Number.isFinite(hoursVal)) {
+      toast.error('Informe um saldo válido em horas (ex: 2.5 ou -1.5).');
+      return;
+    }
+    const nextMin = Math.round(hoursVal * 60);
+    onUpdateColaboradorHourBank(hourBankTarget.id, nextMin, {
+      dailyWorkloadHours: Number.isFinite(dailyVal) && dailyVal >= 0 ? dailyVal : 8,
+      notes: hourBankEditNotes.trim() || undefined,
+      updatedBy: currentUser.name || 'Gestor RH',
+    });
+    toast.success(`Banco de horas de ${hourBankTarget.name} atualizado!`);
+    setHourBankTarget(null);
+  };
+
+  const handleUploadEmployeeDocument = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddEmployeeDocument) return;
+    const colab = colaboradores.find((c) => c.id === docColabId);
+    if (!colab) {
+      toast.error('Selecione o colaborador destinatário.');
+      return;
+    }
+    if (!docSelectedFile) {
+      toast.error('Selecione o arquivo PDF ou imagem para enviar.');
+      return;
+    }
+    const titleFinal = docTitle.trim() || docSelectedFile.name;
+
+    setDocUploading(true);
+    const toastId = toast.loading('Enviando documento para o cofre/Drive...');
+    try {
+      const saved = await saveMediaOfflineFirst(docSelectedFile, 'documentos', {
+        customName: docSelectedFile.name,
+      });
+      const created = onAddEmployeeDocument({
+        colaboradorId: colab.id,
+        colaboradorNome: colab.name,
+        title: titleFinal,
+        category: docCategory,
+        referenceMonth: docRefMonth || undefined,
+        fileName: docSelectedFile.name,
+        mimeType: docSelectedFile.type || 'application/pdf',
+        fileUrl: saved.url,
+        downloadUrl: saved.downloadUrl,
+        driveFileId: saved.driveFileId,
+        status: 'Pendente',
+        requiresSignature: docRequiresSign,
+        sentAt: new Date().toISOString(),
+        sentBy: currentUser.name || 'RH / Direção',
+        notes: docNotes.trim() || undefined,
+      });
+      if (created?.id && saved.url.startsWith('offline-media://')) {
+        void attachPatchTargetToQueuedMedia(saved.url, {
+          collection: 'rhDocuments',
+          recordId: created.id,
+          field: 'fileUrl',
+          downloadField: 'downloadUrl',
+          driveFileIdField: 'driveFileId',
+        });
+      }
+      toast.dismiss(toastId);
+      toast.success(`"${titleFinal}" enviado para ${colab.name}!`);
+      setShowDocUploadModal(false);
+      setDocTitle('');
+      setDocNotes('');
+      setDocSelectedFile(null);
+    } catch (err: any) {
+      toast.dismiss(toastId);
+      toast.error(err?.message || 'Falha ao anexar documento.');
+    } finally {
+      setDocUploading(false);
+    }
+  };
+
+  const handleOpenAdminPreviewDoc = async (doc: EmployeeDocumentRecord, signedVersion = false) => {
+    const rawUrl = signedVersion && doc.signedFileUrl ? doc.signedFileUrl : doc.fileUrl;
+    const resolved = await resolveMediaUrl(rawUrl);
+    setAdminPreviewSigned(signedVersion);
+    setAdminPreviewUrl(resolved || rawUrl);
+    setAdminPreviewDoc(doc);
   };
 
   const openNewCargoModal = () => {
@@ -1185,9 +1401,17 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     return pontos.filter((p) => {
       const matchColab = pontoColabFilter === 'todos' || p.colaboradorId === pontoColabFilter;
       const matchStatus = pontoStatusFilter === 'todos' || p.status === pontoStatusFilter;
-      return matchColab && matchStatus;
+      const matchDate = !pontoDateFilter || p.date === pontoDateFilter;
+      const matchMonth = !pontoMonthFilter || p.date.startsWith(pontoMonthFilter);
+      return matchColab && matchStatus && matchDate && matchMonth;
     });
-  }, [pontos, pontoColabFilter, pontoStatusFilter]);
+  }, [pontos, pontoColabFilter, pontoStatusFilter, pontoDateFilter, pontoMonthFilter]);
+
+  const filteredDocuments = useMemo(() => {
+    return (employeeDocuments || [])
+      .filter((d) => docFilterColab === 'todos' || d.colaboradorId === docFilterColab)
+      .sort((a, b) => (b.sentAt || '').localeCompare(a.sentAt || ''));
+  }, [employeeDocuments, docFilterColab]);
 
   // Contadores
   const hojeStr = new Date().toISOString().split('T')[0];
@@ -1348,6 +1572,20 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                     ? `${pontosEmAndamento.length} abertos`
                     : undefined 
               },
+              {
+                id: 'documentos',
+                label: 'Holerites & Docs',
+                icon: FileCheck2,
+                badge:
+                  employeeDocuments.filter((d) => d.requiresSignature && d.status !== 'Assinado')
+                    .length > 0
+                    ? `${
+                        employeeDocuments.filter(
+                          (d) => d.requiresSignature && d.status !== 'Assinado'
+                        ).length
+                      } pend.`
+                    : undefined,
+              },
               { id: 'fechamento', label: 'Fechamento & Recibos (Unificado)', icon: FileText, highlight: true },
               { id: 'ocorrencias', label: 'Faltas & Ocorrências', icon: AlertTriangle },
               { id: 'cargos', label: 'Cargos & Estrutura', icon: Building },
@@ -1399,6 +1637,19 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
               >
                 <Plus className="w-4 h-4" />
                 <span>Registrar Ponto Manual</span>
+              </button>
+            )}
+
+            {activeTab === 'documentos' && onAddEmployeeDocument && (
+              <button
+                onClick={() => {
+                  if (!docColabId && colaboradores[0]) setDocColabId(colaboradores[0].id);
+                  setShowDocUploadModal(true);
+                }}
+                className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Enviar Holerite / Doc</span>
               </button>
             )}
 
@@ -1882,6 +2133,32 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                             <span className="font-mono text-slate-700 truncate">{colab.pixKey}</span>
                           </div>
                         )}
+                        {pontoAtivo && (
+                          <div className="flex items-center justify-between text-[11px] pt-1 border-t border-dashed border-slate-200">
+                            <span className="text-slate-500 font-medium">Banco de Horas:</span>
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`font-mono font-bold px-1.5 py-0.5 rounded ${
+                                  (colab.hourBankMinutes || 0) >= 0
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : 'bg-rose-50 text-rose-700'
+                                }`}
+                              >
+                                {formatSignedMinutesHM(colab.hourBankMinutes || 0)}
+                              </span>
+                              {onUpdateColaboradorHourBank && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenHourBankModal(colab)}
+                                  className="text-[10px] font-bold text-indigo-600 hover:underline"
+                                  title="Editar Banco de Horas e Carga Diária"
+                                >
+                                  Editar
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -2201,8 +2478,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
               </div>
             )}
 
-            {/* Filtros de Ponto */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Filtros de Ponto & Exportação Espelho PDF (espelho de admin.html) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-center">
               <select
                 value={pontoColabFilter}
                 onChange={(e) => setPontoColabFilter(e.target.value)}
@@ -2226,7 +2503,103 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 <option value="finalizado">Finalizado / Regular</option>
                 <option value="ajustado_gestor">Ajustado pelo Gestor (Com Desconto)</option>
               </select>
+
+              <input
+                type="date"
+                value={pontoDateFilter}
+                onChange={(e) => setPontoDateFilter(e.target.value)}
+                title="Filtrar por data específica"
+                className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"
+              />
+
+              <input
+                type="month"
+                value={pontoMonthFilter}
+                onChange={(e) => setPontoMonthFilter(e.target.value)}
+                title="Filtrar por mês"
+                className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"
+              />
+
+              <div className="flex items-center gap-2">
+                {(pontoDateFilter || pontoMonthFilter) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPontoDateFilter('');
+                      setPontoMonthFilter('');
+                    }}
+                    className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold"
+                  >
+                    Limpar Datas
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetColab =
+                      pontoColabFilter !== 'todos'
+                        ? colaboradores.find((c) => c.id === pontoColabFilter)
+                        : colaboradores[0];
+                    if (!targetColab) {
+                      toast.warning('Cadastre ou selecione um colaborador para gerar o Espelho PDF.');
+                      return;
+                    }
+                    generateEspelhoPontoPdf({
+                      schoolInfo,
+                      colaborador: targetColab,
+                      pontos,
+                      monthRef: pontoMonthFilter || fechamentoMes || 'todos',
+                    });
+                    toast.success(`Espelho de ponto PDF de ${targetColab.name} gerado!`);
+                  }}
+                  className="flex-1 px-3 py-2.5 bg-slate-900 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Espelho PDF</span>
+                </button>
+              </div>
             </div>
+
+            {pontoColabFilter !== 'todos' && (() => {
+              const selColab = colaboradores.find((c) => c.id === pontoColabFilter);
+              if (!selColab) return null;
+              const bankMin = selColab.hourBankMinutes || 0;
+              return (
+                <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2.5">
+                    {bankMin >= 0 ? (
+                      <TrendingUp className="w-4 h-4 text-emerald-600" />
+                    ) : (
+                      <TrendingDown className="w-4 h-4 text-rose-600" />
+                    )}
+                    <div>
+                      <span className="font-bold text-slate-900">{selColab.name}</span>
+                      <span className="text-slate-600 ml-2">
+                        Carga diária: {formatMinutesHM(computeExpectedDailyWorkloadMinutes(selColab))}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span
+                      className={`font-mono font-black text-sm ${
+                        bankMin >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      Banco de Horas: {formatSignedMinutesHM(bankMin)}
+                    </span>
+                    {onUpdateColaboradorHourBank && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenHourBankModal(selColab)}
+                        className="px-3 py-1 bg-white border border-indigo-200 text-indigo-700 rounded-lg font-bold hover:bg-indigo-100"
+                      >
+                        Ajustar Banco
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Lista / Tabela de Pontos */}
             <div className="overflow-x-auto border border-slate-200 rounded-2xl">
@@ -2237,9 +2610,9 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                     <th className="py-3 px-4">Colaborador(a)</th>
                     <th className="py-3 px-4">Tipo & Atividade</th>
                     <th className="py-3 px-4">Localização & GPS</th>
-                    <th className="py-3 px-4">Pausas Justificadas</th>
+                    <th className="py-3 px-4">Pausas / Almoço</th>
                     <th className="py-3 px-4 text-center">Duração Líquida</th>
-                    <th className="py-3 px-4 text-center">Descontos Gestor</th>
+                    <th className="py-3 px-4 text-center">Saldo / Descontos</th>
                     <th className="py-3 px-4 text-right">Ações</th>
                   </tr>
                 </thead>
@@ -2249,6 +2622,15 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                     const hasDiscount = (p.discountMinutes || 0) > 0;
                     const horasDecimais = Number((p.durationMinutes / 60).toFixed(2));
                     const pausasAbertas = (p.pausas || []).filter((pa) => !pa.endTime);
+                    const lunch = extractLunchTimesFromPonto(p);
+                    const targetColab = colaboradores.find((c) => c.id === p.colaboradorId);
+                    const expectedMin =
+                      p.expectedWorkloadMinutes ?? computeExpectedDailyWorkloadMinutes(targetColab);
+                    const dayOv = isOpen
+                      ? null
+                      : p.overtimeMinutes !== undefined
+                      ? p.overtimeMinutes
+                      : p.durationMinutes - expectedMin;
 
                     return (
                       <tr key={p.id} className="hover:bg-slate-50/80 transition">
@@ -2259,6 +2641,11 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                           <span className="font-mono text-slate-600 block text-[11px]">
                             {p.startTime} - {p.realEndTime || p.expectedEndTime || (isOpen ? 'Em aberto...' : '--:--')}
                           </span>
+                          {(lunch.lunchStart || lunch.lunchEnd) && (
+                            <span className="font-mono text-[10px] text-amber-700 block">
+                              Almoço: {lunch.lunchStart || '--:--'} - {lunch.lunchEnd || '...'}
+                            </span>
+                          )}
                         </td>
 
                         <td className="py-3 px-4">
@@ -2352,17 +2739,26 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                           ) : (
                             <div>
                               <span className="font-bold text-slate-900 block">
-                                {Math.floor(p.durationMinutes / 60)}h {p.durationMinutes % 60}m
+                                {formatMinutesHM(p.durationMinutes)}
                               </span>
                               <span className="text-[10px] text-slate-500">({horasDecimais}h)</span>
                             </div>
                           )}
                         </td>
 
-                        <td className="py-3 px-4 text-center whitespace-nowrap">
+                        <td className="py-3 px-4 text-center whitespace-nowrap space-y-0.5">
+                          {dayOv !== null && (
+                            <span
+                              className={`block font-mono font-bold text-[11px] ${
+                                dayOv >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                              }`}
+                            >
+                              {formatSignedMinutesHM(dayOv)}
+                            </span>
+                          )}
                           {hasDiscount ? (
                             <div>
-                              <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700 font-bold text-[11px] border border-amber-200">
+                              <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700 font-bold text-[10px] border border-amber-200">
                                 -{p.discountMinutes} min
                               </span>
                               {p.discountReason && (
@@ -2372,7 +2768,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                               )}
                             </div>
                           ) : (
-                            <span className="text-slate-400 text-[11px]">—</span>
+                            dayOv === null && <span className="text-slate-400 text-[11px]">—</span>
                           )}
                         </td>
 
@@ -2388,10 +2784,35 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                           <button
                             onClick={() => handleOpenAdjustPonto(p)}
                             className="px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-600 rounded-lg text-[11px] font-bold transition border border-slate-200"
-                            title="Auditar horário de saída e aplicar descontos"
+                            title="Editar horários completos, almoço, local e descontos"
                           >
-                            Ajustar / Descontar
+                            Editar / Ajustar
                           </button>
+                          {onDeletePonto && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmState({
+                                  open: true,
+                                  title: 'Excluir Registro de Ponto',
+                                  message: `Deseja realmente excluir o ponto de ${p.colaboradorNome} em ${new Date(
+                                    p.date + 'T00:00:00'
+                                  ).toLocaleDateString('pt-BR')}? O saldo no Banco de Horas será recalculado automaticamente.`,
+                                  confirmLabel: 'Excluir Ponto',
+                                  variant: 'danger',
+                                  onConfirm: () => {
+                                    onDeletePonto(p.id);
+                                    toast.success('Registro de ponto excluído.');
+                                    setConfirmState((prev) => ({ ...prev, open: false }));
+                                  },
+                                })
+                              }
+                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition inline-flex items-center"
+                              title="Excluir registro de ponto"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </td>
                       </tr>
                     );
@@ -2399,6 +2820,167 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+
+        {/* TAB 2B: HOLERITES & DOCUMENTOS DO TIME (ENVIO + ASSINATURA DIGITAL) */}
+        {activeTab === 'documentos' && (
+          <div className="p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-indigo-50/60 rounded-2xl border border-indigo-100">
+              <div>
+                <h3 className="font-bold text-indigo-950 text-base flex items-center gap-2">
+                  <FileCheck2 className="w-5 h-5 text-indigo-600" />
+                  <span>Holerites, Folhas de Ponto &amp; Documentos da Equipe</span>
+                </h3>
+                <p className="text-xs text-indigo-800 mt-0.5">
+                  Envie PDFs ou imagens para o colaborador visualizar, baixar e assinar digitalmente no próprio PDF direto pelo Portal do Ponto.
+                </p>
+              </div>
+              <select
+                value={docFilterColab}
+                onChange={(e) => setDocFilterColab(e.target.value)}
+                className="px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-semibold text-slate-800"
+              >
+                <option value="todos">Todos os Colaboradores</option>
+                {colaboradores.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {filteredDocuments.length === 0 ? (
+              <div className="p-10 text-center border border-dashed border-slate-300 rounded-2xl text-xs text-slate-500 space-y-2">
+                <FileText className="w-8 h-8 text-slate-300 mx-auto" />
+                <p className="font-semibold">Nenhum documento enviado ainda.</p>
+                {onAddEmployeeDocument && (
+                  <button
+                    type="button"
+                    onClick={() => setShowDocUploadModal(true)}
+                    className="px-4 py-2 bg-indigo-600 text-white rounded-xl font-bold inline-flex items-center gap-1.5"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Enviar Primeiro Documento</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200">
+                    <tr>
+                      <th className="py-3 px-4">Documento</th>
+                      <th className="py-3 px-4">Colaborador</th>
+                      <th className="py-3 px-4">Competência</th>
+                      <th className="py-3 px-4 text-center">Status Assinatura</th>
+                      <th className="py-3 px-4 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredDocuments.map((doc) => (
+                      <tr key={doc.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4">
+                          <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
+                            {doc.category}
+                          </span>
+                          <p className="font-bold text-slate-900 mt-1">{doc.title}</p>
+                          <p className="text-[11px] text-slate-500 truncate max-w-[260px]">
+                            {doc.signedFileName || doc.fileName}
+                          </p>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="font-bold text-slate-800 block">{doc.colaboradorNome}</span>
+                          <span className="text-[11px] text-slate-400">
+                            Enviado em {new Date(doc.sentAt).toLocaleDateString('pt-BR')}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-slate-700">
+                          {doc.referenceMonth || '—'}
+                        </td>
+                        <td className="py-3 px-4 text-center">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              doc.status === 'Assinado'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : doc.status === 'Visualizado'
+                                ? 'bg-sky-100 text-sky-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {doc.status}
+                          </span>
+                          {doc.signedAt && (
+                            <span className="block text-[10px] text-emerald-700 mt-0.5">
+                              {new Date(doc.signedAt).toLocaleString('pt-BR')}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenAdminPreviewDoc(doc, false)}
+                            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-bold"
+                          >
+                            Original
+                          </button>
+                          {doc.status === 'Assinado' && doc.signedFileUrl && (
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenAdminPreviewDoc(doc, true)}
+                              className="px-2.5 py-1 bg-emerald-100 hover:bg-emerald-200 text-emerald-800 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                            >
+                              <PenTool className="w-3 h-3" />
+                              <span>Ver Assinado</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const useSigned = Boolean(doc.signedFileUrl);
+                              const res = await downloadFileSmart({
+                                fileUrl: useSigned ? doc.signedFileUrl : doc.fileUrl,
+                                downloadUrl: useSigned ? doc.signedDownloadUrl : doc.downloadUrl,
+                                driveFileId: useSigned ? doc.signedDriveFileId : doc.driveFileId,
+                                fileName: useSigned ? doc.signedFileName || doc.fileName : doc.fileName,
+                              });
+                              if (res.ok) toast.success(res.message || 'Download iniciado!');
+                              else toast.error(res.message || 'Arquivo indisponível.');
+                            }}
+                            className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Baixar</span>
+                          </button>
+                          {onDeleteEmployeeDocument && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmState({
+                                  open: true,
+                                  title: 'Excluir Documento',
+                                  message: `Remover "${doc.title}" enviado para ${doc.colaboradorNome}?`,
+                                  confirmLabel: 'Excluir',
+                                  variant: 'danger',
+                                  onConfirm: () => {
+                                    onDeleteEmployeeDocument(doc.id);
+                                    toast.success('Documento removido.');
+                                    setConfirmState((prev) => ({ ...prev, open: false }));
+                                  },
+                                })
+                              }
+                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 inline-flex items-center"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 
@@ -3086,9 +3668,9 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                   <input
                     type="email"
                     required={!isFreelancerCadastro}
-                    placeholder={isFreelancerCadastro ? 'Opcional para freelancer' : 'Ex: carlos.silva@learnupescola.com.br'}
+                    placeholder={isFreelancerCadastro ? 'Opcional para freelancer' : STANDARD_PLACEHOLDERS.email}
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => setEmail(normalizeEmail(e.target.value))}
                     className="w-full border border-slate-300 rounded-xl p-2.5"
                   />
                 </div>
@@ -3097,15 +3679,15 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Telefone / WhatsApp {isFreelancerCadastro ? <span className="text-slate-400 font-normal">(opcional)</span> : '*'}
+                    Contato / WhatsApp {isFreelancerCadastro ? <span className="text-slate-400 font-normal">(opcional)</span> : '*'}
                   </label>
                   <input
-                    type="text"
+                    type="tel"
                     required={!isFreelancerCadastro}
-                    placeholder={isFreelancerCadastro ? 'Opcional' : '(11) 98765-4321'}
+                    placeholder={isFreelancerCadastro ? 'Opcional' : STANDARD_PLACEHOLDERS.phone}
                     value={phone}
                     onChange={(e) => setPhone(maskPhone(e.target.value))}
-                    className="w-full border border-slate-300 rounded-xl p-2.5"
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono"
                   />
                 </div>
 
@@ -3116,10 +3698,10 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                   <input
                     type="text"
                     required={!isFreelancerCadastro}
-                    placeholder={isFreelancerCadastro ? 'Opcional' : '000.000.000-00'}
+                    placeholder={isFreelancerCadastro ? 'Opcional' : STANDARD_PLACEHOLDERS.cpf}
                     value={cpf}
                     onChange={(e) => setCpf(maskCPF(e.target.value))}
-                    className="w-full border border-slate-300 rounded-xl p-2.5"
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono"
                   />
                 </div>
 
@@ -3127,10 +3709,10 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                   <label className="block font-semibold text-slate-700 mb-1">RG</label>
                   <input
                     type="text"
-                    placeholder="00.000.000-0"
+                    placeholder={STANDARD_PLACEHOLDERS.rg}
                     value={rg}
-                    onChange={(e) => setRg(e.target.value)}
-                    className="w-full border border-slate-300 rounded-xl p-2.5"
+                    onChange={(e) => setRg(maskRG(e.target.value))}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono"
                   />
                 </div>
               </div>
@@ -3145,8 +3727,8 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                 allowPrivilegedRoles={isSchoolManagerRole(currentUser.role)}
               />
 
-              {/* Pagamento, PIX e Status */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 bg-slate-50 rounded-2xl border border-slate-200">
+              {/* Pagamento, PIX, Carga Diária e Status */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 p-3 bg-slate-50 rounded-2xl border border-slate-200">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Dia de Fechamento / Pgto *</label>
                   <select
@@ -3170,6 +3752,20 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                     placeholder="CPF, E-mail ou Telefone..."
                     value={pixKey}
                     onChange={(e) => setPixKey(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Jornada Diária (Banco h/dia)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="24"
+                    step="0.5"
+                    placeholder="8"
+                    value={dailyWorkloadHours}
+                    onChange={(e) => setDailyWorkloadHours(e.target.value)}
                     className="w-full border border-slate-300 rounded-xl p-2.5 font-mono bg-white"
                   />
                 </div>
@@ -3448,14 +4044,16 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
         </div>
       )}
 
-      {/* MODAL 2: AJUSTAR PONTO GESTOR (DESCONTAR SAÍDA ANTECIPADA) */}
+      {/* MODAL 2: EDIÇÃO COMPLETA & AUDITORIA DE PONTO GESTOR (espelho de admin.html) */}
       {adjustingPonto && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-2 sm:p-4">
-          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-lg w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto subtle-scrollbar p-4 sm:p-6 shadow-2xl space-y-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-xl w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto subtle-scrollbar p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center space-x-2 text-amber-600">
                 <ShieldCheck className="w-5 h-5" />
-                <h3 className="font-bold text-slate-900 text-base">Auditoria & Ajuste de Ponto (Gestor)</h3>
+                <h3 className="font-bold text-slate-900 text-base">
+                  Edição Completa &amp; Auditoria de Ponto (Gestor)
+                </h3>
               </div>
               <button onClick={() => setAdjustingPonto(null)} className="text-slate-400 hover:text-slate-600">
                 <X className="w-5 h-5" />
@@ -3466,46 +4064,111 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
               <div className="p-3 bg-amber-50 rounded-xl border border-amber-200">
                 <p className="font-bold text-amber-900">{adjustingPonto.colaboradorNome}</p>
                 <p className="text-amber-800 text-[11px] mt-0.5">
-                  Aula / Ponto: {adjustingPonto.className || 'Presencial'} • Data: {adjustingPonto.date}
-                </p>
-                <p className="text-amber-700 text-[11px]">
-                  Horário Registrado Inicial: {adjustingPonto.startTime} às {adjustingPonto.realEndTime || adjustingPonto.expectedEndTime || '--:--'}
+                  Atividade: {adjustingPonto.className || 'Presencial'} • Atual:{' '}
+                  {adjustingPonto.startTime} às{' '}
+                  {adjustingPonto.realEndTime || adjustingPonto.expectedEndTime || '--:--'} (
+                  {formatMinutesHM(adjustingPonto.durationMinutes)})
                 </p>
               </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Horário Real de Saída (HH:mm) *</label>
-                <input
-                  type="time"
-                  required
-                  value={adjustRealEndTime}
-                  onChange={(e) => setAdjustRealEndTime(e.target.value)}
-                  className="w-full border border-slate-300 rounded-xl p-2.5 font-mono text-sm"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Data *</label>
+                  <input
+                    type="date"
+                    required
+                    value={adjustDate}
+                    onChange={(e) => setAdjustDate(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Localização / Endereço</label>
+                  <input
+                    type="text"
+                    value={adjustLocationName}
+                    onChange={(e) => setAdjustLocationName(e.target.value)}
+                    placeholder="Sede da Escola / GPS"
+                    className="w-full border border-slate-300 rounded-xl p-2.5"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Entrada *</label>
+                  <input
+                    type="time"
+                    required
+                    value={adjustStartTime}
+                    onChange={(e) => setAdjustStartTime(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Início Almoço</label>
+                  <input
+                    type="time"
+                    value={adjustLunchStart}
+                    onChange={(e) => setAdjustLunchStart(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Fim Almoço</label>
+                  <input
+                    type="time"
+                    value={adjustLunchEnd}
+                    onChange={(e) => setAdjustLunchEnd(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Saída Real</label>
+                  <input
+                    type="time"
+                    value={adjustRealEndTime}
+                    onChange={(e) => setAdjustRealEndTime(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Desconto Gestor (minutos)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="480"
+                    value={adjustDiscountMinutes}
+                    onChange={(e) => setAdjustDiscountMinutes(Number(e.target.value))}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-bold text-amber-700"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Total Líquido Manual (horas, opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={adjustManualHours}
+                    onChange={(e) => setAdjustManualHours(e.target.value)}
+                    placeholder="Auto (ou ex: 7.5)"
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono"
+                  />
+                </div>
               </div>
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Desconto de Minutos Não Cumpridos (minutos)
+                  Justificativa do Desconto {adjustDiscountMinutes > 0 ? '*' : '(opcional)'}
                 </label>
                 <input
-                  type="number"
-                  min="0"
-                  max="480"
-                  value={adjustDiscountMinutes}
-                  onChange={(e) => setAdjustDiscountMinutes(Number(e.target.value))}
-                  className="w-full border border-slate-300 rounded-xl p-2.5 font-bold text-amber-700"
-                />
-                <span className="text-[10px] text-slate-400 mt-0.5 block">
-                  Ex: Se saiu 25 min mais cedo, informe 25 para abater do fechamento da hora-aula.
-                </span>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Justificativa / Motivo do Desconto *</label>
-                <input
                   type="text"
-                  placeholder="Ex: Saiu 25 minutos mais cedo antes do término da turma noturna"
+                  placeholder="Ex: Saiu 25 minutos mais cedo antes do término da jornada"
                   value={adjustDiscountReason}
                   onChange={(e) => setAdjustDiscountReason(e.target.value)}
                   className="w-full border border-slate-300 rounded-xl p-2.5"
@@ -3535,7 +4198,7 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                   type="submit"
                   className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold shadow-xs"
                 >
-                  Salvar Ajuste do Gestor
+                  Salvar &amp; Recalcular Banco de Horas
                 </button>
               </div>
             </form>
@@ -4115,6 +4778,291 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
             else toast.success(msg);
           }}
         />
+      )}
+
+      {/* MODAL 10: EDITAR BANCO DE HORAS DO COLABORADOR (espelho de admin.html #hourBankModal) */}
+      {hourBankTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-2 sm:p-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-md w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto subtle-scrollbar p-4 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2 text-indigo-600">
+                <Clock className="w-5 h-5" />
+                <div>
+                  <h3 className="font-bold text-slate-900 text-base">Editar Banco de Horas</h3>
+                  <p className="text-[11px] text-slate-500">{hourBankTarget.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHourBankTarget(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveHourBank} className="space-y-4 text-xs">
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
+                <span className="text-slate-600 font-medium">Saldo Atual:</span>
+                <span
+                  className={`font-mono font-black text-sm ${
+                    (hourBankTarget.hourBankMinutes || 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  {formatSignedMinutesHM(hourBankTarget.hourBankMinutes || 0)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Novo Saldo (em horas decimais) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={hourBankEditHours}
+                    onChange={(e) => setHourBankEditHours(e.target.value)}
+                    placeholder="Ex: 3.5 ou -2"
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono font-bold"
+                  />
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">
+                    Use valores negativos para saldo devedor.
+                  </span>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Carga Diária Base (horas) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={hourBankDailyWorkload}
+                    onChange={(e) => setHourBankDailyWorkload(e.target.value)}
+                    placeholder="8"
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Observação / Justificativa</label>
+                <textarea
+                  rows={2}
+                  value={hourBankEditNotes}
+                  onChange={(e) => setHourBankEditNotes(e.target.value)}
+                  placeholder="Ex: Compensação de folga ou ajuste inicial de banco de horas..."
+                  className="w-full border border-slate-300 rounded-xl p-2.5"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setHourBankTarget(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl text-slate-700 font-medium"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-xs"
+                >
+                  Salvar Banco de Horas
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 11: ENVIAR HOLERITE / DOCUMENTO PARA COLABORADOR */}
+      {showDocUploadModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-2 sm:p-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-lg w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto subtle-scrollbar p-4 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2 text-indigo-600">
+                <Upload className="w-5 h-5" />
+                <h3 className="font-bold text-slate-900 text-base">
+                  Enviar Holerite ou Documento ao Colaborador
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={docUploading}
+                onClick={() => setShowDocUploadModal(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUploadEmployeeDocument} className="space-y-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Colaborador Destinatário *</label>
+                <select
+                  required
+                  value={docColabId}
+                  onChange={(e) => setDocColabId(e.target.value)}
+                  className="w-full border border-slate-300 rounded-xl p-2.5 font-bold"
+                >
+                  {colaboradores.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.jobTitle})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Categoria *</label>
+                  <select
+                    value={docCategory}
+                    onChange={(e) => setDocCategory(e.target.value as EmployeeDocumentCategory)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-semibold"
+                  >
+                    <option value="Holerite">Holerite</option>
+                    <option value="Folha de Ponto">Folha de Ponto</option>
+                    <option value="Recibo">Recibo de Pagamento</option>
+                    <option value="Contrato">Contrato / Aditivo</option>
+                    <option value="Advertência">Advertência / Comunicado</option>
+                    <option value="Outros">Outros</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Mês Competência</label>
+                  <input
+                    type="month"
+                    value={docRefMonth}
+                    onChange={(e) => setDocRefMonth(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Título do Documento *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: Holerite Novembro/2026 ou Espelho de Ponto"
+                  value={docTitle}
+                  onChange={(e) => setDocTitle(e.target.value)}
+                  className="w-full border border-slate-300 rounded-xl p-2.5"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Arquivo PDF ou Imagem *</label>
+                <input
+                  type="file"
+                  accept="application/pdf,image/*"
+                  required
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    setDocSelectedFile(f);
+                    if (f && !docTitle.trim()) {
+                      setDocTitle(f.name.replace(/\.[^.]+$/, ''));
+                    }
+                  }}
+                  className="w-full border border-slate-300 rounded-xl p-2 bg-slate-50"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 p-3 bg-indigo-50/60 border border-indigo-200 rounded-xl cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={docRequiresSign}
+                  onChange={(e) => setDocRequiresSign(e.target.checked)}
+                  className="rounded text-indigo-600 h-4 w-4"
+                />
+                <span className="font-semibold text-indigo-950">
+                  Solicitar Assinatura Digital do Colaborador direto no PDF
+                </span>
+              </label>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Observações (opcional)</label>
+                <textarea
+                  rows={2}
+                  value={docNotes}
+                  onChange={(e) => setDocNotes(e.target.value)}
+                  placeholder="Instruções ou recado rápido ao colaborador..."
+                  className="w-full border border-slate-300 rounded-xl p-2.5"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={docUploading}
+                  onClick={() => setShowDocUploadModal(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl text-slate-700 font-medium"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={docUploading}
+                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-xl font-bold shadow-xs"
+                >
+                  {docUploading ? 'Enviando...' : 'Enviar Documento'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 12: VISUALIZAR DOCUMENTO RH IN-APP */}
+      {adminPreviewDoc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-4xl w-full max-h-[calc(100dvh-1.5rem)] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="font-bold text-slate-900 text-sm sm:text-base truncate">
+                  {adminPreviewDoc.title} {adminPreviewSigned ? '(Assinado pelo Colaborador)' : ''}
+                </h3>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {adminPreviewDoc.colaboradorNome} •{' '}
+                  {adminPreviewSigned ? adminPreviewDoc.signedFileName : adminPreviewDoc.fileName}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminPreviewDoc(null);
+                    setAdminPreviewUrl('');
+                  }}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-slate-100 p-3 sm:p-4 overflow-auto flex items-center justify-center min-h-[60vh]">
+              {!adminPreviewUrl ? (
+                <p className="text-xs text-slate-500">Carregando arquivo...</p>
+              ) : (adminPreviewSigned ||
+                  adminPreviewDoc.mimeType.toLowerCase().includes('pdf') ||
+                  adminPreviewDoc.fileName.toLowerCase().endsWith('.pdf')) ? (
+                <iframe
+                  title={adminPreviewDoc.title}
+                  src={adminPreviewUrl}
+                  className="w-full h-[65vh] rounded-xl bg-white border border-slate-200"
+                />
+              ) : (
+                <img
+                  src={adminPreviewUrl}
+                  alt={adminPreviewDoc.title}
+                  className="max-w-full max-h-[65vh] rounded-xl shadow-md object-contain bg-white"
+                />
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       <ConfirmDialog

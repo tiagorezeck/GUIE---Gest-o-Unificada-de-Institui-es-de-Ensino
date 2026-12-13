@@ -39,6 +39,11 @@ import { googleAppsScriptService } from '../../services/googleAppsScriptService'
 import { attachPatchTargetToQueuedMedia, downloadFileSmart } from '../../services/offlineStorage';
 import { formatShortScheduleDays } from '../../utils/classSorting';
 import {
+  FileSignature,
+  CalendarRange,
+  Sliders,
+} from 'lucide-react';
+import {
   Student,
   ClassItem,
   AttendanceRecord,
@@ -54,7 +59,20 @@ import {
   PontoRecord,
   StudyMaterial,
   Colaborador,
+  SchoolInfo,
+  TeacherDiaryClosingDocument,
 } from '../../types';
+import { TeacherDiaryPeriodView } from './TeacherDiaryPeriodView';
+import { GradingConfigModal } from '../shared/GradingConfigModal';
+import {
+  buildGradePayloadFromScoreMap,
+  computeFinalAverageFromScores,
+  extractInitialScoreMap,
+  getAssessmentWeightSharePct,
+  getGradeAssessmentEntries,
+  resolveEffectiveGradingConfig,
+} from '../../utils/gradingConfig';
+import { EMPTY_SCHOOL_INFO } from '../../services/store';
 
 interface Props {
   classes: ClassItem[];
@@ -72,9 +90,18 @@ interface Props {
   studyMaterials?: StudyMaterial[];
   courses?: Course[];
   pontos?: PontoRecord[];
+  schoolInfo?: SchoolInfo;
+  teacherDiaryClosings?: TeacherDiaryClosingDocument[];
   onSaveAttendance: (record: Omit<AttendanceRecord, 'id'>) => void;
-  onSaveGrade: (grade: Omit<GradeRecord, 'id' | 'finalAverage' | 'status'>) => void;
+  onSaveGrade: (grade: Omit<GradeRecord, 'id' | 'finalAverage' | 'status'> & { id?: string }) => void;
+  onDeleteGrade?: (id: string) => void;
   onAddLessonLog: (log: Omit<LessonLog, 'id'>) => void;
+  onUpdateLessonLog?: (id: string, updates: Partial<LessonLog>) => void;
+  onDeleteLessonLog?: (id: string) => void;
+  onSaveTeacherDiaryClosing?: (
+    doc: Omit<TeacherDiaryClosingDocument, 'id'> & { id?: string }
+  ) => TeacherDiaryClosingDocument;
+  onDeleteTeacherDiaryClosing?: (id: string) => void;
   onAddOccurrence: (occ: Omit<PedagogicalOccurrence, 'id'>) => void;
   onDeleteOccurrence?: (id: string) => void;
   onOpenStudentDetails: (student: Student) => void;
@@ -86,6 +113,8 @@ interface Props {
   onDeleteStudyMaterial?: (id: string) => void;
   onGradeSubmission?: (submissionId: string, score: number, feedback: string, evalBy: string) => void;
   onUpdateStudent?: (id: string, updates: Partial<Student>) => void;
+  onUpdateClass?: (id: string, updates: Partial<ClassItem>) => void;
+  onUpdateSchoolInfo?: (info: Partial<SchoolInfo>) => void;
   onIniciarPontoTurma?: (
     colabId: string,
     colabNome: string,
@@ -113,9 +142,16 @@ export const Professores: React.FC<Props> = ({
   studyMaterials = [],
   courses = [],
   pontos = [],
+  schoolInfo = EMPTY_SCHOOL_INFO,
+  teacherDiaryClosings = [],
   onSaveAttendance,
   onSaveGrade,
+  onDeleteGrade,
   onAddLessonLog,
+  onUpdateLessonLog,
+  onDeleteLessonLog,
+  onSaveTeacherDiaryClosing,
+  onDeleteTeacherDiaryClosing,
   onAddOccurrence,
   onDeleteOccurrence,
   onOpenStudentDetails,
@@ -127,6 +163,8 @@ export const Professores: React.FC<Props> = ({
   onDeleteStudyMaterial,
   onGradeSubmission,
   onUpdateStudent,
+  onUpdateClass,
+  onUpdateSchoolInfo,
   onIniciarPontoTurma,
   onFinalizarPontoTurma,
 }) => {
@@ -187,7 +225,9 @@ export const Professores: React.FC<Props> = ({
   // Tabs: 0: Dashboard, 1: Turmas & Diário, 2: Exercícios & Tarefas, 3: Central de Correções, 4: Meus Alunos, 5: Ocorrências
   const [activeTab, setActiveTab] = useState<number>(1);
   const [selectedClassId, setSelectedClassId] = useState<string>(visibleClasses[0]?.id || classes[0]?.id || '');
-  const [diarySubTab, setDiarySubTab] = useState<'chamada' | 'notas' | 'aulas' | 'materias'>('chamada');
+  const [diarySubTab, setDiarySubTab] = useState<
+    'chamada' | 'notas' | 'aulas' | 'materias' | 'periodos' | 'fechamento'
+  >('chamada');
 
   // Course & Module Editable Maps per Student
   const [studentCourseMap, setStudentCourseMap] = useState<Record<string, string>>({});
@@ -256,6 +296,12 @@ export const Professores: React.FC<Props> = ({
     ? students.filter((s) => selectedClass.enrolledStudentIds.includes(s.id))
     : [];
 
+  const [showGradingConfigModal, setShowGradingConfigModal] = useState(false);
+  const effectiveGrading = React.useMemo(
+    () => resolveEffectiveGradingConfig(schoolInfo, selectedClass),
+    [schoolInfo, selectedClass]
+  );
+
   // Tab 4: Meus Alunos (Class Filter + Search + Cards/Lista View)
   const [myStudentsClassFilter, setMyStudentsClassFilter] = useState<string>('todas');
   const [myStudentsSearch, setMyStudentsSearch] = useState<string>('');
@@ -309,17 +355,34 @@ export const Professores: React.FC<Props> = ({
     (a) => a.classId === selectedClass?.id && a.date === attendanceDate
   );
   const [localAttendanceMap, setLocalAttendanceMap] = useState<Record<string, 'P' | 'F' | 'FJ'>>({});
+  const [localAttendanceNotesMap, setLocalAttendanceNotesMap] = useState<Record<string, string>>({});
+  const [localLessonJustification, setLocalLessonJustification] = useState<string>('');
 
   React.useEffect(() => {
     const map: Record<string, 'P' | 'F' | 'FJ'> = {};
+    const notesMap: Record<string, string> = {};
     classStudents.forEach((st) => {
       const existing = currentAttendanceRecord?.entries.find((e) => e.studentId === st.id);
-      map[st.id] = existing ? existing.status : 'P';
+      if (st.status === 'Suspenso') {
+        map[st.id] = existing && existing.status !== 'P' ? existing.status : 'F';
+      } else {
+        map[st.id] = existing ? existing.status : 'P';
+      }
+      notesMap[st.id] = existing?.notes || '';
     });
     setLocalAttendanceMap(map);
+    setLocalAttendanceNotesMap(notesMap);
+    setLocalLessonJustification(currentAttendanceRecord?.lessonJustification || '');
   }, [selectedClassId, attendanceDate, currentAttendanceRecord]);
 
   const handleSetStatus = (studentId: string, status: 'P' | 'F' | 'FJ') => {
+    const targetStudent = classStudents.find((s) => s.id === studentId);
+    if (targetStudent?.status === 'Suspenso' && status === 'P') {
+      toast.warning(
+        `${targetStudent.name} está SUSPENSO das aulas por falta de pagamento até o acerto financeiro.`
+      );
+      return;
+    }
     setLocalAttendanceMap((prev) => ({ ...prev, [studentId]: status }));
   };
 
@@ -328,23 +391,27 @@ export const Professores: React.FC<Props> = ({
     const entries = classStudents.map((st) => ({
       studentId: st.id,
       studentName: st.name,
-      status: localAttendanceMap[st.id] || 'P',
+      status:
+        st.status === 'Suspenso' && (localAttendanceMap[st.id] || 'F') === 'P'
+          ? 'F'
+          : localAttendanceMap[st.id] || (st.status === 'Suspenso' ? 'F' : 'P'),
+      notes: localAttendanceNotesMap[st.id]?.trim() || undefined,
     }));
 
     onSaveAttendance({
       classId: selectedClass.id,
       date: attendanceDate,
+      lessonJustification: localLessonJustification.trim() || undefined,
       entries,
     });
+    toast.success('Lista de presença e justificativas salvas!');
   };
 
   // Student Individual Course & Module Grade State
   const [editingGradeStudentId, setEditingGradeStudentId] = useState<string | null>(null);
   const [gradeCourseName, setGradeCourseName] = useState<string>('');
   const [gradeModuleName, setGradeModuleName] = useState<string>('');
-  const [gradeExam1, setGradeExam1] = useState<number>(8);
-  const [gradeExam2, setGradeExam2] = useState<number>(8);
-  const [gradeActivities, setGradeActivities] = useState<number>(8);
+  const [gradeScoresMap, setGradeScoresMap] = useState<Record<string, number>>({});
   const [gradeObs, setGradeObs] = useState<string>('');
 
   const handleStartEditGrade = (st: Student) => {
@@ -364,9 +431,7 @@ export const Professores: React.FC<Props> = ({
     setEditingGradeStudentId(st.id);
     setGradeCourseName(st.individualCourseName || selectedClass?.courseName || 'Informática Básica');
     setGradeModuleName(existing?.moduleName || st.currentModule || 'Módulo 1: Fundamentos & Prática');
-    setGradeExam1(existing ? existing.exam1 : 8.0);
-    setGradeExam2(existing ? existing.exam2 : 8.0);
-    setGradeActivities(existing ? existing.activities : avgActivitiesScore);
+    setGradeScoresMap(extractInitialScoreMap(existing, effectiveGrading.config, avgActivitiesScore));
     setGradeObs(existing?.teacherObservations || '');
   };
 
@@ -374,26 +439,31 @@ export const Professores: React.FC<Props> = ({
     e.preventDefault();
     if (!selectedClass) return;
 
+    const payload = buildGradePayloadFromScoreMap(gradeScoresMap, effectiveGrading.config);
     onSaveGrade({
       classId: selectedClass.id,
       studentId: st.id,
       studentName: st.name,
       courseName: gradeCourseName,
       moduleName: gradeModuleName,
-      exam1: gradeExam1,
-      exam2: gradeExam2,
-      activities: gradeActivities,
+      assessments: payload.assessments,
+      exam1: payload.exam1,
+      exam2: payload.exam2,
+      activities: payload.activities,
       teacherObservations: gradeObs,
     });
 
     setEditingGradeStudentId(null);
+    toast.success(`Notas de ${st.name} salvas e calculadas com sucesso!`);
   };
 
   // Lesson Log & Syllabus Checklist State
   const [logDate, setLogDate] = useState(new Date().toISOString().split('T')[0]);
+  const [logModule, setLogModule] = useState('');
   const [logTopic, setLogTopic] = useState('');
   const [logSummary, setLogSummary] = useState('');
   const [logHomework, setLogHomework] = useState('');
+  const [logJustification, setLogJustification] = useState('');
   const [showAddLogModal, setShowAddLogModal] = useState(false);
 
   // Interactive Syllabus Checklist (Plano de Aula)
@@ -416,15 +486,21 @@ export const Professores: React.FC<Props> = ({
     onAddLessonLog({
       classId: selectedClass.id,
       date: logDate,
+      moduleName: logModule.trim() || undefined,
       topic: logTopic,
       summary: logSummary,
       homework: logHomework,
+      justification: logJustification.trim() || undefined,
+      teacherName: currentUser.name,
     });
 
+    setLogModule('');
     setLogTopic('');
     setLogSummary('');
     setLogHomework('');
+    setLogJustification('');
     setShowAddLogModal(false);
+    toast.success('Aula e justificativa registradas no diário!');
   };
 
   const classLogs = selectedClass
@@ -677,10 +753,16 @@ export const Professores: React.FC<Props> = ({
     const allScores = [...studentOtherScores, newScore];
     const consolidatedAverage = Math.round((allScores.reduce((a, b) => a + b, 0) / allScores.length) * 10) / 10;
 
-    // Automatically update the student's gradeActivities in grades!
     const targetStudent = students.find((s) => s.id === selectedSubmissionToGrade.studentId);
     if (targetStudent && selectedClass) {
       const existingGrade = grades.find((g) => g.studentId === targetStudent.id && g.classId === selectedClass.id);
+      const updatedAssessments = existingGrade?.assessments?.length
+        ? existingGrade.assessments.map((a, idx) =>
+            idx === existingGrade.assessments!.length - 1 || /ativ|exerc|trab/i.test(a.name)
+              ? { ...a, score: consolidatedAverage }
+              : a
+          )
+        : undefined;
       onSaveGrade({
         classId: selectedClass.id,
         studentId: targetStudent.id,
@@ -690,6 +772,7 @@ export const Professores: React.FC<Props> = ({
         exam1: existingGrade ? existingGrade.exam1 : 8.0,
         exam2: existingGrade ? existingGrade.exam2 : 8.0,
         activities: consolidatedAverage,
+        assessments: updatedAssessments,
         teacherObservations: existingGrade?.teacherObservations || `Nota de exercícios consolidada (Média: ${consolidatedAverage})`,
       });
     }
@@ -1090,53 +1173,77 @@ export const Professores: React.FC<Props> = ({
 
           {/* Sub Navigation */}
           <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
-            <div className="flex border-b border-slate-200 bg-slate-50 px-3 sm:px-6 text-xs font-semibold overflow-x-auto subtle-scrollbar md:overflow-visible md:flex-wrap">
+            <div className="flex border-b border-slate-200 bg-slate-50 px-3 sm:px-4 text-xs font-semibold overflow-x-auto subtle-scrollbar md:overflow-visible md:flex-wrap">
               <button
                 onClick={() => setDiarySubTab('chamada')}
-                className={`py-3.5 px-4 border-b-2 transition flex items-center space-x-2 whitespace-nowrap ${
+                className={`py-3 px-3.5 border-b-2 transition flex items-center space-x-1.5 whitespace-nowrap ${
                   diarySubTab === 'chamada'
                     ? 'border-indigo-600 text-indigo-600 bg-white font-bold'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <CheckCircle className="w-4 h-4" />
-                <span>1. Chamada / Lista de Presença</span>
+                <CheckCircle className="w-4 h-4 shrink-0" />
+                <span>Lista de Presença</span>
               </button>
 
               <button
                 onClick={() => setDiarySubTab('notas')}
-                className={`py-3.5 px-4 border-b-2 transition flex items-center space-x-2 whitespace-nowrap ${
+                className={`py-3 px-3.5 border-b-2 transition flex items-center space-x-1.5 whitespace-nowrap ${
                   diarySubTab === 'notas'
                     ? 'border-indigo-600 text-indigo-600 bg-white font-bold'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <FileCheck className="w-4 h-4" />
-                <span>2. Lançamento de Notas & Avaliações por Módulo</span>
+                <FileCheck className="w-4 h-4 shrink-0" />
+                <span>Notas e Avaliações</span>
               </button>
 
               <button
                 onClick={() => setDiarySubTab('aulas')}
-                className={`py-3.5 px-4 border-b-2 transition flex items-center space-x-2 whitespace-nowrap ${
+                className={`py-3 px-3.5 border-b-2 transition flex items-center space-x-1.5 whitespace-nowrap ${
                   diarySubTab === 'aulas'
                     ? 'border-indigo-600 text-indigo-600 bg-white font-bold'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Calendar className="w-4 h-4" />
-                <span>3. Plano de Aula & Conteúdo Programático</span>
+                <Calendar className="w-4 h-4 shrink-0" />
+                <span>Plano de Aula</span>
               </button>
 
               <button
                 onClick={() => setDiarySubTab('materias')}
-                className={`py-3.5 px-4 border-b-2 transition flex items-center space-x-2 whitespace-nowrap ${
+                className={`py-3 px-3.5 border-b-2 transition flex items-center space-x-1.5 whitespace-nowrap ${
                   diarySubTab === 'materias'
                     ? 'border-indigo-600 text-indigo-600 bg-white font-bold'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Layers className="w-4 h-4" />
-                <span>4. Matérias & Grade Curricular</span>
+                <Layers className="w-4 h-4 shrink-0" />
+                <span>Material e Grade Curricular</span>
+              </button>
+
+              <button
+                onClick={() => setDiarySubTab('periodos')}
+                className={`py-3 px-3.5 border-b-2 transition flex items-center space-x-1.5 whitespace-nowrap ${
+                  diarySubTab === 'periodos'
+                    ? 'border-indigo-600 text-indigo-600 bg-white font-bold'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <CalendarRange className="w-4 h-4 shrink-0" />
+                <span>Diário Completo</span>
+              </button>
+
+              <button
+                onClick={() => setDiarySubTab('fechamento')}
+                className={`py-3 px-3.5 border-b-2 transition flex items-center space-x-1.5 whitespace-nowrap ${
+                  diarySubTab === 'fechamento'
+                    ? 'border-emerald-600 text-emerald-700 bg-white font-bold'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileSignature className="w-4 h-4 shrink-0" />
+                <span>Fechamento e Assinatura</span>
               </button>
             </div>
 
@@ -1158,7 +1265,9 @@ export const Professores: React.FC<Props> = ({
                     <button
                       onClick={() => {
                         const allP: Record<string, 'P' | 'F' | 'FJ'> = {};
-                        classStudents.forEach((st) => (allP[st.id] = 'P'));
+                        classStudents.forEach(
+                          (st) => (allP[st.id] = st.status === 'Suspenso' ? 'F' : 'P')
+                        );
                         setLocalAttendanceMap(allP);
                       }}
                       className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold border border-slate-700 transition"
@@ -1175,23 +1284,47 @@ export const Professores: React.FC<Props> = ({
                   </div>
                 </div>
 
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center gap-2">
+                  <label className="font-bold text-slate-700 shrink-0">
+                    Justificativa / Observação da Aula ({attendanceDate}):
+                  </label>
+                  <input
+                    type="text"
+                    value={localLessonJustification}
+                    onChange={(e) => setLocalLessonJustification(e.target.value)}
+                    placeholder="Opcional: observação da aula, reposição, ocorrências do dia ou motivo de alteração..."
+                    className="flex-1 border border-slate-300 rounded-lg px-3 py-1.5 bg-white text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
                 <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
                   <div className="overflow-x-auto subtle-scrollbar">
-                  <table className="w-full text-left min-w-[680px]">
+                  <table className="w-full text-left min-w-[780px]">
                     <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-bold border-b border-slate-200">
                       <tr>
                         <th className="p-3">#</th>
                         <th className="p-3">Aluno</th>
                         <th className="p-3">Curso & Módulo Atual</th>
                         <th className="p-3">Status de Presença</th>
+                        <th className="p-3">Justificativa / Obs. do Aluno</th>
                         <th className="p-3 text-right">Ficha</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
                       {classStudents.map((st, i) => {
-                        const status = localAttendanceMap[st.id] || 'P';
+                        const isSuspended = st.status === 'Suspenso';
+                        const status = isSuspended
+                          ? localAttendanceMap[st.id] === 'FJ'
+                            ? 'FJ'
+                            : 'F'
+                          : localAttendanceMap[st.id] || 'P';
                         return (
-                          <tr key={st.id} className="hover:bg-slate-50 transition">
+                          <tr
+                            key={st.id}
+                            className={`transition ${
+                              isSuspended ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-slate-50'
+                            }`}
+                          >
                             <td className="p-3 text-slate-400 font-mono">{i + 1}</td>
                             <td className="p-3">
                               <div className="flex items-center space-x-2.5">
@@ -1201,7 +1334,20 @@ export const Professores: React.FC<Props> = ({
                                   className="w-8 h-8 rounded-full object-cover border"
                                 />
                                 <div>
-                                  <p className="font-bold text-slate-900">{st.name}</p>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <p className="font-bold text-slate-900">{st.name}</p>
+                                    {isSuspended && (
+                                      <span
+                                        className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold"
+                                        title={
+                                          st.suspensionInfo?.reason ||
+                                          'Suspenso por falta de pagamento até acerto financeiro'
+                                        }
+                                      >
+                                        Suspenso (Financeiro)
+                                      </span>
+                                    )}
+                                  </div>
                                   <p className="text-[10px] text-slate-400">CPF: {st.cpf}</p>
                                 </div>
                               </div>
@@ -1236,10 +1382,17 @@ export const Professores: React.FC<Props> = ({
                               <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-slate-200">
                                 <button
                                   type="button"
+                                  disabled={isSuspended}
                                   onClick={() => handleSetStatus(st.id, 'P')}
-                                  title="Marcar Presente (P)"
+                                  title={
+                                    isSuspended
+                                      ? 'Aluno suspenso das aulas até regularização financeira'
+                                      : 'Marcar Presente (P)'
+                                  }
                                   className={`px-3 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 ${
-                                    status === 'P'
+                                    isSuspended
+                                      ? 'opacity-40 cursor-not-allowed text-slate-400'
+                                      : status === 'P'
                                       ? 'bg-emerald-600 text-white shadow-2xs'
                                       : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
                                   }`}
@@ -1275,6 +1428,24 @@ export const Professores: React.FC<Props> = ({
                                 </button>
                               </div>
                             </td>
+                            <td className="p-3">
+                              <input
+                                type="text"
+                                value={localAttendanceNotesMap[st.id] || ''}
+                                onChange={(e) =>
+                                  setLocalAttendanceNotesMap((prev) => ({
+                                    ...prev,
+                                    [st.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder={
+                                  status === 'P'
+                                    ? 'Observação opcional...'
+                                    : 'Justificativa da falta / atestado...'
+                                }
+                                className="w-full min-w-[170px] border border-slate-200 rounded-lg px-2.5 py-1 text-[11px] bg-white focus:ring-1 focus:ring-indigo-500 outline-none"
+                              />
+                            </td>
                             <td className="p-3 text-right">
                               <button
                                 onClick={() => onOpenStudentDetails(st)}
@@ -1296,30 +1467,48 @@ export const Professores: React.FC<Props> = ({
             {/* SUB-PANEL 2: NOTAS & MÓDULOS POR ALUNO */}
             {diarySubTab === 'notas' && (
               <div className="p-4 sm:p-6 space-y-4 text-xs animate-in fade-in">
-                <div className="bg-indigo-50 p-4 rounded-2xl border border-indigo-100 text-indigo-900 flex flex-wrap items-center justify-between gap-2">
+                <div className="bg-indigo-50 p-4 rounded-2xl border border-indigo-100 text-indigo-900 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <p className="font-bold">Lançamento de Notas por Curso e Módulo Individual</p>
                     <p className="text-[11px] text-indigo-700">
-                      Alunos na mesma turma podem cursar diferentes disciplinas e módulos (ex: Informática Básica vs Programação).
+                      {effectiveGrading.config.assessments.length} avaliações ({effectiveGrading.config.calculationMode === 'simples' ? 'Média Simples' : 'Média Ponderada'}) •{' '}
+                      {effectiveGrading.source === 'turma' ? `Regra personalizada da turma ${selectedClass?.name}` : 'Padrão Geral da Escola'}
                     </p>
                   </div>
-                  <span className="px-3 py-1 bg-indigo-600 text-white font-mono font-bold rounded-lg text-xs">
-                    Média Aprovação: 7.0
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-3 py-1 bg-indigo-600 text-white font-mono font-bold rounded-lg text-xs">
+                      Média Aprovação: {effectiveGrading.config.passingAverage.toFixed(1)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowGradingConfigModal(true)}
+                      className="px-3 py-1.5 bg-white hover:bg-indigo-100 text-indigo-800 border border-indigo-300 rounded-lg font-bold text-xs flex items-center gap-1.5 shadow-2xs transition"
+                    >
+                      <Sliders className="w-3.5 h-3.5" />
+                      <span>Configurar Média & Avaliações</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
                   <div className="overflow-x-auto subtle-scrollbar">
-                  <table className="w-full text-left min-w-[760px]">
+                  <table className="w-full text-left min-w-[780px]">
                     <thead className="bg-slate-900 text-white text-[11px] uppercase font-bold">
                       <tr>
                         <th className="p-3">Aluno</th>
                         <th className="p-3">Curso & Módulo Específico</th>
-                        <th className="p-3">Prova 1 (0-10)</th>
-                        <th className="p-3">Prova 2 (0-10)</th>
-                        <th className="p-3">Exercícios (Consolidada)</th>
-                        <th className="p-3">Média Final</th>
-                        <th className="p-3">Situação</th>
+                        {effectiveGrading.config.assessments.map((av) => (
+                          <th key={av.id} className="p-3 text-center whitespace-nowrap">
+                            <div>{av.name}</div>
+                            <div className="text-[9px] text-indigo-300 font-normal">
+                              {effectiveGrading.config.calculationMode === 'simples'
+                                ? `0–${av.maxScore}`
+                                : `${getAssessmentWeightSharePct(av, effectiveGrading.config)}% • máx ${av.maxScore}`}
+                            </div>
+                          </th>
+                        ))}
+                        <th className="p-3 text-center">Média Final</th>
+                        <th className="p-3">Situação / Parecer</th>
                         <th className="p-3 text-right">Ação</th>
                       </tr>
                     </thead>
@@ -1331,6 +1520,15 @@ export const Professores: React.FC<Props> = ({
                         const isEditing = editingGradeStudentId === st.id;
 
                         if (isEditing) {
+                          const liveCalc = computeFinalAverageFromScores(
+                            effectiveGrading.config.assessments.map((av) => ({
+                              assessmentId: av.id,
+                              score: Number(gradeScoresMap[av.id]) || 0,
+                              weight: av.weight,
+                              maxScore: av.maxScore,
+                            })),
+                            effectiveGrading.config
+                          );
                           return (
                             <tr key={st.id} className="bg-indigo-50/60">
                               <td className="p-3 font-bold text-indigo-900">{st.name}</td>
@@ -1354,41 +1552,37 @@ export const Professores: React.FC<Props> = ({
                                   title="Digite para buscar ou selecione um módulo na lista suspensa"
                                 />
                               </td>
-                              <td className="p-3">
-                                <input
-                                  type="number"
-                                  step="0.1"
-                                  min="0"
-                                  max="10"
-                                  value={gradeExam1}
-                                  onChange={(e) => setGradeExam1(Number(e.target.value))}
-                                  className="w-16 border border-slate-300 rounded p-1 bg-white font-bold font-mono text-xs"
-                                />
-                              </td>
-                              <td className="p-3">
-                                <input
-                                  type="number"
-                                  step="0.1"
-                                  min="0"
-                                  max="10"
-                                  value={gradeExam2}
-                                  onChange={(e) => setGradeExam2(Number(e.target.value))}
-                                  className="w-16 border border-slate-300 rounded p-1 bg-white font-bold font-mono text-xs"
-                                />
-                              </td>
-                              <td className="p-3">
-                                <input
-                                  type="number"
-                                  step="0.1"
-                                  min="0"
-                                  max="10"
-                                  value={gradeActivities}
-                                  onChange={(e) => setGradeActivities(Number(e.target.value))}
-                                  className="w-16 border border-slate-300 rounded p-1 bg-white font-bold font-mono text-xs"
-                                />
-                              </td>
-                              <td className="p-3 font-bold text-slate-900 font-mono">
-                                {(((gradeExam1 + gradeExam2 + gradeActivities) / 3)).toFixed(1)}
+                              {effectiveGrading.config.assessments.map((av) => (
+                                <td key={av.id} className="p-3 text-center">
+                                  <input
+                                    type="number"
+                                    step="0.1"
+                                    min="0"
+                                    max={av.maxScore || 10}
+                                    value={gradeScoresMap[av.id] ?? 0}
+                                    onChange={(e) =>
+                                      setGradeScoresMap((prev) => ({
+                                        ...prev,
+                                        [av.id]: Number(e.target.value),
+                                      }))
+                                    }
+                                    className="w-16 border border-slate-300 rounded p-1 bg-white font-bold font-mono text-xs text-center"
+                                  />
+                                </td>
+                              ))}
+                              <td className="p-3 text-center font-bold text-slate-900 font-mono">
+                                <div>{liveCalc.average.toFixed(1)}</div>
+                                <span
+                                  className={`inline-block mt-0.5 px-1.5 py-0.2 rounded text-[9px] font-bold ${
+                                    liveCalc.status === 'Aprovado'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : liveCalc.status === 'Recuperação'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                  }`}
+                                >
+                                  {liveCalc.status}
+                                </span>
                               </td>
                               <td className="p-3">
                                 <input
@@ -1419,6 +1613,10 @@ export const Professores: React.FC<Props> = ({
                           );
                         }
 
+                        const gradeEntries = grade
+                          ? getGradeAssessmentEntries(grade, effectiveGrading.config)
+                          : [];
+
                         return (
                           <tr key={st.id} className="hover:bg-slate-50">
                             <td className="p-3 font-bold text-slate-900">{st.name}</td>
@@ -1428,12 +1626,20 @@ export const Professores: React.FC<Props> = ({
                                 {grade?.moduleName || st.currentModule || 'Módulo 1: Fundamentos'}
                               </p>
                             </td>
-                            <td className="p-3 font-mono font-semibold">{grade ? grade.exam1.toFixed(1) : '-'}</td>
-                            <td className="p-3 font-mono font-semibold">{grade ? grade.exam2.toFixed(1) : '-'}</td>
-                            <td className="p-3 font-mono font-semibold text-emerald-700">
-                              {grade ? grade.activities.toFixed(1) : '-'}
-                            </td>
-                            <td className="p-3 font-bold text-slate-900 font-mono">
+                            {effectiveGrading.config.assessments.map((av, idx) => {
+                              const matched =
+                                gradeEntries.find((e) => e.assessmentId === av.id) ||
+                                gradeEntries.find(
+                                  (e) => e.name.trim().toLowerCase() === av.name.trim().toLowerCase()
+                                ) ||
+                                (!grade?.assessments?.length ? gradeEntries[idx] : undefined);
+                              return (
+                                <td key={av.id} className="p-3 text-center font-mono font-semibold">
+                                  {matched ? matched.score.toFixed(1) : '-'}
+                                </td>
+                              );
+                            })}
+                            <td className="p-3 text-center font-bold text-slate-900 font-mono">
                               {grade ? grade.finalAverage.toFixed(1) : '-'}
                             </td>
                             <td className="p-3">
@@ -1559,13 +1765,25 @@ export const Professores: React.FC<Props> = ({
                   ) : (
                     classLogs.map((log) => (
                       <div key={log.id} className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                        <div className="flex items-center justify-between">
-                          <h4 className="font-bold text-slate-900 text-sm">{log.topic}</h4>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {log.moduleName && (
+                              <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded font-bold text-[10px]">
+                                {log.moduleName}
+                              </span>
+                            )}
+                            <h4 className="font-bold text-slate-900 text-sm">{log.topic}</h4>
+                          </div>
                           <span className="text-slate-500 font-bold font-mono text-xs">
                             {new Date(log.date).toLocaleDateString('pt-BR')}
                           </span>
                         </div>
                         <p className="text-slate-700 leading-relaxed">{log.summary}</p>
+                        {log.justification && (
+                          <div className="p-2.5 bg-amber-100/70 border border-amber-300 rounded-lg text-amber-950 font-medium">
+                            <strong>Justificativa / Ocorrência da Aula:</strong> {log.justification}
+                          </div>
+                        )}
                         {log.homework && (
                           <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 font-medium">
                             <strong>Lição de Casa (Homework):</strong> {log.homework}
@@ -1623,6 +1841,42 @@ export const Professores: React.FC<Props> = ({
                   )}
                 </div>
               </div>
+            )}
+
+            {/* SUB-PANEL 5 & 6: DIÁRIO COMPLETO POR PERÍODOS & FECHAMENTO / PDF */}
+            {(diarySubTab === 'periodos' || diarySubTab === 'fechamento') && selectedClass && (
+              <TeacherDiaryPeriodView
+                selectedClass={selectedClass}
+                classStudents={classStudents}
+                attendance={attendance}
+                grades={grades}
+                lessonLogs={lessonLogs}
+                occurrences={occurrences}
+                subjects={subjects}
+                courses={courses}
+                teachers={teachers}
+                colaboradores={colaboradores}
+                schoolInfo={schoolInfo}
+                currentUser={currentUser}
+                teacherDiaryClosings={teacherDiaryClosings}
+                initialSubSection={diarySubTab === 'fechamento' ? 'fechamento' : 'frequencia'}
+                onSaveAttendance={onSaveAttendance}
+                onSaveGrade={onSaveGrade}
+                onDeleteGrade={onDeleteGrade}
+                onAddLessonLog={onAddLessonLog}
+                onUpdateLessonLog={onUpdateLessonLog}
+                onDeleteLessonLog={onDeleteLessonLog}
+                onSaveTeacherDiaryClosing={onSaveTeacherDiaryClosing}
+                onDeleteTeacherDiaryClosing={onDeleteTeacherDiaryClosing}
+                onUpdateClass={onUpdateClass}
+                onUpdateSchoolInfo={onUpdateSchoolInfo}
+                onOpenNewOccurrenceModal={(classId) => {
+                  setOccClassId(classId);
+                  const firstSt = students.find((s) => s.classId === classId);
+                  if (firstSt) setOccStudentId(firstSt.id);
+                  setShowAddOccModal(true);
+                }}
+              />
             )}
           </div>
         </div>
@@ -2047,6 +2301,16 @@ export const Professores: React.FC<Props> = ({
                           <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px]">
                             {stClass?.name || st.className || 'Sem turma'}
                           </span>
+                          {st.status === 'Suspenso' && (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[10px]">
+                              Suspenso (Inadimplência)
+                            </span>
+                          )}
+                          {st.status === 'Cancelado' && (
+                            <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold text-[10px]">
+                              Cancelado
+                            </span>
+                          )}
                           {st.currentModule && (
                             <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-medium text-[10px] truncate max-w-[160px]">
                               {st.currentModule}
@@ -2132,6 +2396,10 @@ export const Professores: React.FC<Props> = ({
                               className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
                                 st.status === 'Ativo'
                                   ? 'bg-emerald-100 text-emerald-800'
+                                  : st.status === 'Suspenso'
+                                  ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                  : st.status === 'Cancelado'
+                                  ? 'bg-rose-100 text-rose-800'
                                   : 'bg-slate-100 text-slate-600'
                               }`}
                             >
@@ -2252,15 +2520,28 @@ export const Professores: React.FC<Props> = ({
             </div>
 
             <form onSubmit={handleSaveLog} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Data da Aula *</label>
-                <input
-                  type="date"
-                  required
-                  value={logDate}
-                  onChange={(e) => setLogDate(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none font-bold font-mono"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Data da Aula *</label>
+                  <input
+                    type="date"
+                    required
+                    value={logDate}
+                    onChange={(e) => setLogDate(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg p-2.5 outline-none font-bold font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Módulo</label>
+                  <input
+                    type="text"
+                    list="registered-modules-list"
+                    placeholder="Ex: Módulo 1..."
+                    value={logModule}
+                    onChange={(e) => setLogModule(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg p-2.5 outline-none font-semibold"
+                  />
+                </div>
               </div>
 
               <div>
@@ -2284,6 +2565,19 @@ export const Professores: React.FC<Props> = ({
                   value={logSummary}
                   onChange={(e) => setLogSummary(e.target.value)}
                   className="w-full border border-slate-300 rounded-lg p-2.5 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Justificativa da Aula / Alteração / Observações
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="Ex: Reposição de aula, adaptação de conteúdo, motivo de reagendamento..."
+                  value={logJustification}
+                  onChange={(e) => setLogJustification(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none bg-amber-50/40"
                 />
               </div>
 
@@ -3047,6 +3341,15 @@ export const Professores: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      <GradingConfigModal
+        isOpen={showGradingConfigModal}
+        onClose={() => setShowGradingConfigModal(false)}
+        schoolInfo={schoolInfo}
+        classItem={selectedClass}
+        onSaveSchoolConfig={(cfg) => onUpdateSchoolInfo?.({ gradingConfig: cfg })}
+        onSaveClassConfig={(clsId, cfg) => onUpdateClass?.(clsId, { gradingConfig: cfg })}
+      />
     </div>
   );
 };

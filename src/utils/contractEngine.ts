@@ -133,11 +133,19 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
   const contratanteName = isParentContract ? data.student.parent.name : data.student.name;
   const contratanteCpf = isParentContract ? data.student.parent.cpf : data.student.cpf;
 
-  const scheduleDays = data.classItem?.scheduleDays?.join(' e ') || 'Conforme calendário da turma';
-  const times = data.classItem?.scheduleTime?.split('-') || ['19:00', '20:30'];
+  const effectiveDays =
+    data.student.customScheduleDays && data.student.customScheduleDays.length > 0
+      ? data.student.customScheduleDays
+      : data.classItem?.scheduleDays;
+  const scheduleDays = effectiveDays?.join(' e ') || 'Conforme calendário da turma';
+  const effectiveTimeStr = data.student.customScheduleTime || data.classItem?.scheduleTime || '19:00 - 20:30';
+  const times = effectiveTimeStr.split('-');
   const startTime = times[0]?.trim() || '19:00';
   const endTime = times[1]?.trim() || '20:30';
-  const scheduleDisplay = data.customScheduleTime?.trim() || `${startTime} às ${endTime} horas`;
+  const scheduleDisplay =
+    data.customScheduleTime?.trim() ||
+    data.student.customScheduleTime?.trim() ||
+    `${startTime} às ${endTime} horas`;
 
   const addr = data.student.address;
   const studentAddress = addr?.street

@@ -16,7 +16,15 @@ import {
   Eye,
   Printer,
   Upload,
+  ArrowRightLeft,
+  ArrowRight,
+  PauseCircle,
+  PlayCircle,
+  Ban,
+  History,
+  AlertTriangle,
 } from 'lucide-react';
+import { getGradeAssessmentEntries } from '../../utils/gradingConfig';
 
 interface Props {
   student: Student | null;
@@ -27,6 +35,9 @@ interface Props {
   onOpenBillet: (billet: Billet) => void;
   onGenerateDeclaration: (student: Student) => void;
   onEditStudent: (student: Student) => void;
+  onTransferStudent?: (student: Student) => void;
+  onSuspendStudent?: (student: Student) => void;
+  onCancelStudent?: (student: Student) => void;
 }
 
 export const StudentDetailsModal: React.FC<Props> = ({
@@ -38,6 +49,9 @@ export const StudentDetailsModal: React.FC<Props> = ({
   onOpenBillet,
   onGenerateDeclaration,
   onEditStudent,
+  onTransferStudent,
+  onSuspendStudent,
+  onCancelStudent,
 }) => {
   const [activeTab, setActiveTab] = useState<'info' | 'parents' | 'history' | 'billets' | 'docs'>('info');
 
@@ -69,7 +83,11 @@ export const StudentDetailsModal: React.FC<Props> = ({
                   className={`text-xs px-2 py-0.5 rounded-full font-medium ${
                     student.status === 'Ativo'
                       ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                      : student.status === 'Suspenso'
+                      ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
+                      : student.status === 'Cancelado'
+                      ? 'bg-rose-500/25 text-rose-200 border border-rose-400/40'
+                      : 'bg-slate-500/20 text-slate-300 border border-slate-500/30'
                   }`}
                 >
                   {student.status}
@@ -81,8 +99,54 @@ export const StudentDetailsModal: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onTransferStudent && student.status !== 'Cancelado' && (
+              <button
+                type="button"
+                onClick={() => onTransferStudent(student)}
+                className="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-indigo-600 text-indigo-200 hover:text-white border border-indigo-400/30 rounded-lg flex items-center space-x-1.5 transition"
+                title="Transferir aluno para outra turma"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <span>Transferir Turma</span>
+              </button>
+            )}
+            {onSuspendStudent && student.status !== 'Cancelado' && (
+              <button
+                type="button"
+                onClick={() => onSuspendStudent(student)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg flex items-center space-x-1.5 transition ${
+                  student.status === 'Suspenso'
+                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                    : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/30'
+                }`}
+                title={
+                  student.status === 'Suspenso'
+                    ? 'Reativar matrícula após acerto financeiro'
+                    : 'Suspender por falta de pagamento'
+                }
+              >
+                {student.status === 'Suspenso' ? (
+                  <PlayCircle className="w-3.5 h-3.5" />
+                ) : (
+                  <PauseCircle className="w-3.5 h-3.5" />
+                )}
+                <span>{student.status === 'Suspenso' ? 'Reativar' : 'Suspender'}</span>
+              </button>
+            )}
+            {onCancelStudent && student.status !== 'Cancelado' && (
+              <button
+                type="button"
+                onClick={() => onCancelStudent(student)}
+                className="px-3 py-1.5 text-xs font-medium bg-rose-600/20 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-400/30 rounded-lg flex items-center space-x-1.5 transition"
+                title="Cancelar matrícula e contrato"
+              >
+                <Ban className="w-3.5 h-3.5" />
+                <span>Cancelar</span>
+              </button>
+            )}
             <button
+              type="button"
               onClick={() => onGenerateDeclaration(student)}
               className="px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg flex items-center space-x-1.5 shadow transition"
             >
@@ -90,12 +154,14 @@ export const StudentDetailsModal: React.FC<Props> = ({
               <span>Declaração</span>
             </button>
             <button
+              type="button"
               onClick={() => onEditStudent(student)}
               className="px-3 py-1.5 text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition"
             >
               Editar
             </button>
             <button
+              type="button"
               onClick={onClose}
               className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition"
             >
@@ -168,6 +234,51 @@ export const StudentDetailsModal: React.FC<Props> = ({
           {/* TAB 1: DADOS PESSOAIS */}
           {activeTab === 'info' && (
             <div className="space-y-6 text-xs text-slate-700">
+              {student.status === 'Suspenso' && (
+                <div className="p-4 bg-amber-50 border border-amber-300 rounded-xl flex flex-wrap items-center justify-between gap-3 text-amber-950">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-bold text-sm">Aluno Suspenso das Aulas (Inadimplência)</p>
+                      <p className="text-xs text-amber-800 mt-0.5">
+                        {student.suspensionInfo?.reason || 'Suspenso por falta de pagamento até regularização financeira.'}
+                        {student.suspensionInfo?.suspendedAt
+                          ? ` • Desde ${new Date(student.suspensionInfo.suspendedAt).toLocaleDateString('pt-BR')}`
+                          : ''}
+                      </p>
+                    </div>
+                  </div>
+                  {onSuspendStudent && (
+                    <button
+                      type="button"
+                      onClick={() => onSuspendStudent(student)}
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs flex items-center gap-1.5 shadow-xs"
+                    >
+                      <PlayCircle className="w-3.5 h-3.5" />
+                      <span>Reativar após Acerto</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {student.status === 'Cancelado' && (
+                <div className="p-4 bg-rose-50 border border-rose-300 rounded-xl flex items-start gap-2.5 text-rose-950">
+                  <Ban className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold text-sm">Matrícula Cancelada</p>
+                    <p className="text-xs text-rose-800 mt-0.5">
+                      Motivo: <strong>{student.cancellationInfo?.reason || 'Cancelamento administrativo'}</strong>
+                      {student.cancellationInfo?.canceledAt
+                        ? ` • Em ${new Date(student.cancellationInfo.canceledAt).toLocaleDateString('pt-BR')}`
+                        : ''}
+                    </p>
+                    {student.cancellationInfo?.notes && (
+                      <p className="text-xs text-rose-700 mt-1">{student.cancellationInfo.notes}</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="bg-slate-50 p-4 rounded-lg border border-slate-200">
                   <span className="text-slate-400 block mb-1">Identificação</span>
@@ -175,7 +286,15 @@ export const StudentDetailsModal: React.FC<Props> = ({
                   <p className="text-slate-600 mt-1">CPF: {student.cpf}</p>
                   <p className="text-slate-600">RG: {student.rg}</p>
                   <p className="text-slate-600">Gênero: {student.gender}</p>
-                  <p className="text-slate-600">Nascimento: {new Date(student.birthDate).toLocaleDateString('pt-BR')}</p>
+                  {student.profession && (
+                    <p className="text-slate-600">Profissão: {student.profession}</p>
+                  )}
+                  <p className="text-slate-600">
+                    Nascimento:{' '}
+                    {student.birthDate
+                      ? new Date(student.birthDate + 'T00:00:00').toLocaleDateString('pt-BR')
+                      : '—'}
+                  </p>
                 </div>
 
                 <div className="bg-slate-50 p-4 rounded-lg border border-slate-200">
@@ -189,13 +308,25 @@ export const StudentDetailsModal: React.FC<Props> = ({
                     <span>{student.phone}</span>
                   </p>
                   <div className="mt-3 pt-2 border-t border-slate-200">
-                    <span className="text-slate-400 block mb-1">Matrícula</span>
+                    <span className="text-slate-400 block mb-1">Matrícula & Horário</span>
                     {student.enrollmentNumber && (
                       <p className="font-mono font-bold text-indigo-700">Nº Matrícula: {student.enrollmentNumber}</p>
                     )}
-                    <p className="font-medium text-slate-800">Início: {new Date(student.enrollmentDate).toLocaleDateString('pt-BR')}</p>
+                    <p className="font-medium text-slate-800">
+                      Início:{' '}
+                      {student.enrollmentDate
+                        ? new Date(student.enrollmentDate + 'T00:00:00').toLocaleDateString('pt-BR')
+                        : '—'}
+                    </p>
                     <p className="text-slate-600">Mensalidade: R$ {student.monthlyFee.toFixed(2)}</p>
                     <p className="text-slate-600">Dia de Vencimento: {student.dueDay}</p>
+                    {(student.customScheduleDays?.length || student.customScheduleTime) && (
+                      <p className="text-indigo-700 font-semibold mt-1">
+                        Horário Individual:{' '}
+                        {student.customScheduleDays?.join(', ') || ''}{' '}
+                        {student.customScheduleTime || ''}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -261,6 +392,124 @@ export const StudentDetailsModal: React.FC<Props> = ({
           {/* TAB 3: HISTÓRICO ESCOLAR COMPLETO & ATRASO POR FALTAS */}
           {activeTab === 'history' && (
             <div className="space-y-5 text-xs text-slate-700">
+              {/* HISTÓRICO DE TURMAS, ORIGENS E MOVIMENTAÇÕES */}
+              {(() => {
+                const transfers = student.classTransferHistory || [];
+                const lifecycle = student.lifecycleHistory || [];
+                const originalClass =
+                  transfers.length > 0
+                    ? transfers[transfers.length - 1].fromClassName
+                    : student.className || 'Não informada';
+
+                return (
+                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                          <History className="w-4 h-4 text-indigo-600" />
+                          <span>Histórico de Turmas &amp; Origens</span>
+                        </h4>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Turma de origem inicial: <strong className="text-slate-800">{originalClass}</strong> • Turma atual:{' '}
+                          <strong className="text-indigo-700">{student.className || 'Sem turma'}</strong>
+                        </p>
+                      </div>
+
+                      {onTransferStudent && student.status !== 'Cancelado' && (
+                        <button
+                          type="button"
+                          onClick={() => onTransferStudent(student)}
+                          className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition"
+                        >
+                          <ArrowRightLeft className="w-3.5 h-3.5" />
+                          <span>Transferir de Turma</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {transfers.length === 0 && lifecycle.length === 0 ? (
+                      <div className="p-3 bg-white border border-slate-200 rounded-xl text-slate-500 text-[11px]">
+                        Aluno permanece na turma de origem desde a matrícula ({new Date(student.enrollmentDate).toLocaleDateString('pt-BR')}).
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {transfers.length > 0 && (
+                          <div className="space-y-1.5">
+                            <span className="text-[10px] font-bold uppercase text-indigo-700 tracking-wide">
+                              Transferências de Turma ({transfers.length})
+                            </span>
+                            {transfers.map((tr) => (
+                              <div
+                                key={tr.id}
+                                className="p-2.5 bg-white border border-indigo-100 rounded-xl flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <div className="space-y-0.5">
+                                  <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                                    <span className="px-2 py-0.5 bg-slate-100 rounded text-slate-700">
+                                      {tr.fromClassName}
+                                    </span>
+                                    <ArrowRight className="w-3.5 h-3.5 text-indigo-600" />
+                                    <span className="px-2 py-0.5 bg-indigo-50 text-indigo-800 rounded border border-indigo-200">
+                                      {tr.toClassName}
+                                    </span>
+                                  </div>
+                                  {tr.reason && (
+                                    <p className="text-[11px] text-slate-600">Motivo: {tr.reason}</p>
+                                  )}
+                                </div>
+                                <div className="text-right text-[10.5px] text-slate-500">
+                                  <span className="font-mono block">
+                                    {new Date(tr.date).toLocaleDateString('pt-BR')}
+                                  </span>
+                                  {tr.transferredBy && <span>Por: {tr.transferredBy}</span>}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {lifecycle.filter((ev) => ev.type !== 'transferencia').length > 0 && (
+                          <div className="space-y-1.5 pt-1">
+                            <span className="text-[10px] font-bold uppercase text-slate-500 tracking-wide">
+                              Suspensões, Reativações e Cancelamentos
+                            </span>
+                            {lifecycle
+                              .filter((ev) => ev.type !== 'transferencia')
+                              .map((ev) => (
+                                <div
+                                  key={ev.id}
+                                  className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+                                    ev.type === 'cancelamento'
+                                      ? 'bg-rose-50/70 border-rose-200'
+                                      : ev.type === 'suspensao'
+                                      ? 'bg-amber-50/70 border-amber-200'
+                                      : 'bg-emerald-50/70 border-emerald-200'
+                                  }`}
+                                >
+                                  <div className="space-y-0.5">
+                                    <p className="font-bold text-slate-900">{ev.title}</p>
+                                    {ev.details && (
+                                      <p className="text-[11px] text-slate-700">{ev.details}</p>
+                                    )}
+                                    {ev.reason && (
+                                      <p className="text-[10.5px] text-slate-500">Motivo: {ev.reason}</p>
+                                    )}
+                                  </div>
+                                  <div className="text-right text-[10.5px] text-slate-500">
+                                    <span className="font-mono block">
+                                      {new Date(ev.date).toLocaleDateString('pt-BR')}
+                                    </span>
+                                    {ev.performedBy && <span>Por: {ev.performedBy}</span>}
+                                  </div>
+                                </div>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {/* Indicador de Cronograma & Atraso na Conclusão por Faltas */}
               {(() => {
                 const missedClasses = 5; // Default or calculated missed classes
@@ -338,9 +587,7 @@ export const StudentDetailsModal: React.FC<Props> = ({
                       <thead className="bg-slate-900 text-white text-[11px] uppercase font-bold">
                         <tr>
                           <th className="p-2.5">Curso & Módulo</th>
-                          <th className="p-2.5">Prova 1</th>
-                          <th className="p-2.5">Prova 2</th>
-                          <th className="p-2.5">Exercícios</th>
+                          <th className="p-2.5">Avaliações</th>
                           <th className="p-2.5">Média Final</th>
                           <th className="p-2.5">Situação</th>
                           <th className="p-2.5">Observações</th>
@@ -354,9 +601,19 @@ export const StudentDetailsModal: React.FC<Props> = ({
                               <div>{m.moduleName}</div>
                               <span className="text-[10px] text-indigo-600 font-semibold">{m.courseName}</span>
                             </td>
-                            <td className="p-2.5 font-mono">{m.gradeExam1?.toFixed(1) || '-'}</td>
-                            <td className="p-2.5 font-mono">{m.gradeExam2?.toFixed(1) || '-'}</td>
-                            <td className="p-2.5 font-mono">{m.gradeActivities?.toFixed(1) || '-'}</td>
+                            <td className="p-2.5">
+                              <div className="flex flex-wrap gap-1 font-mono text-[11px]">
+                                {m.gradeExam1 !== undefined && (
+                                  <span className="px-1.5 py-0.5 bg-slate-100 rounded">Av1: {m.gradeExam1.toFixed(1)}</span>
+                                )}
+                                {m.gradeExam2 !== undefined && (
+                                  <span className="px-1.5 py-0.5 bg-slate-100 rounded">Av2: {m.gradeExam2.toFixed(1)}</span>
+                                )}
+                                {m.gradeActivities !== undefined && (
+                                  <span className="px-1.5 py-0.5 bg-slate-100 rounded">Ativ: {m.gradeActivities.toFixed(1)}</span>
+                                )}
+                              </div>
+                            </td>
                             <td className="p-2.5 font-bold text-slate-900 font-mono">{m.finalGrade?.toFixed(1) || '-'}</td>
                             <td className="p-2.5">
                               <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-emerald-100 text-emerald-800">
@@ -368,32 +625,44 @@ export const StudentDetailsModal: React.FC<Props> = ({
                         ))}
 
                         {/* Standard grades list */}
-                        {studentGrades.map((g) => (
-                          <tr key={g.id} className="hover:bg-slate-50">
-                            <td className="p-2.5 font-bold text-slate-900">
-                              <div>{g.moduleName || student.currentModule || 'Módulo 1: Introdução & Fundamentos'}</div>
-                              <span className="text-[10px] text-indigo-600 font-semibold">{g.courseName || student.individualCourseName || student.courseName}</span>
-                            </td>
-                            <td className="p-2.5 font-mono">{g.exam1.toFixed(1)}</td>
-                            <td className="p-2.5 font-mono">{g.exam2.toFixed(1)}</td>
-                            <td className="p-2.5 font-mono">{g.activities.toFixed(1)}</td>
-                            <td className="p-2.5 font-bold text-slate-900 font-mono">{g.finalAverage.toFixed(1)}</td>
-                            <td className="p-2.5">
-                              <span
-                                className={`px-2 py-0.5 rounded font-bold text-[10px] ${
-                                  g.status === 'Aprovado'
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : g.status === 'Recuperação'
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-rose-100 text-rose-800'
-                                }`}
-                              >
-                                {g.status}
-                              </span>
-                            </td>
-                            <td className="p-2.5 text-slate-500 italic">{g.teacherObservations || 'Sem ressalvas'}</td>
-                          </tr>
-                        ))}
+                        {studentGrades.map((g) => {
+                          const entries = getGradeAssessmentEntries(g);
+                          return (
+                            <tr key={g.id} className="hover:bg-slate-50">
+                              <td className="p-2.5 font-bold text-slate-900">
+                                <div>{g.moduleName || student.currentModule || 'Módulo 1: Introdução & Fundamentos'}</div>
+                                <span className="text-[10px] text-indigo-600 font-semibold">{g.courseName || student.individualCourseName || student.courseName}</span>
+                              </td>
+                              <td className="p-2.5">
+                                <div className="flex flex-wrap gap-1">
+                                  {entries.map((av) => (
+                                    <span
+                                      key={av.assessmentId || av.name}
+                                      className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded font-mono text-[11px]"
+                                    >
+                                      {av.name}: <strong>{av.score.toFixed(1)}</strong>
+                                    </span>
+                                  ))}
+                                </div>
+                              </td>
+                              <td className="p-2.5 font-bold text-slate-900 font-mono">{g.finalAverage.toFixed(1)}</td>
+                              <td className="p-2.5">
+                                <span
+                                  className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                                    g.status === 'Aprovado'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : g.status === 'Recuperação'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                  }`}
+                                >
+                                  {g.status}
+                                </span>
+                              </td>
+                              <td className="p-2.5 text-slate-500 italic">{g.teacherObservations || 'Sem ressalvas'}</td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

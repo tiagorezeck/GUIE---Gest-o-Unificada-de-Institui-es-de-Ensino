@@ -16,6 +16,12 @@ import {
   ShieldCheck,
   ChevronLeft,
 } from 'lucide-react';
+import {
+  maskCPF,
+  maskPhone,
+  normalizeEmail,
+  STANDARD_PLACEHOLDERS,
+} from '../../utils/masks';
 
 interface Props {
   courses: Course[];
@@ -215,10 +221,10 @@ export const ExternalEnroll: React.FC<Props> = ({
                       <label className="block font-semibold text-slate-700 mb-1">CPF *</label>
                       <input
                         type="text"
-                        placeholder="000.000.000-00"
+                        placeholder={STANDARD_PLACEHOLDERS.cpf}
                         value={cpf}
-                        onChange={(e) => setCpf(e.target.value)}
-                        className="w-full border border-slate-300 rounded-xl p-3 outline-none focus:ring-2 focus:ring-indigo-500 text-xs"
+                        onChange={(e) => setCpf(maskCPF(e.target.value))}
+                        className="w-full border border-slate-300 rounded-xl p-3 outline-none focus:ring-2 focus:ring-indigo-500 text-xs font-mono"
                         required
                       />
                     </div>
@@ -244,9 +250,9 @@ export const ExternalEnroll: React.FC<Props> = ({
                       </label>
                       <input
                         type="email"
-                        placeholder="seuemail@exemplo.com"
+                        placeholder={STANDARD_PLACEHOLDERS.email}
                         value={email}
-                        onChange={(e) => setEmail(e.target.value)}
+                        onChange={(e) => setEmail(normalizeEmail(e.target.value))}
                         className="w-full border border-slate-300 rounded-xl p-3 outline-none focus:ring-2 focus:ring-indigo-500 text-xs"
                         required
                       />
@@ -254,14 +260,14 @@ export const ExternalEnroll: React.FC<Props> = ({
 
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
-                        WhatsApp / Celular com DDD *
+                        Contato / WhatsApp com DDD *
                       </label>
                       <input
                         type="tel"
-                        placeholder="(11) 99999-8888"
+                        placeholder={STANDARD_PLACEHOLDERS.phone}
                         value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        className="w-full border border-slate-300 rounded-xl p-3 outline-none focus:ring-2 focus:ring-indigo-500 text-xs"
+                        onChange={(e) => setPhone(maskPhone(e.target.value))}
+                        className="w-full border border-slate-300 rounded-xl p-3 outline-none focus:ring-2 focus:ring-indigo-500 text-xs font-mono"
                         required
                       />
                     </div>

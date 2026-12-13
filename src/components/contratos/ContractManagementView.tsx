@@ -50,6 +50,12 @@ export const ContractManagementView: React.FC = () => {
   const [isRepsModalOpen, setIsRepsModalOpen] = useState(false);
   const [viewingContract, setViewingContract] = useState<Contract | null>(null);
   const [guieSignContract, setGuieSignContract] = useState<Contract | null>(null);
+  const [rescindModalContract, setRescindModalContract] = useState<Contract | null>(null);
+  const [rescindReason, setRescindReason] = useState('Rescisão / Saída voluntária do aluno');
+  const [rescindRemoveStudent, setRescindRemoveStudent] = useState(true);
+  const [rescindBilletAction, setRescindBilletAction] = useState<
+    'cancel_all_open' | 'cancel_future_only' | 'keep_all'
+  >('cancel_all_open');
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
     title: string;
@@ -234,26 +240,47 @@ export const ContractManagementView: React.FC = () => {
 
   const handleCancel = (contractId: string) => {
     const target = (store.contracts || []).find((c) => c.id === contractId);
-    if (target?.isLockedSigned) {
-      toast.error('Contrato já autenticado pelo GUIE SIGN e bloqueado contra cancelamento/edição. Crie uma nova versão.');
-      return;
-    }
-    setConfirmState({
-      open: true,
-      title: 'Cancelar contrato',
-      message: 'Tem certeza de que deseja cancelar este contrato? O status será alterado para Cancelado.',
-      confirmLabel: 'Cancelar contrato',
-      variant: 'danger',
-      onConfirm: () => {
-        try {
-          store.cancelContract(contractId);
-          toast.info('Contrato cancelado.');
-        } catch (err: any) {
-          toast.error(err?.message || 'Não foi possível cancelar este contrato.');
+    if (!target || target.status === 'Cancelado') return;
+    setRescindReason('Rescisão / Saída voluntária do aluno');
+    setRescindRemoveStudent(true);
+    setRescindBilletAction('cancel_all_open');
+    setRescindModalContract(target);
+  };
+
+  const handleConfirmRescind = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rescindModalContract) return;
+    const reasonText = rescindReason.trim() || 'Rescisão contratual a pedido';
+    try {
+      store.cancelContract(rescindModalContract.id, {
+        allowRescindSigned: true,
+        reason: reasonText,
+      });
+
+      if (rescindRemoveStudent && rescindModalContract.studentId) {
+        const linkedStudent = (store.students || []).find(
+          (s) => s.id === rescindModalContract.studentId
+        );
+        if (linkedStudent && linkedStudent.status !== 'Cancelado') {
+          store.cancelStudentEnrollment({
+            studentId: linkedStudent.id,
+            reason: reasonText,
+            notes: `Rescisão via Contrato nº ${rescindModalContract.contractNumber}`,
+            billetAction: rescindBilletAction,
+            cancelContracts: true,
+          });
         }
-        setConfirmState((prev) => ({ ...prev, open: false }));
-      },
-    });
+      }
+
+      toast.info(
+        rescindRemoveStudent
+          ? `Contrato ${rescindModalContract.contractNumber} rescindido e vaga do aluno liberada.`
+          : `Contrato ${rescindModalContract.contractNumber} cancelado/rescindido.`
+      );
+      setRescindModalContract(null);
+    } catch (err: any) {
+      toast.error(err?.message || 'Não foi possível cancelar este contrato.');
+    }
   };
 
   return (
@@ -657,10 +684,10 @@ export const ContractManagementView: React.FC = () => {
                           )}
                           <span
                             className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                              isFullySigned
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : c.status === 'Cancelado'
+                              c.status === 'Cancelado'
                                 ? 'bg-rose-100 text-rose-800'
+                                : isFullySigned
+                                ? 'bg-emerald-100 text-emerald-800'
                                 : 'bg-amber-100 text-amber-800'
                             }`}
                           >
@@ -677,6 +704,11 @@ export const ContractManagementView: React.FC = () => {
                         <p className="text-xs text-slate-700 font-semibold">
                           Curso: {c.courseName} ({c.className})
                         </p>
+                        {c.status === 'Cancelado' && c.cancellationReason && (
+                          <p className="text-[11px] text-rose-700 bg-rose-50 px-2 py-1 rounded-lg border border-rose-200 mt-1">
+                            Motivo: {c.cancellationReason}
+                          </p>
+                        )}
                       </div>
 
                       <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100 flex items-center justify-between text-xs">
@@ -757,20 +789,21 @@ export const ContractManagementView: React.FC = () => {
                         </button>
                       )}
 
-                      {!c.isLockedSigned && c.status !== 'Cancelado' ? (
+                      {c.isLockedSigned && (
+                        <span className="p-1.5 text-emerald-600" title="Autenticado pelo GUIE SIGN">
+                          <Lock className="w-4 h-4" />
+                        </span>
+                      )}
+                      {c.status !== 'Cancelado' && (
                         <button
                           type="button"
                           onClick={() => handleCancel(c.id)}
                           className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition"
-                          title="Cancelar Contrato"
+                          title="Cancelar / Rescindir Contrato a qualquer momento"
                         >
                           <XCircle className="w-4 h-4" />
                         </button>
-                      ) : c.isLockedSigned ? (
-                        <span className="p-1.5 text-emerald-600" title="Autenticado e Bloqueado pelo GUIE SIGN">
-                          <Lock className="w-4 h-4" />
-                        </span>
-                      ) : null}
+                      )}
                     </div>
                   </div>
                 );
@@ -881,10 +914,10 @@ export const ContractManagementView: React.FC = () => {
                           <td className="p-4 text-center">
                             <span
                               className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase inline-block ${
-                                isFullySigned
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : c.status === 'Cancelado'
+                                c.status === 'Cancelado'
                                   ? 'bg-rose-100 text-rose-800'
+                                  : isFullySigned
+                                  ? 'bg-emerald-100 text-emerald-800'
                                   : 'bg-amber-100 text-amber-800'
                               }`}
                             >
@@ -919,12 +952,12 @@ export const ContractManagementView: React.FC = () => {
                                 </button>
                               )}
 
-                              {!c.isLockedSigned && c.status !== 'Cancelado' && (
+                              {c.status !== 'Cancelado' && (
                                 <button
                                   type="button"
                                   onClick={() => handleCancel(c.id)}
                                   className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
-                                  title="Cancelar Contrato"
+                                  title="Cancelar / Rescindir Contrato a qualquer momento"
                                 >
                                   <XCircle className="w-4 h-4" />
                                 </button>
@@ -1037,6 +1070,114 @@ export const ContractManagementView: React.FC = () => {
           }}
         />
       )}
+      {rescindModalContract && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden my-8 animate-in fade-in zoom-in-95">
+            <div className="p-4 bg-rose-950 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <XCircle className="w-5 h-5 text-rose-300" />
+                <div>
+                  <h3 className="font-bold text-sm">Cancelar / Rescindir Contrato</h3>
+                  <p className="text-[11px] text-rose-200">
+                    Contrato {rescindModalContract.contractNumber} • {rescindModalContract.studentName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRescindModalContract(null)}
+                className="text-white/70 hover:text-white p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmRescind} className="p-6 space-y-4 text-xs">
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-900">
+                O contrato pode ser cancelado/rescindido a qualquer momento, mesmo se já assinado. O status passará para <strong>Cancelado</strong>.
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Motivo do Cancelamento / Rescisão *
+                </label>
+                <input
+                  type="text"
+                  value={rescindReason}
+                  onChange={(e) => setRescindReason(e.target.value)}
+                  placeholder="Ex: Saída voluntária, mudança de cidade, acordo..."
+                  className="w-full border border-slate-300 rounded-xl p-2.5 outline-none focus:ring-2 focus:ring-rose-500"
+                  required
+                />
+              </div>
+
+              <label className="flex items-center gap-2 cursor-pointer p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                <input
+                  type="checkbox"
+                  checked={rescindRemoveStudent}
+                  onChange={(e) => setRescindRemoveStudent(e.target.checked)}
+                  className="rounded border-slate-300 text-rose-600"
+                />
+                <span className="font-semibold text-slate-800">
+                  Também cancelar matrícula do aluno e retirar da turma ({rescindModalContract.className})
+                </span>
+              </label>
+
+              {rescindRemoveStudent && (
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+                  <span className="font-bold text-slate-800 block">
+                    Tratamento dos boletos do aluno:
+                  </span>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="rescindBilletAction"
+                      checked={rescindBilletAction === 'cancel_all_open'}
+                      onChange={() => setRescindBilletAction('cancel_all_open')}
+                    />
+                    <span>Cancelar boletos em aberto e vencidos</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="rescindBilletAction"
+                      checked={rescindBilletAction === 'cancel_future_only'}
+                      onChange={() => setRescindBilletAction('cancel_future_only')}
+                    />
+                    <span>Cancelar apenas parcelas futuras</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="rescindBilletAction"
+                      checked={rescindBilletAction === 'keep_all'}
+                      onChange={() => setRescindBilletAction('keep_all')}
+                    />
+                    <span>Manter todos os boletos</span>
+                  </label>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setRescindModalContract(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl text-slate-700 hover:bg-slate-50 font-medium"
+                >
+                  Fechar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-semibold shadow-xs"
+                >
+                  Confirmar Cancelamento
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       <ConfirmDialog
         open={confirmState.open}
         title={confirmState.title}

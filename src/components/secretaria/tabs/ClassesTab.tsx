@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   LayoutGrid,
   List,
+  ArrowRightLeft,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ConfirmDialog } from '../../shared/ConfirmDialog';
@@ -42,6 +43,7 @@ interface Props {
   rooms?: Room[];
   onAddNewClass: () => void;
   onOpenStudentDetails: (student: Student) => void;
+  onTransferStudent?: (student: Student) => void;
   onDeleteClass: (id: string) => void;
   onUpdateClass?: (id: string, updates: Partial<ClassItem>) => void;
 }
@@ -57,6 +59,7 @@ export const ClassesTab: React.FC<Props> = ({
   rooms = [],
   onAddNewClass,
   onOpenStudentDetails,
+  onTransferStudent,
   onDeleteClass,
   onUpdateClass,
 }) => {
@@ -394,7 +397,7 @@ export const ClassesTab: React.FC<Props> = ({
               </div>
 
               {viewMode === 'cards' ? (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
                   {group.items.map((cls) => {
                     const isSelected = cls.id === selectedClass?.id;
                     const occupancy = Math.round(
@@ -406,67 +409,77 @@ export const ClassesTab: React.FC<Props> = ({
                       <div
                         key={cls.id}
                         onClick={() => setSelectedClassId(cls.id)}
-                        className={`px-5 py-3.5 rounded-2xl border cursor-pointer transition shadow-xs relative group flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                        className={`p-4 sm:p-5 sm:aspect-square min-h-[220px] rounded-2xl border cursor-pointer transition shadow-xs relative group flex flex-col justify-between gap-3 ${
                           isSelected
-                            ? 'bg-indigo-50/70 border-indigo-400 ring-2 ring-indigo-500/20'
+                            ? 'bg-indigo-50/75 border-indigo-400 ring-2 ring-indigo-500/20'
                             : 'bg-white border-slate-200 hover:border-indigo-300 hover:bg-slate-50/60'
                         }`}
                       >
-                        {/* Bloco Esquerdo/Principal: Nome, Curso e Informações em linha */}
-                        <div className="min-w-0 flex-1 space-y-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-extrabold text-slate-900 text-sm tracking-tight">
+                        {/* Topo: Código, Status, Editar e Curso */}
+                        <div className="space-y-2 min-w-0">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="font-extrabold text-slate-900 text-base tracking-tight leading-tight truncate">
                               {cls.name}
                             </span>
-                            <span className="text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 px-2 py-0.5 rounded-md truncate max-w-[240px]">
-                              {cls.courseName}
-                            </span>
-                            <span
-                              className={`text-[10px] px-2 py-0.5 rounded-md font-bold ${
-                                cls.status === 'Lotada'
-                                  ? 'bg-rose-100 text-rose-800'
-                                  : cls.status === 'Aberta'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : 'bg-indigo-100 text-indigo-800'
-                              }`}
-                            >
-                              {cls.status}
-                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span
+                                className={`text-[10px] px-2 py-0.5 rounded-md font-bold ${
+                                  cls.status === 'Lotada'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : cls.status === 'Aberta'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-indigo-100 text-indigo-800'
+                                }`}
+                              >
+                                {cls.status}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => handleOpenEdit(cls, e)}
+                                className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-100/60 rounded-lg transition shrink-0"
+                                title="Editar Turma"
+                              >
+                                <Edit className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-slate-600">
-                            <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-950">
-                              <Calendar className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                              <span>{shortDays || 'Sem dias'} • {cls.scheduleTime}</span>
+                          <p
+                            className="text-xs font-semibold text-indigo-700 bg-indigo-50/90 border border-indigo-100 px-2 py-1 rounded-lg line-clamp-2 leading-snug"
+                            title={cls.courseName}
+                          >
+                            {cls.courseName}
+                          </p>
+                        </div>
+
+                        {/* Meio: Dia/Horário, Professor e Sala */}
+                        <div className="space-y-1.5 text-[11.5px] text-slate-600 min-w-0">
+                          <div className="flex items-center gap-1.5 font-semibold text-indigo-950 truncate">
+                            <Calendar className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                            <span className="truncate">
+                              {shortDays || 'Sem dias'} • {cls.scheduleTime}
                             </span>
-                            <span className="inline-flex items-center gap-1.5 truncate">
-                              <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                              <span className="truncate">{cls.teacherName}</span>
-                            </span>
-                            <span className="inline-flex items-center gap-1.5 truncate">
-                              <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                              <span className="truncate">{cls.room}</span>
-                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 truncate">
+                            <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="truncate">{cls.teacherName}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 truncate">
+                            <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="truncate">{cls.room}</span>
                           </div>
                         </div>
 
-                        {/* Bloco Direito: Ocupação + Botão Editar */}
-                        <div className="sm:w-44 shrink-0 flex sm:flex-col items-center sm:items-end justify-between gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 sm:border-l border-slate-200/70 sm:pl-4">
-                          <div className="flex items-center gap-2 w-full sm:justify-end">
-                            <span className="text-[11px] font-bold text-slate-800 whitespace-nowrap">
-                              {cls.enrolledStudentIds.length}/{cls.maxCapacity} alunos ({occupancy}%)
+                        {/* Rodapé: Ocupação e Barra */}
+                        <div className="pt-2.5 border-t border-slate-200/70 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-slate-500 font-medium">Ocupação</span>
+                            <span className="font-bold text-slate-800 whitespace-nowrap">
+                              {cls.enrolledStudentIds.length}/{cls.maxCapacity} ({occupancy}%)
                             </span>
-                            <button
-                              type="button"
-                              onClick={(e) => handleOpenEdit(cls, e)}
-                              className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-100/60 rounded-lg transition shrink-0"
-                              title="Editar Turma"
-                            >
-                              <Edit className="w-3.5 h-3.5" />
-                            </button>
                           </div>
 
-                          <div className="w-28 sm:w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+                          <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
                             <div
                               className={`h-full rounded-full ${
                                 occupancy >= 90
@@ -668,17 +681,41 @@ export const ClassesTab: React.FC<Props> = ({
                           {new Date(s.enrollmentDate).toLocaleDateString('pt-BR')}
                         </td>
                         <td className="p-3">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">
-                            {s.status}
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                              s.status === 'Ativo'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : s.status === 'Suspenso'
+                                ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                : s.status === 'Cancelado'
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {s.status === 'Suspenso' ? 'Suspenso (Inadimplência)' : s.status}
                           </span>
                         </td>
                         <td className="p-3 text-right">
-                          <button
-                            onClick={() => onOpenStudentDetails(s)}
-                            className="px-2.5 py-1 text-xs bg-slate-100 hover:bg-indigo-50 hover:text-indigo-600 text-slate-700 rounded font-medium transition"
-                          >
-                            Ver Ficha
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            {onTransferStudent && s.status !== 'Cancelado' && (
+                              <button
+                                type="button"
+                                onClick={() => onTransferStudent(s)}
+                                className="px-2.5 py-1 text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded font-medium inline-flex items-center gap-1 transition"
+                                title="Transferir aluno para outra turma"
+                              >
+                                <ArrowRightLeft className="w-3 h-3" />
+                                <span>Transferir</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onOpenStudentDetails(s)}
+                              className="px-2.5 py-1 text-xs bg-slate-100 hover:bg-indigo-50 hover:text-indigo-600 text-slate-700 rounded font-medium transition"
+                            >
+                              Ver Ficha
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))

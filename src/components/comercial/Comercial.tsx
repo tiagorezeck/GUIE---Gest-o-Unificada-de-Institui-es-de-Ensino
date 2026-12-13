@@ -37,7 +37,7 @@ import {
   UserAccount,
   SaleParticipantSplit,
 } from '../../types';
-import { maskPhone } from '../../utils/masks';
+import { maskPhone, normalizeEmail, STANDARD_PLACEHOLDERS } from '../../utils/masks';
 import { CRMKanban } from './CRMKanban';
 import { calculateLeadSLA } from './CRMCard';
 import { LeadClosingSplitModal, LeadClosingConfirmPayload } from './LeadClosingSplitModal';
@@ -779,6 +779,10 @@ export const Comercial: React.FC<Props> = ({
                                   className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-bold ${
                                     student.status === 'Ativo'
                                       ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : student.status === 'Suspenso'
+                                      ? 'bg-amber-50 text-amber-800 border border-amber-300'
+                                      : student.status === 'Cancelado'
+                                      ? 'bg-rose-50 text-rose-700 border border-rose-200'
                                       : student.status === 'Trancado'
                                       ? 'bg-amber-50 text-amber-700 border border-amber-200'
                                       : 'bg-slate-100 text-slate-600 border border-slate-200'
@@ -1295,12 +1299,12 @@ export const Comercial: React.FC<Props> = ({
 
                   <div>
                     <label className="block font-bold text-slate-800 mb-1">
-                      4. WhatsApp do Responsável *
+                      4. Contato / WhatsApp do Responsável *
                     </label>
                     <input
-                      type="text"
+                      type="tel"
                       required
-                      placeholder="(11) 98888-7777"
+                      placeholder={STANDARD_PLACEHOLDERS.phone}
                       value={macroPhone}
                       onChange={(e) => setMacroPhone(maskPhone(e.target.value))}
                       className="w-full p-2.5 bg-white border border-slate-300 rounded-xl focus:ring-1 focus:ring-purple-500 font-semibold text-slate-900 font-mono"
@@ -1354,12 +1358,12 @@ export const Comercial: React.FC<Props> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
-                        WhatsApp / Telefone *
+                        Contato / WhatsApp *
                       </label>
                       <input
-                        type="text"
+                        type="tel"
                         required
-                        placeholder="(11) 98888-7777"
+                        placeholder={STANDARD_PLACEHOLDERS.phone}
                         value={newPhone}
                         onChange={(e) => setNewPhone(maskPhone(e.target.value))}
                         className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-1 focus:ring-indigo-500 font-medium font-mono"
@@ -1369,9 +1373,9 @@ export const Comercial: React.FC<Props> = ({
                       <label className="block font-semibold text-slate-700 mb-1">E-mail</label>
                       <input
                         type="email"
-                        placeholder="email@exemplo.com"
+                        placeholder={STANDARD_PLACEHOLDERS.email}
                         value={newEmail}
-                        onChange={(e) => setNewEmail(e.target.value)}
+                        onChange={(e) => setNewEmail(normalizeEmail(e.target.value))}
                         className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-1 focus:ring-indigo-500 font-medium"
                       />
                     </div>

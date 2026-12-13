@@ -33,6 +33,49 @@ export interface StudentDocument {
   status: 'Entregue' | 'Pendente';
 }
 
+export interface ClassTransferRecord {
+  id: string;
+  date: string;
+  fromClassId?: string;
+  fromClassName: string;
+  fromCourseName?: string;
+  toClassId: string;
+  toClassName: string;
+  toCourseName?: string;
+  reason?: string;
+  transferredBy?: string;
+}
+
+export interface StudentLifecycleEvent {
+  id: string;
+  type: 'transferencia' | 'suspensao' | 'reativacao' | 'cancelamento' | 'trancamento';
+  date: string;
+  title: string;
+  details?: string;
+  reason?: string;
+  performedBy?: string;
+}
+
+export interface StudentSuspensionInfo {
+  suspendedAt: string;
+  reason: string;
+  overdueAmount?: number;
+  overdueCount?: number;
+  suspendedBy?: string;
+  reactivatedAt?: string;
+  reactivatedBy?: string;
+}
+
+export interface StudentCancellationInfo {
+  canceledAt: string;
+  reason: string;
+  notes?: string;
+  billetAction?: 'cancel_all_open' | 'cancel_future_only' | 'keep_all';
+  canceledBilletsCount?: number;
+  canceledContractsCount?: number;
+  canceledBy?: string;
+}
+
 export interface Student {
   id: string;
   enrollmentNumber?: string;
@@ -53,11 +96,14 @@ export interface Student {
   enrollmentDate: string;
   monthlyFee: number;
   dueDay: number;
-  status: 'Ativo' | 'Trancado' | 'Concluído' | 'Cancelado';
+  status: 'Ativo' | 'Suspenso' | 'Inativo' | 'Trancado' | 'Concluído' | 'Cancelado';
   photoUrl?: string;
   notes?: string;
   currentModule?: string;
   individualCourseName?: string;
+  customScheduleDays?: string[];
+  customScheduleTime?: string;
+  customRoom?: string;
   enrolledModules?: {
     id: string;
     moduleName: string;
@@ -73,6 +119,10 @@ export interface Student {
   }[];
   documents: StudentDocument[];
   academicHistory: AcademicRecord[];
+  classTransferHistory?: ClassTransferRecord[];
+  lifecycleHistory?: StudentLifecycleEvent[];
+  suspensionInfo?: StudentSuspensionInfo;
+  cancellationInfo?: StudentCancellationInfo;
 }
 
 export interface ClassItem {
@@ -91,6 +141,7 @@ export interface ClassItem {
   startDate: string;
   endDate: string;
   enrolledStudentIds: string[];
+  gradingConfig?: GradingConfig;
 }
 
 export interface Course {
@@ -492,6 +543,9 @@ export interface Contract {
   hashValidation?: string;
   classScheduleOverride?: string;
   notes?: string;
+  canceledAt?: string;
+  cancellationReason?: string;
+  canceledBy?: string;
   createdAt?: string;
   createdBy?: string;
 }
@@ -507,7 +561,33 @@ export interface AttendanceRecord {
   id: string;
   classId: string;
   date: string;
+  moduleName?: string;
+  lessonJustification?: string;
+  updatedAt?: string;
   entries: AttendanceEntry[];
+}
+
+export interface AssessmentDefinition {
+  id: string;
+  name: string;
+  shortName?: string;
+  weight: number;
+  maxScore: number;
+}
+
+export interface GradingConfig {
+  passingAverage: number;
+  recoveryAverage: number;
+  calculationMode: 'ponderada' | 'simples';
+  assessments: AssessmentDefinition[];
+}
+
+export interface GradeAssessmentScore {
+  assessmentId: string;
+  name: string;
+  weight: number;
+  score: number;
+  maxScore?: number;
 }
 
 export interface GradeRecord {
@@ -517,9 +597,14 @@ export interface GradeRecord {
   studentName: string;
   courseName?: string;
   moduleName?: string;
+  periodLabel?: string;
+  evaluationDate?: string;
+  updatedAt?: string;
   exam1: number;
   exam2: number;
   activities: number;
+  assessments?: GradeAssessmentScore[];
+  passingAverageApplied?: number;
   finalAverage: number;
   status: 'Aprovado' | 'Recuperação' | 'Reprovado' | 'Cursando';
   teacherObservations?: string;
@@ -529,9 +614,51 @@ export interface LessonLog {
   id: string;
   classId: string;
   date: string;
+  moduleName?: string;
   topic: string;
   summary: string;
   homework: string;
+  justification?: string;
+  teacherName?: string;
+  updatedAt?: string;
+}
+
+export type DiaryPeriodType =
+  | 'mensal'
+  | 'bimestral'
+  | 'trimestral'
+  | 'semestral'
+  | 'anual'
+  | 'personalizado';
+
+export interface TeacherDiaryClosingDocument {
+  id: string;
+  classId: string;
+  className: string;
+  courseName: string;
+  teacherId?: string;
+  teacherName: string;
+  year: number;
+  periodType: DiaryPeriodType;
+  periodLabel: string;
+  startDate: string;
+  endDate: string;
+  totalLessons: number;
+  summaryObservations?: string;
+  signatureDataUrl: string;
+  signatureSource: 'cadastro' | 'manuscrita';
+  signedAt: string;
+  signedBy: string;
+  verificationHash: string;
+  statsSnapshot: {
+    studentsCount: number;
+    avgAttendancePct: number;
+    modulesCount: number;
+    gradesCount: number;
+    occurrencesCount: number;
+    absencesCount: number;
+    justifiedAbsencesCount: number;
+  };
 }
 
 export interface StudyMaterial {
@@ -720,6 +847,7 @@ export interface SchoolInfo {
   contractSeqPrefix?: string;
   contractSeqNext?: number;
   contractSeqPadding?: number;
+  gradingConfig?: GradingConfig;
 }
 
 export type LeadStage =
@@ -982,6 +1110,10 @@ export interface Colaborador {
   baseSalary?: number;
   hourlyRate?: number;
   weeklyHours?: number;
+  dailyWorkloadHours?: number;
+  hourBankMinutes?: number;
+  hourBankUpdatedAt?: string;
+  hourBankNotes?: string;
   hireDate: string;
   status: 'Ativo' | 'Férias' | 'Afastado' | 'Desligado';
   avatar?: string;
@@ -1004,9 +1136,14 @@ export interface PontoRecord {
   classId?: string;
   className?: string;
   startTime: string; // HH:mm
+  lunchStart?: string; // HH:mm
+  lunchEnd?: string; // HH:mm
   expectedEndTime?: string; // HH:mm
   realEndTime?: string; // HH:mm
   durationMinutes: number;
+  pauseDeductedMinutes?: number;
+  expectedWorkloadMinutes?: number;
+  overtimeMinutes?: number;
   status: 'em_andamento' | 'finalizado' | 'ajustado_gestor';
   discountMinutes: number;
   discountReason?: string;
@@ -1019,6 +1156,42 @@ export interface PontoRecord {
   pausas?: PontoPausa[];
   funcaoId?: string;
   funcaoTitle?: string;
+  notes?: string;
+}
+
+export type EmployeeDocumentCategory =
+  | 'Holerite'
+  | 'Folha de Ponto'
+  | 'Recibo'
+  | 'Contrato'
+  | 'Advertência'
+  | 'Outros';
+
+export interface EmployeeDocumentRecord {
+  id: string;
+  colaboradorId: string;
+  colaboradorNome: string;
+  title: string;
+  category: EmployeeDocumentCategory;
+  referenceMonth?: string; // YYYY-MM
+  fileName: string;
+  mimeType: string;
+  fileUrl: string;
+  downloadUrl?: string;
+  driveFileId?: string;
+  status: 'Pendente' | 'Visualizado' | 'Assinado';
+  requiresSignature: boolean;
+  sentAt: string;
+  sentBy: string;
+  viewedAt?: string;
+  signedAt?: string;
+  signedByName?: string;
+  signedFileName?: string;
+  signedFileUrl?: string;
+  signedDownloadUrl?: string;
+  signedDriveFileId?: string;
+  signatureDataUrl?: string;
+  signatureHash?: string;
   notes?: string;
 }
 

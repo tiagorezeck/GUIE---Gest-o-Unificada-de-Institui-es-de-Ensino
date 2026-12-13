@@ -102,6 +102,7 @@ var SHEET_NAME_MAP = {
   pontos: "Time_Pontos",
   pontoAdjustments: "Ajustes_Ponto",
   ocorrenciasRH: "Time_Ocorrencias",
+  rhDocuments: "Documentos_RH",
   userAccounts: "Usuarios_Acesso",
   inviteLinks: "Links_Cadastro",
   rbacConfig: "Permissoes_RBAC"

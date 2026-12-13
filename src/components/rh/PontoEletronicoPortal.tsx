@@ -20,10 +20,19 @@ import {
   UserCheck,
   ShieldOff,
   Layers,
+  Utensils,
+  FileText,
+  Download,
+  Eye,
+  PenTool,
+  X,
+  TrendingUp,
+  TrendingDown,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   Colaborador,
+  EmployeeDocumentRecord,
   PontoAdjustmentRequest,
   PontoPausa,
   PontoRecord,
@@ -52,12 +61,27 @@ import {
   isColaboradorSocio,
   REMUNERACAO_TIPO_LABELS,
 } from '../../utils/colaboradorRoles';
+import {
+  computeExpectedDailyWorkloadMinutes,
+  computePontoDurations,
+  extractLunchTimesFromPonto,
+  formatMinutesHM,
+  formatSignedMinutesHM,
+} from '../../utils/pontoUtils';
+import { stampSignatureOnEmployeeDocument } from '../../utils/pontoDocumentPdf';
+import {
+  downloadFileSmart,
+  resolveMediaUrl,
+  saveMediaOfflineFirst,
+} from '../../services/offlineStorage';
+import { DigitalSignaturePad } from '../shared/DigitalSignaturePad';
 
 interface Props {
   currentUser: UserProfile;
   colaboradores: Colaborador[];
   pontos: PontoRecord[];
   pontoAdjustments: PontoAdjustmentRequest[];
+  employeeDocuments?: EmployeeDocumentRecord[];
   schoolInfo: SchoolInfo;
   onRegistrarPonto: (ponto: Omit<PontoRecord, 'id'>) => PontoRecord | void;
   onFecharPonto: (pontoId: string, realEndTime?: string, notes?: string) => void;
@@ -66,6 +90,20 @@ interface Props {
   onSubmitPontoAdjustment: (
     req: Omit<PontoAdjustmentRequest, 'id' | 'status' | 'createdAt'>
   ) => PontoAdjustmentRequest | void;
+  onMarkDocumentViewed?: (docId: string) => void;
+  onSignEmployeeDocument?: (
+    docId: string,
+    payload: {
+      signedByName: string;
+      signedAt?: string;
+      signedFileName: string;
+      signedFileUrl: string;
+      signedDownloadUrl?: string;
+      signedDriveFileId?: string;
+      signatureDataUrl: string;
+      signatureHash: string;
+    }
+  ) => EmployeeDocumentRecord | undefined | void;
   onOpenInstallModal?: () => void;
   onOpenAdminRH?: () => void;
 }
@@ -81,12 +119,15 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
   colaboradores,
   pontos,
   pontoAdjustments,
+  employeeDocuments = [],
   schoolInfo,
   onRegistrarPonto,
   onFecharPonto,
   onIniciarPausa,
   onFinalizarPausa,
   onSubmitPontoAdjustment,
+  onMarkDocumentViewed,
+  onSignEmployeeDocument,
   onOpenInstallModal,
   onOpenAdminRH,
 }) => {
@@ -119,6 +160,14 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
   const [registeringBio, setRegisteringBio] = useState(false);
   const [deviceLabel, setDeviceLabel] = useState('');
   const [bioError, setBioError] = useState<string | null>(null);
+
+  // Employee Documents & Digital PDF Signature state
+  const [previewDoc, setPreviewDoc] = useState<EmployeeDocumentRecord | null>(null);
+  const [previewResolvedUrl, setPreviewResolvedUrl] = useState<string>('');
+  const [previewSignedMode, setPreviewSignedMode] = useState(false);
+  const [signTargetDoc, setSignTargetDoc] = useState<EmployeeDocumentRecord | null>(null);
+  const [signingBusy, setSigningBusy] = useState(false);
+  const [showHourBankDetails, setShowHourBankDetails] = useState(false);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000);
@@ -329,6 +378,83 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
     );
   }, [pontoAdjustments, effectiveSubject, currentUser.id]);
 
+  const todayPontos = useMemo(
+    () => myPontos.filter((p) => p.date === todayStr),
+    [myPontos, todayStr]
+  );
+
+  const primaryTodayPonto = useMemo(
+    () => openPonto || todayPontos[0] || null,
+    [openPonto, todayPontos]
+  );
+
+  const expectedDailyMin = useMemo(
+    () => computeExpectedDailyWorkloadMinutes(activeColaboradorRecord),
+    [activeColaboradorRecord]
+  );
+
+  const hourBankMinutes = useMemo(() => {
+    if (activeColaboradorRecord?.hourBankMinutes !== undefined) {
+      return activeColaboradorRecord.hourBankMinutes;
+    }
+    return myPontos
+      .filter((p) => p.status !== 'em_andamento')
+      .reduce((acc, p) => {
+        const expected = p.expectedWorkloadMinutes ?? expectedDailyMin;
+        const ov = p.overtimeMinutes !== undefined ? p.overtimeMinutes : p.durationMinutes - expected;
+        return acc + ov;
+      }, 0);
+  }, [activeColaboradorRecord, myPontos, expectedDailyMin]);
+
+  const myDocuments = useMemo(() => {
+    const normName = effectiveSubject.name.trim().toLowerCase();
+    return (employeeDocuments || [])
+      .filter(
+        (d) =>
+          d.colaboradorId === effectiveSubject.id ||
+          (normName && (d.colaboradorNome || '').trim().toLowerCase() === normName)
+      )
+      .sort((a, b) => (b.sentAt || '').localeCompare(a.sentAt || ''));
+  }, [employeeDocuments, effectiveSubject]);
+
+  const pendingSignDocsCount = useMemo(
+    () => myDocuments.filter((d) => d.requiresSignature && d.status !== 'Assinado').length,
+    [myDocuments]
+  );
+
+  const todayLunchSummary = useMemo(
+    () => (primaryTodayPonto ? extractLunchTimesFromPonto(primaryTodayPonto) : {}),
+    [primaryTodayPonto]
+  );
+
+  const liveTodayMetrics = useMemo(() => {
+    if (!primaryTodayPonto) return null;
+    const targetEnd =
+      primaryTodayPonto.status === 'em_andamento'
+        ? currentHHMM
+        : primaryTodayPonto.realEndTime || primaryTodayPonto.expectedEndTime;
+    const calc = computePontoDurations({
+      startTime: primaryTodayPonto.startTime,
+      endTime: targetEnd,
+      pausas: primaryTodayPonto.pausas,
+      lunchStart: todayLunchSummary.lunchStart,
+      lunchEnd: todayLunchSummary.lunchEnd,
+      discountMinutes: primaryTodayPonto.discountMinutes || 0,
+      expectedWorkloadMinutes: primaryTodayPonto.expectedWorkloadMinutes ?? expectedDailyMin,
+    });
+    return {
+      ...calc,
+      netDisplay:
+        primaryTodayPonto.status === 'em_andamento'
+          ? calc.netDurationMinutes
+          : primaryTodayPonto.durationMinutes,
+      overtimeDisplay:
+        primaryTodayPonto.status === 'em_andamento'
+          ? calc.overtimeMinutes
+          : primaryTodayPonto.overtimeMinutes ?? calc.overtimeMinutes,
+    };
+  }, [primaryTodayPonto, currentHHMM, todayLunchSummary, expectedDailyMin]);
+
   const verifyGeofenceOrPromptAdjustment = async (
     intendedType: 'abertura' | 'fechamento',
     pontoToClose?: PontoRecord
@@ -527,6 +653,83 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
       toast.error(msg);
     } finally {
       setRegisteringBio(false);
+    }
+  };
+
+  const handleOpenPreviewDoc = async (doc: EmployeeDocumentRecord, signedVersion = false) => {
+    if (!signedVersion && doc.status === 'Pendente') {
+      onMarkDocumentViewed?.(doc.id);
+    }
+    const rawUrl = signedVersion && doc.signedFileUrl ? doc.signedFileUrl : doc.fileUrl;
+    const resolved = await resolveMediaUrl(rawUrl);
+    setPreviewSignedMode(signedVersion);
+    setPreviewResolvedUrl(resolved || rawUrl);
+    setPreviewDoc(doc);
+  };
+
+  const handleDownloadEmployeeDoc = async (doc: EmployeeDocumentRecord, preferSigned = true) => {
+    const useSigned = preferSigned && Boolean(doc.signedFileUrl);
+    const res = await downloadFileSmart({
+      fileUrl: useSigned ? doc.signedFileUrl : doc.fileUrl,
+      downloadUrl: useSigned ? doc.signedDownloadUrl : doc.downloadUrl,
+      driveFileId: useSigned ? doc.signedDriveFileId : doc.driveFileId,
+      fileName: useSigned ? doc.signedFileName || `${doc.title} - Assinado.pdf` : doc.fileName,
+    });
+    if (res.ok) {
+      toast.success(res.message || 'Download iniciado!');
+    } else {
+      toast.error(res.message || 'Não foi possível baixar o documento.');
+    }
+  };
+
+  const handleExecuteSignDocument = async (signatureDataUrl: string) => {
+    if (!signTargetDoc || !onSignEmployeeDocument) return;
+    setSigningBusy(true);
+    const toastId = toast.loading('Aplicando assinatura digital no documento...');
+    try {
+      const stamped = await stampSignatureOnEmployeeDocument({
+        fileUrl: signTargetDoc.fileUrl,
+        fileName: signTargetDoc.fileName,
+        mimeType: signTargetDoc.mimeType,
+        signatureDataUrl,
+        signerName: effectiveSubject.name,
+        signerCpf: activeColaboradorRecord?.cpf,
+        schoolName: schoolInfo.name,
+      });
+
+      const signedPdfFile = new File([stamped.signedBlob], stamped.signedFileName, {
+        type: 'application/pdf',
+      });
+      const saved = await saveMediaOfflineFirst(signedPdfFile, 'documentos', {
+        customName: stamped.signedFileName,
+        patchTarget: {
+          collection: 'rhDocuments',
+          recordId: signTargetDoc.id,
+          field: 'signedFileUrl',
+          downloadField: 'signedDownloadUrl',
+          driveFileIdField: 'signedDriveFileId',
+        },
+      });
+
+      onSignEmployeeDocument(signTargetDoc.id, {
+        signedByName: effectiveSubject.name,
+        signedAt: stamped.signedAtIso,
+        signedFileName: stamped.signedFileName,
+        signedFileUrl: saved.url,
+        signedDownloadUrl: saved.downloadUrl,
+        signedDriveFileId: saved.driveFileId,
+        signatureDataUrl,
+        signatureHash: stamped.signatureHash,
+      });
+
+      toast.dismiss(toastId);
+      toast.success(`Documento "${signTargetDoc.title}" assinado com sucesso!`);
+      setSignTargetDoc(null);
+    } catch (err: any) {
+      toast.dismiss(toastId);
+      toast.error(err?.message || 'Erro ao assinar documento.');
+    } finally {
+      setSigningBusy(false);
     }
   };
 
@@ -747,22 +950,61 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
                     type="button"
                     onClick={() => {
                       onFinalizarPausa(openPonto.id, openPausa.id);
-                      toast.success(`Pausa (${openPausa.tipo}) encerrada!`);
+                      toast.success(
+                        openPausa.tipo === 'Almoço'
+                          ? `Retorno do almoço registrado às ${currentHHMM}!`
+                          : `Pausa (${openPausa.tipo}) encerrada!`
+                      );
                     }}
                     className="py-3.5 px-4 bg-amber-500 hover:bg-amber-600 text-white rounded-2xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition"
                   >
-                    <Coffee className="w-4 h-4" />
-                    <span>Encerrar Pausa ({openPausa.tipo})</span>
+                    <Utensils className="w-4 h-4" />
+                    <span>
+                      {openPausa.tipo === 'Almoço'
+                        ? 'Retornar do Almoço'
+                        : `Encerrar Pausa (${openPausa.tipo})`}
+                    </span>
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setShowPausaBox((prev) => !prev)}
-                    className="py-3.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-2xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition"
-                  >
-                    <Coffee className="w-4 h-4 text-amber-600" />
-                    <span>Iniciar Pausa / Intervalo</span>
-                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    {!todayLunchSummary.lunchStart ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onIniciarPausa(openPonto.id, 'Almoço', 'Intervalo de almoço');
+                          toast.success(`Início de almoço registrado às ${currentHHMM}!`);
+                        }}
+                        className="py-3.5 px-3 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                      >
+                        <Utensils className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>Almoçar</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPausaTipo('Lanche');
+                          setShowPausaBox((prev) => !prev);
+                        }}
+                        className="py-3.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                      >
+                        <Coffee className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>Outra Pausa</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPausaTipo(todayLunchSummary.lunchStart ? 'Serviço Externo' : 'Lanche');
+                        setShowPausaBox((prev) => !prev);
+                      }}
+                      className="py-3.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                    >
+                      <Coffee className="w-4 h-4 text-slate-600 shrink-0" />
+                      <span>Pausas</span>
+                    </button>
+                  </div>
                 )}
 
                 <button
@@ -772,7 +1014,7 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
                   className="py-3.5 px-4 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white rounded-2xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md transition"
                 >
                   <Square className="w-4 h-4" />
-                  <span>{gpsLoading ? 'Validando GPS...' : 'Fechar Ponto (Saída)'}</span>
+                  <span>{gpsLoading ? 'Validando GPS...' : 'Finalizar Expediente (Saída)'}</span>
                 </button>
               </div>
 
@@ -821,6 +1063,57 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Detalhes do Ponto de Hoje (Espelho Instantâneo estilo pontoHM) */}
+          {primaryTodayPonto && liveTodayMetrics && (
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Ponto de Hoje ({new Date(todayStr + 'T00:00:00').toLocaleDateString('pt-BR')})</span>
+                </span>
+                <span
+                  className={`font-mono font-bold text-[11px] px-2 py-0.5 rounded-full ${
+                    liveTodayMetrics.overtimeDisplay >= 0
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-rose-100 text-rose-800'
+                  }`}
+                >
+                  Saldo Dia: {formatSignedMinutesHM(liveTodayMetrics.overtimeDisplay)}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                <div className="p-2 bg-white rounded-xl border border-slate-200/80">
+                  <span className="text-slate-400 block text-[10px]">Entrada</span>
+                  <strong className="font-mono text-slate-900">{primaryTodayPonto.startTime}</strong>
+                </div>
+                <div className="p-2 bg-white rounded-xl border border-slate-200/80">
+                  <span className="text-slate-400 block text-[10px]">Início Almoço</span>
+                  <strong className="font-mono text-slate-900">
+                    {todayLunchSummary.lunchStart || '—'}
+                  </strong>
+                </div>
+                <div className="p-2 bg-white rounded-xl border border-slate-200/80">
+                  <span className="text-slate-400 block text-[10px]">Fim Almoço</span>
+                  <strong className="font-mono text-slate-900">
+                    {todayLunchSummary.lunchEnd || (openPausa?.tipo === 'Almoço' ? 'Em pausa...' : '—')}
+                  </strong>
+                </div>
+                <div className="p-2 bg-white rounded-xl border border-slate-200/80">
+                  <span className="text-slate-400 block text-[10px]">Saída</span>
+                  <strong className="font-mono text-slate-900">
+                    {primaryTodayPonto.realEndTime || (primaryTodayPonto.status === 'em_andamento' ? 'Aberto' : '--:--')}
+                  </strong>
+                </div>
+                <div className="p-2 bg-white rounded-xl border border-slate-200/80 col-span-2 sm:col-span-1">
+                  <span className="text-slate-400 block text-[10px]">Líquido</span>
+                  <strong className="font-mono text-indigo-700">
+                    {formatMinutesHM(liveTodayMetrics.netDisplay)}
+                  </strong>
+                </div>
+              </div>
             </div>
           )}
 
@@ -918,6 +1211,90 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
             ) : (
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl text-xs text-slate-500">
                 Obtendo coordenadas atuais...
+              </div>
+            )}
+          </div>
+
+          {/* Banco de Horas Card (espelho de user.html do pontoHM) */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    hourBankMinutes >= 0
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : 'bg-rose-100 text-rose-700'
+                  }`}
+                >
+                  {hourBankMinutes >= 0 ? (
+                    <TrendingUp className="w-4 h-4" />
+                  ) : (
+                    <TrendingDown className="w-4 h-4" />
+                  )}
+                </div>
+                <div>
+                  <h2 className="font-bold text-sm text-slate-900">Meu Banco de Horas</h2>
+                  <p className="text-[11px] text-slate-500">
+                    Carga diária base: <strong className="font-mono">{formatMinutesHM(expectedDailyMin)}</strong>
+                  </p>
+                </div>
+              </div>
+              <div className="text-right">
+                <span
+                  className={`text-lg font-black font-mono tabular-nums ${
+                    hourBankMinutes >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  {formatSignedMinutesHM(hourBankMinutes)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowHourBankDetails((v) => !v)}
+                  className="block ml-auto text-[11px] font-bold text-indigo-600 hover:underline"
+                >
+                  {showHourBankDetails ? 'Ocultar detalhes' : 'Ver saldo por dia'}
+                </button>
+              </div>
+            </div>
+
+            {showHourBankDetails && (
+              <div className="pt-2 border-t border-slate-100 space-y-1.5 max-h-48 overflow-y-auto subtle-scrollbar text-[11px]">
+                {myPontos.filter((p) => p.status !== 'em_andamento').length === 0 ? (
+                  <p className="text-slate-400 text-center py-2">
+                    Nenhum turno finalizado para compor saldo diário ainda.
+                  </p>
+                ) : (
+                  myPontos
+                    .filter((p) => p.status !== 'em_andamento')
+                    .slice(0, 15)
+                    .map((p) => {
+                      const expected = p.expectedWorkloadMinutes ?? expectedDailyMin;
+                      const ov =
+                        p.overtimeMinutes !== undefined
+                          ? p.overtimeMinutes
+                          : p.durationMinutes - expected;
+                      return (
+                        <div
+                          key={p.id}
+                          className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200/70"
+                        >
+                          <span className="font-semibold text-slate-700">
+                            {new Date(p.date + 'T00:00:00').toLocaleDateString('pt-BR')} •{' '}
+                            <span className="font-mono text-slate-500">
+                              {formatMinutesHM(p.durationMinutes)}
+                            </span>
+                          </span>
+                          <span
+                            className={`font-mono font-bold ${
+                              ov >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {formatSignedMinutesHM(ov)}
+                          </span>
+                        </div>
+                      );
+                    })
+                )}
               </div>
             )}
           </div>
@@ -1162,13 +1539,112 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Meus Documentos, Holerites & Assinatura Digital em PDF (espelho de user.html + SignedDocumentService) */}
+      <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-xs">
+        <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+              <FileText className="w-4 h-4 text-indigo-600" />
+              <span>Meus Documentos &amp; Holerites</span>
+              {pendingSignDocsCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                  {pendingSignDocsCount} para assinar
+                </span>
+              )}
+            </h3>
+            <p className="text-xs text-slate-500">
+              Visualize holerites, folhas de ponto ou contratos enviados pelo RH e assine digitalmente no próprio PDF.
+            </p>
+          </div>
+          <span className="text-xs font-mono font-bold text-slate-500">
+            {myDocuments.length} documento(s)
+          </span>
+        </div>
+
+        {myDocuments.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-400">
+            Nenhum documento ou holerite enviado para você até o momento.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {myDocuments.map((doc) => (
+              <div
+                key={doc.id}
+                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs hover:bg-slate-50/70 transition"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[10px]">
+                      {doc.category}
+                    </span>
+                    {doc.referenceMonth && (
+                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono font-bold text-[10px]">
+                        {doc.referenceMonth}
+                      </span>
+                    )}
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        doc.status === 'Assinado'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : doc.status === 'Visualizado'
+                          ? 'bg-sky-100 text-sky-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {doc.status}
+                    </span>
+                  </div>
+                  <p className="font-bold text-slate-900 truncate">{doc.title}</p>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    Arquivo: {doc.signedFileName || doc.fileName} • Enviado em{' '}
+                    {new Date(doc.sentAt).toLocaleDateString('pt-BR')}
+                    {doc.signedAt ? ` • Assinado em ${new Date(doc.signedAt).toLocaleString('pt-BR')}` : ''}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenPreviewDoc(doc, doc.status === 'Assinado')}
+                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold inline-flex items-center gap-1.5 transition"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Visualizar</span>
+                  </button>
+
+                  {doc.requiresSignature && doc.status !== 'Assinado' && onSignEmployeeDocument && (
+                    <button
+                      type="button"
+                      onClick={() => setSignTargetDoc(doc)}
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold inline-flex items-center gap-1.5 shadow-2xs transition"
+                    >
+                      <PenTool className="w-3.5 h-3.5" />
+                      <span>Assinar PDF</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadEmployeeDoc(doc, true)}
+                    className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl font-bold inline-flex items-center gap-1.5 transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{doc.status === 'Assinado' ? 'Baixar Assinado' : 'Baixar'}</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Responsive History: Cards on Mobile, Table on Tablet/Notebook */}
       <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-xs">
         <div className="p-4 sm:p-5 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h3 className="font-bold text-sm text-slate-900">Meu Histórico de Pontos</h3>
             <p className="text-xs text-slate-500">
-              Registros recentes com horário, pausas e confirmação de local
+              Registros recentes com horário, pausas, saldo diário e confirmação de local
             </p>
           </div>
           <span className="text-xs font-mono font-bold text-slate-500">
@@ -1184,51 +1660,62 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
           <>
             {/* Mobile Card View */}
             <div className="divide-y divide-slate-100 md:hidden">
-              {myPontos.slice(0, 20).map((p) => (
-                <div key={p.id} className="p-4 space-y-2 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-slate-900">
-                      {new Date(p.date + 'T00:00:00').toLocaleDateString('pt-BR')}
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        p.status === 'em_andamento'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : p.status === 'ajustado_gestor'
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-slate-100 text-slate-700'
-                      }`}
-                    >
-                      {p.status === 'em_andamento'
-                        ? 'Em andamento'
-                        : p.status === 'ajustado_gestor'
-                        ? 'Ajustado Admin'
-                        : 'Finalizado'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between font-mono text-slate-700">
-                    <span>
-                      {p.startTime} → {p.realEndTime || p.expectedEndTime || '--:--'}
-                    </span>
-                    <span className="font-bold">
-                      {p.status === 'em_andamento'
-                        ? 'Aberto'
-                        : `${Math.floor(p.durationMinutes / 60)}h ${p.durationMinutes % 60}m`}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 min-w-0">
-                      <MapPin className="w-3 h-3 text-cyan-600 shrink-0" />
-                      <span className="truncate">{p.locationName || 'Sede da Escola'}</span>
-                    </span>
-                    {p.funcaoTitle && (
-                      <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
-                        {p.funcaoTitle}
+              {myPontos.slice(0, 20).map((p) => {
+                const expected = p.expectedWorkloadMinutes ?? expectedDailyMin;
+                const dayOv =
+                  p.status === 'em_andamento'
+                    ? null
+                    : p.overtimeMinutes !== undefined
+                    ? p.overtimeMinutes
+                    : p.durationMinutes - expected;
+                return (
+                  <div key={p.id} className="p-4 space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-900">
+                        {new Date(p.date + 'T00:00:00').toLocaleDateString('pt-BR')}
                       </span>
-                    )}
-                  </p>
-                </div>
-              ))}
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          p.status === 'em_andamento'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : p.status === 'ajustado_gestor'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {p.status === 'em_andamento'
+                          ? 'Em andamento'
+                          : p.status === 'ajustado_gestor'
+                          ? 'Ajustado Admin'
+                          : 'Finalizado'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between font-mono text-slate-700">
+                      <span>
+                        {p.startTime} → {p.realEndTime || p.expectedEndTime || '--:--'}
+                      </span>
+                      <span className="font-bold">
+                        {p.status === 'em_andamento'
+                          ? 'Aberto'
+                          : `${formatMinutesHM(p.durationMinutes)}${
+                              dayOv !== null ? ` (${formatSignedMinutesHM(dayOv)})` : ''
+                            }`}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1 min-w-0">
+                        <MapPin className="w-3 h-3 text-cyan-600 shrink-0" />
+                        <span className="truncate">{p.locationName || 'Sede da Escola'}</span>
+                      </span>
+                      {p.funcaoTitle && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                          {p.funcaoTitle}
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                );
+              })}
             </div>
 
             {/* Tablet & Notebook Table */}
@@ -1240,67 +1727,220 @@ export const PontoEletronicoPortal: React.FC<Props> = ({
                     <th className="py-3 px-4">Entrada / Saída</th>
                     <th className="py-3 px-4">Localização</th>
                     <th className="py-3 px-4">Pausas</th>
-                    <th className="py-3 px-4 text-center">Duração</th>
+                    <th className="py-3 px-4 text-center">Líquido</th>
+                    <th className="py-3 px-4 text-center">Saldo Dia</th>
                     <th className="py-3 px-4 text-right">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {myPontos.slice(0, 30).map((p) => (
-                    <tr key={p.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4 font-bold text-slate-900 whitespace-nowrap">
-                        <span>{new Date(p.date + 'T00:00:00').toLocaleDateString('pt-BR')}</span>
-                        {p.funcaoTitle && (
-                          <span className="block mt-0.5 text-[10px] font-semibold text-indigo-700">
-                            {p.funcaoTitle}
+                  {myPontos.slice(0, 30).map((p) => {
+                    const expected = p.expectedWorkloadMinutes ?? expectedDailyMin;
+                    const dayOv =
+                      p.status === 'em_andamento'
+                        ? null
+                        : p.overtimeMinutes !== undefined
+                        ? p.overtimeMinutes
+                        : p.durationMinutes - expected;
+                    return (
+                      <tr key={p.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 font-bold text-slate-900 whitespace-nowrap">
+                          <span>{new Date(p.date + 'T00:00:00').toLocaleDateString('pt-BR')}</span>
+                          {p.funcaoTitle && (
+                            <span className="block mt-0.5 text-[10px] font-semibold text-indigo-700">
+                              {p.funcaoTitle}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
+                          {p.startTime} → {p.realEndTime || p.expectedEndTime || 'Em aberto...'}
+                        </td>
+                        <td className="py-3 px-4 text-slate-600">
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="w-3.5 h-3.5 text-cyan-600 shrink-0" />
+                            <span>{p.locationName || 'Sede da Escola'}</span>
                           </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
-                        {p.startTime} → {p.realEndTime || p.expectedEndTime || 'Em aberto...'}
-                      </td>
-                      <td className="py-3 px-4 text-slate-600">
-                        <span className="inline-flex items-center gap-1">
-                          <MapPin className="w-3.5 h-3.5 text-cyan-600 shrink-0" />
-                          <span>{p.locationName || 'Sede da Escola'}</span>
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-slate-500">
-                        {p.pausas && p.pausas.length > 0
-                          ? p.pausas
-                              .map((pa) => `${pa.tipo} (${pa.startTime}-${pa.endTime || '...'})`)
-                              .join(', ')
-                          : 'Sem pausas'}
-                      </td>
-                      <td className="py-3 px-4 text-center font-bold text-slate-900 whitespace-nowrap">
-                        {p.status === 'em_andamento'
-                          ? 'Em andamento'
-                          : `${Math.floor(p.durationMinutes / 60)}h ${p.durationMinutes % 60}m`}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            p.status === 'em_andamento'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : p.status === 'ajustado_gestor'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-slate-100 text-slate-700'
-                          }`}
-                        >
+                        </td>
+                        <td className="py-3 px-4 text-slate-500">
+                          {p.pausas && p.pausas.length > 0
+                            ? p.pausas
+                                .map((pa) => `${pa.tipo} (${pa.startTime}-${pa.endTime || '...'})`)
+                                .join(', ')
+                            : 'Sem pausas'}
+                        </td>
+                        <td className="py-3 px-4 text-center font-bold text-slate-900 whitespace-nowrap">
                           {p.status === 'em_andamento'
-                            ? 'Aberto'
-                            : p.status === 'ajustado_gestor'
-                            ? 'Ajustado Admin'
-                            : 'Finalizado'}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                            ? 'Em andamento'
+                            : formatMinutesHM(p.durationMinutes)}
+                        </td>
+                        <td className="py-3 px-4 text-center whitespace-nowrap font-mono font-bold">
+                          {dayOv === null ? (
+                            <span className="text-slate-400">—</span>
+                          ) : (
+                            <span className={dayOv >= 0 ? 'text-emerald-700' : 'text-rose-700'}>
+                              {formatSignedMinutesHM(dayOv)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              p.status === 'em_andamento'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : p.status === 'ajustado_gestor'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {p.status === 'em_andamento'
+                              ? 'Aberto'
+                              : p.status === 'ajustado_gestor'
+                              ? 'Ajustado Admin'
+                              : 'Finalizado'}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           </>
         )}
       </div>
+
+      {/* Modal In-App de Visualização de Documento / Holerite (sem window.open) */}
+      {previewDoc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-4xl w-full max-h-[calc(100dvh-1.5rem)] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="font-bold text-slate-900 text-sm sm:text-base truncate">
+                  {previewDoc.title} {previewSignedMode ? '(Versão Assinada)' : ''}
+                </h3>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {previewDoc.category} • {previewSignedMode ? previewDoc.signedFileName : previewDoc.fileName}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {previewDoc.status === 'Assinado' && previewDoc.signedFileUrl && (
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenPreviewDoc(previewDoc, !previewSignedMode)}
+                    className="px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-lg text-xs font-bold"
+                  >
+                    {previewSignedMode ? 'Ver Original' : 'Ver Assinado'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadEmployeeDoc(previewDoc, previewSignedMode)}
+                  className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Baixar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewDoc(null);
+                    setPreviewResolvedUrl('');
+                  }}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 bg-slate-100 p-3 sm:p-4 overflow-auto flex items-center justify-center min-h-[60vh]">
+              {!previewResolvedUrl ? (
+                <p className="text-xs text-slate-500">Carregando arquivo...</p>
+              ) : (previewSignedMode ||
+                  previewDoc.mimeType.toLowerCase().includes('pdf') ||
+                  previewDoc.fileName.toLowerCase().endsWith('.pdf')) ? (
+                <iframe
+                  title={previewDoc.title}
+                  src={previewResolvedUrl}
+                  className="w-full h-[65vh] rounded-xl bg-white border border-slate-200"
+                />
+              ) : (
+                <img
+                  src={previewResolvedUrl}
+                  alt={previewDoc.title}
+                  className="max-w-full max-h-[65vh] rounded-xl shadow-md object-contain bg-white"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Assinatura Digital em PDF (espelho de SignedDocumentService) */}
+      {signTargetDoc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-xl w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto subtle-scrollbar p-4 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2 text-indigo-600">
+                <PenTool className="w-5 h-5" />
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm sm:text-base">
+                    Assinar Documento Digitalmente
+                  </h3>
+                  <p className="text-[11px] text-slate-500">{signTargetDoc.title}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={signingBusy}
+                onClick={() => setSignTargetDoc(null)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {activeColaboradorRecord?.signatureDataUrl && (
+              <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-3">
+                  <img
+                    src={activeColaboradorRecord.signatureDataUrl}
+                    alt="Assinatura cadastrada"
+                    className="h-10 bg-white border border-indigo-200 rounded-lg px-2 py-0.5 object-contain"
+                  />
+                  <div>
+                    <p className="font-bold text-indigo-950">Usar assinatura cadastrada</p>
+                    <p className="text-[11px] text-indigo-700">
+                      Estampa sua assinatura salva direto no PDF oficial.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={signingBusy}
+                  onClick={() =>
+                    void handleExecuteSignDocument(activeColaboradorRecord.signatureDataUrl!)
+                  }
+                  className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-xl font-bold shrink-0 transition"
+                >
+                  {signingBusy ? 'Assinando...' : 'Assinar com Salva'}
+                </button>
+              </div>
+            )}
+
+            <DigitalSignaturePad
+              signeeName={effectiveSubject.name}
+              title="Desenhe sua assinatura com o dedo ou mouse"
+              confirmLabel={signingBusy ? 'Gerando PDF Assinado...' : 'Assinar & Gerar PDF'}
+              onCancel={() => {
+                if (!signingBusy) setSignTargetDoc(null);
+              }}
+              onConfirm={(sigUrl) => {
+                if (!signingBusy) void handleExecuteSignDocument(sigUrl);
+              }}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

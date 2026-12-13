@@ -13,13 +13,26 @@ import {
   Check,
   Edit3,
   Mail,
+  Sliders,
+  Award,
 } from 'lucide-react';
 import { Colaborador, DefaultWitness, SchoolInfo, SchoolRepresentative } from '../../types';
 import { useSchoolStore } from '../../services/store';
 import { attachPatchTargetToQueuedMedia, saveMediaOfflineFirst } from '../../services/offlineStorage';
 import { ResolvedImage } from '../shared/ResolvedImage';
 import { DigitalSignaturePad } from '../shared/DigitalSignaturePad';
+import { GradingConfigModal } from '../shared/GradingConfigModal';
+import { getAssessmentWeightSharePct, resolveEffectiveGradingConfig } from '../../utils/gradingConfig';
 import { isValidCpf, generateValidCpf } from '../../utils/witnessUtils';
+import {
+  maskCNPJ,
+  maskCPF,
+  maskPhone,
+  maskRG,
+  maskUF,
+  normalizeEmail,
+  STANDARD_PLACEHOLDERS,
+} from '../../utils/masks';
 
 interface SchoolSettingsTabProps {
   onNotify: (msg: string, type?: 'success' | 'info' | 'error') => void;
@@ -43,6 +56,10 @@ export const SchoolSettingsTab: React.FC<SchoolSettingsTabProps> = ({ onNotify }
   // Editor for Default Witnesses
   const [editingWitness, setEditingWitness] = useState<DefaultWitness | null>(null);
   const [showWitnessSignPad, setShowWitnessSignPad] = useState(false);
+
+  // Grading Criteria Modal
+  const [showGradingConfigModal, setShowGradingConfigModal] = useState(false);
+  const effectiveGrading = resolveEffectiveGradingConfig(store.schoolInfo);
 
   const handleSaveSchoolProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -232,8 +249,9 @@ export const SchoolSettingsTab: React.FC<SchoolSettingsTabProps> = ({ onNotify }
               <input
                 type="text"
                 required
+                placeholder={STANDARD_PLACEHOLDERS.cnpj}
                 value={schoolForm.cnpj}
-                onChange={(e) => setSchoolForm({ ...schoolForm, cnpj: e.target.value })}
+                onChange={(e) => setSchoolForm({ ...schoolForm, cnpj: maskCNPJ(e.target.value) })}
                 className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
@@ -250,11 +268,12 @@ export const SchoolSettingsTab: React.FC<SchoolSettingsTabProps> = ({ onNotify }
             </div>
 
             <div>
-              <label className="block font-bold text-slate-700 mb-1">Telefone / WhatsApp</label>
+              <label className="block font-bold text-slate-700 mb-1">Contato / WhatsApp</label>
               <input
-                type="text"
+                type="tel"
+                placeholder={STANDARD_PLACEHOLDERS.phone}
                 value={schoolForm.phone}
-                onChange={(e) => setSchoolForm({ ...schoolForm, phone: e.target.value })}
+                onChange={(e) => setSchoolForm({ ...schoolForm, phone: maskPhone(e.target.value) })}
                 className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
@@ -267,8 +286,9 @@ export const SchoolSettingsTab: React.FC<SchoolSettingsTabProps> = ({ onNotify }
               <input
                 type="email"
                 required
+                placeholder={STANDARD_PLACEHOLDERS.email}
                 value={schoolForm.email}
-                onChange={(e) => setSchoolForm({ ...schoolForm, email: e.target.value })}
+                onChange={(e) => setSchoolForm({ ...schoolForm, email: normalizeEmail(e.target.value) })}
                 className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
@@ -308,8 +328,9 @@ export const SchoolSettingsTab: React.FC<SchoolSettingsTabProps> = ({ onNotify }
                 <input
                   type="text"
                   maxLength={2}
+                  placeholder={STANDARD_PLACEHOLDERS.uf}
                   value={schoolForm.state}
-                  onChange={(e) => setSchoolForm({ ...schoolForm, state: e.target.value.toUpperCase() })}
+                  onChange={(e) => setSchoolForm({ ...schoolForm, state: maskUF(e.target.value) })}
                   className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono text-center uppercase outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
@@ -327,6 +348,56 @@ export const SchoolSettingsTab: React.FC<SchoolSettingsTabProps> = ({ onNotify }
           </div>
         </div>
       </form>
+
+      {/* 1.5 CRITÁRIOS DE AVALIAÇÃO, MÉDIAS & AVALIAÇÕES DINÂMICAS */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+              <Award className="w-4 h-4 text-indigo-600" />
+              Critérios de Avaliação, Médias e Avaliações Dinâmicas
+            </h3>
+            <p className="text-xs text-slate-500">
+              Defina a média escolar para aprovação, tipo de média (ponderada ou simples) e crie, renomeie ou remova quantas avaliações quiser (AV1, PPI, Trabalho, Seminário, etc.).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowGradingConfigModal(true)}
+            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition whitespace-nowrap"
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>Configurar Média & Avaliações</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 font-bold font-mono">
+            Média Aprovação: {effectiveGrading.config.passingAverage.toFixed(1)}
+          </span>
+          <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 font-bold font-mono">
+            Recuperação: {effectiveGrading.config.recoveryAverage.toFixed(1)}
+          </span>
+          <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold">
+            {effectiveGrading.config.calculationMode === 'simples'
+              ? 'Média Aritmética Simples'
+              : 'Média Ponderada por Pesos'}
+          </span>
+          {effectiveGrading.config.assessments.map((av) => (
+            <span
+              key={av.id}
+              className="px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 font-semibold"
+            >
+              {av.name}{' '}
+              <span className="font-mono text-[10px] text-indigo-600">
+                ({effectiveGrading.config.calculationMode === 'simples'
+                  ? `0–${av.maxScore}`
+                  : `${getAssessmentWeightSharePct(av, effectiveGrading.config)}%`})
+              </span>
+            </span>
+          ))}
+        </div>
+      </div>
 
       {/* 2. ASSINATURAS DA ESCOLA (REPRESENTANTES) & VENDEDORES HABILITADOS */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -687,9 +758,9 @@ export const SchoolSettingsTab: React.FC<SchoolSettingsTabProps> = ({ onNotify }
                 <input
                   type="text"
                   required
-                  placeholder="CPF (000.000.000-00) *"
+                  placeholder={`CPF (${STANDARD_PLACEHOLDERS.cpf}) *`}
                   value={editingWitness.cpf}
-                  onChange={(e) => setEditingWitness({ ...editingWitness, cpf: e.target.value })}
+                  onChange={(e) => setEditingWitness({ ...editingWitness, cpf: maskCPF(e.target.value) })}
                   className="flex-1 p-2 bg-white border border-slate-300 rounded-lg font-mono"
                 />
                 <button
@@ -703,9 +774,9 @@ export const SchoolSettingsTab: React.FC<SchoolSettingsTabProps> = ({ onNotify }
               </div>
               <input
                 type="text"
-                placeholder="RG (Opcional)"
+                placeholder={`RG (${STANDARD_PLACEHOLDERS.rg})`}
                 value={editingWitness.rg || ''}
-                onChange={(e) => setEditingWitness({ ...editingWitness, rg: e.target.value })}
+                onChange={(e) => setEditingWitness({ ...editingWitness, rg: maskRG(e.target.value) })}
                 className="p-2 bg-white border border-slate-300 rounded-lg font-mono"
               />
             </div>
@@ -764,6 +835,13 @@ export const SchoolSettingsTab: React.FC<SchoolSettingsTabProps> = ({ onNotify }
           </form>
         )}
       </div>
+
+      <GradingConfigModal
+        isOpen={showGradingConfigModal}
+        onClose={() => setShowGradingConfigModal(false)}
+        schoolInfo={store.schoolInfo}
+        onSaveSchoolConfig={(cfg) => store.updateSchoolInfo({ gradingConfig: cfg })}
+      />
     </div>
   );
 };

@@ -12,6 +12,7 @@ import {
   CourseAssignment,
   StudentSubmission,
   Contract,
+  LessonLog,
 } from '../../types';
 import {
   Users,
@@ -35,6 +36,7 @@ import {
   Clock,
   CheckCircle2,
 } from 'lucide-react';
+import { getGradeAssessmentEntries } from '../../utils/gradingConfig';
 
 interface Props {
   parentUser: UserProfile;
@@ -45,6 +47,7 @@ interface Props {
   classes: ClassItem[];
   grades: GradeRecord[];
   attendance: AttendanceRecord[];
+  lessonLogs?: LessonLog[];
   billets: Billet[];
   announcements: SchoolAnnouncement[];
   documentRequests?: DocumentRequest[];
@@ -67,6 +70,7 @@ export const PortalFamilia: React.FC<Props> = ({
   classes,
   grades,
   attendance,
+  lessonLogs = [],
   billets,
   announcements,
   documentRequests = [],
@@ -140,6 +144,54 @@ export const PortalFamilia: React.FC<Props> = ({
   const familyDocRequests = documentRequests.filter((d) => linkedStudentIds.includes(d.studentId));
   const childAssignments = assignments.filter((a) => a.classId === currentChild?.classId);
   const familyContracts = contracts.filter((c) => linkedStudentIds.includes(c.studentId));
+  const childLessonLogs = lessonLogs
+    .filter((l) => l.classId === currentChild?.classId)
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  let childTotalAtt = 0;
+  let childAttended = 0;
+  let childAbsences = 0;
+  let childJustified = 0;
+  const childAttendanceHistory: Array<{
+    id: string;
+    date: string;
+    status: 'P' | 'F' | 'FJ';
+    notes?: string;
+    moduleName?: string;
+    lessonJustification?: string;
+  }> = [];
+
+  if (currentChild) {
+    attendance.forEach((att) => {
+      const entry = att.entries.find((e) => e.studentId === currentChild.id);
+      if (entry && (att.classId === currentChild.classId || !currentChild.classId)) {
+        childTotalAtt++;
+        if (entry.status === 'P') childAttended++;
+        else if (entry.status === 'FJ') {
+          childAttended++;
+          childJustified++;
+        } else if (entry.status === 'F') {
+          childAbsences++;
+        }
+        childAttendanceHistory.push({
+          id: att.id,
+          date: att.date,
+          status: entry.status,
+          notes: entry.notes,
+          moduleName: att.moduleName,
+          lessonJustification: att.lessonJustification,
+        });
+      }
+    });
+    childAttendanceHistory.sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  const childAttendancePct =
+    childTotalAtt > 0 ? Math.round((childAttended / childTotalAtt) * 100) : 100;
+  const childOverallAverage =
+    childGrades.length > 0
+      ? Number((childGrades.reduce((sum, g) => sum + g.finalAverage, 0) / childGrades.length).toFixed(1))
+      : null;
 
   const getChildSubmission = (assignmentId: string) => {
     return submissions.find((s) => s.assignmentId === assignmentId && s.studentId === currentChild?.id);
@@ -226,6 +278,42 @@ export const PortalFamilia: React.FC<Props> = ({
         </div>
       )}
 
+      {currentChild?.status === 'Suspenso' && (
+        <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-amber-950 shadow-xs">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="text-xs space-y-0.5">
+              <p className="font-bold text-sm">
+                Frequência Suspensa por Pendência Financeira ({currentChild.name})
+              </p>
+              <p className="text-amber-900">
+                {currentChild.suspensionInfo?.reason ||
+                  'Participação nas aulas suspensa até o acerto financeiro das parcelas em atraso.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('financeiro')}
+            className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-xs transition"
+          >
+            Ver Mensalidades / Regularizar
+          </button>
+        </div>
+      )}
+
+      {currentChild?.status === 'Cancelado' && (
+        <div className="p-4 bg-rose-50 border border-rose-300 rounded-2xl flex items-start gap-3 text-rose-950 shadow-xs">
+          <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="text-xs space-y-0.5">
+            <p className="font-bold text-sm">Matrícula Cancelada ({currentChild.name})</p>
+            <p className="text-rose-800">
+              {currentChild.cancellationInfo?.reason || 'Vínculo encerrado junto à secretaria.'}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Navigation Tabs */}
       <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl shadow-sm border border-slate-200 overflow-x-auto subtle-scrollbar md:overflow-visible">
         <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap text-xs font-semibold">
@@ -267,19 +355,33 @@ export const PortalFamilia: React.FC<Props> = ({
         {/* BOLETIM */}
         {activeTab === 'academico' && currentChild && (
           <div className="space-y-6">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
               <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
-                <span className="text-xs text-slate-500 uppercase font-semibold">Média do Aluno(a)</span>
+                <span className="text-xs text-slate-500 uppercase font-semibold">Média Geral dos Módulos</span>
                 <p className="text-3xl font-bold text-slate-900 mt-2 font-mono tabular-nums">
-                  {childGrades[0] ? childGrades[0].finalAverage.toFixed(1) : '8.8'}
+                  {childOverallAverage !== null ? childOverallAverage.toFixed(1) : '-'}
                 </p>
-                <p className="text-xs text-emerald-600 mt-1 font-medium">Desempenho satisfatório</p>
+                <p className="text-xs text-emerald-600 mt-1 font-medium">
+                  {childGrades.length > 0
+                    ? `${childGrades.length} módulo(s) avaliado(s)`
+                    : 'Em acompanhamento'}
+                </p>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
+                <span className="text-xs text-slate-500 uppercase font-semibold">Frequência Registrada</span>
+                <p className="text-3xl font-bold text-slate-900 mt-2 font-mono tabular-nums">
+                  {childAttendancePct}%
+                </p>
+                <p className="text-xs text-indigo-600 mt-1 font-medium font-mono tabular-nums">
+                  {childTotalAtt} aula(s) • {childAbsences}F • {childJustified}FJ
+                </p>
               </div>
 
               <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
                 <span className="text-xs text-slate-500 uppercase font-semibold">Professor Responsável</span>
                 <p className="text-lg font-bold text-slate-900 mt-2">{childClass?.teacherName || 'A definir'}</p>
-                <p className="text-xs text-indigo-600 mt-1">{childClass?.room}</p>
+                <p className="text-xs text-indigo-600 mt-1">{childClass?.room || '-'}</p>
               </div>
 
               <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
@@ -291,17 +393,16 @@ export const PortalFamilia: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
-              <h3 className="font-bold text-sm text-slate-900">Boletim Escolar Detalhado</h3>
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-5">
+              <h3 className="font-bold text-sm text-slate-900">Boletim Escolar Detalhado por Módulo</h3>
               <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
                 <div className="overflow-x-auto subtle-scrollbar">
-                <table className="w-full text-left min-w-[580px]">
+                <table className="w-full text-left min-w-[660px]">
                   <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
                     <tr>
-                      <th className="p-3">Curso / Turma</th>
-                      <th className="p-3">Prova 1</th>
-                      <th className="p-3">Prova 2</th>
-                      <th className="p-3">Atividades</th>
+                      <th className="p-3">Módulo / Curso</th>
+                      <th className="p-3">Período / Data</th>
+                      <th className="p-3">Avaliações Realizadas</th>
                       <th className="p-3">Média</th>
                       <th className="p-3">Situação</th>
                       <th className="p-3">Parecer do Professor</th>
@@ -309,24 +410,53 @@ export const PortalFamilia: React.FC<Props> = ({
                   </thead>
                   <tbody className="divide-y divide-slate-200">
                     {childGrades.length > 0 ? (
-                      childGrades.map((g) => (
-                        <tr key={g.id}>
-                          <td className="p-3 font-semibold text-slate-900">{currentChild.className}</td>
-                          <td className="p-3 font-mono tabular-nums">{g.exam1.toFixed(1)}</td>
-                          <td className="p-3 font-mono tabular-nums">{g.exam2.toFixed(1)}</td>
-                          <td className="p-3 font-mono tabular-nums">{g.activities.toFixed(1)}</td>
-                          <td className="p-3 font-bold text-indigo-700 font-mono tabular-nums">{g.finalAverage.toFixed(1)}</td>
-                          <td className="p-3">
-                            <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-semibold text-[10px]">
-                              {g.status}
-                            </span>
-                          </td>
-                          <td className="p-3 text-slate-500 italic">{g.teacherObservations || '-'}</td>
-                        </tr>
-                      ))
+                      childGrades.map((g) => {
+                        const entries = getGradeAssessmentEntries(g);
+                        return (
+                          <tr key={g.id} className="hover:bg-slate-50">
+                            <td className="p-3">
+                              <p className="font-bold text-slate-900">{g.moduleName || 'Módulo Geral'}</p>
+                              <p className="text-[11px] text-slate-500">
+                                {g.courseName || currentChild.courseName} • {currentChild.className}
+                              </p>
+                            </td>
+                            <td className="p-3 text-[11px] text-slate-500 font-mono">
+                              {g.periodLabel || (g.evaluationDate ? new Date(g.evaluationDate).toLocaleDateString('pt-BR') : '-')}
+                            </td>
+                            <td className="p-3">
+                              <div className="flex flex-wrap gap-1.5">
+                                {entries.map((av) => (
+                                  <span
+                                    key={av.assessmentId || av.name}
+                                    className="px-2 py-0.5 bg-slate-100 border border-slate-200 rounded-md font-mono text-[11px] text-slate-800"
+                                  >
+                                    <span className="font-sans font-semibold text-slate-600">{av.name}:</span>{' '}
+                                    <strong>{av.score.toFixed(1)}</strong>
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="p-3 font-bold text-indigo-700 font-mono tabular-nums">{g.finalAverage.toFixed(1)}</td>
+                            <td className="p-3">
+                              <span
+                                className={`px-2 py-0.5 rounded font-semibold text-[10px] ${
+                                  g.status === 'Aprovado'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : g.status === 'Recuperação'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {g.status}
+                              </span>
+                            </td>
+                            <td className="p-3 text-slate-500 italic">{g.teacherObservations || '-'}</td>
+                          </tr>
+                        );
+                      })
                     ) : (
                       <tr>
-                        <td colSpan={7} className="p-6 text-center text-slate-400">
+                        <td colSpan={6} className="p-6 text-center text-slate-400">
                           Ainda não há notas lançadas para este período.
                         </td>
                       </tr>
@@ -334,6 +464,105 @@ export const PortalFamilia: React.FC<Props> = ({
                   </tbody>
                 </table>
                 </div>
+              </div>
+
+              {/* Frequência, Faltas & Justificativas */}
+              <div className="pt-4 border-t border-slate-100 space-y-3">
+                <h4 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-indigo-600" />
+                  Registro de Frequência, Faltas &amp; Justificativas ({childAttendanceHistory.length})
+                </h4>
+                <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+                  <div className="overflow-x-auto subtle-scrollbar">
+                    <table className="w-full text-left min-w-[540px]">
+                      <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
+                        <tr>
+                          <th className="p-3">Data</th>
+                          <th className="p-3">Módulo</th>
+                          <th className="p-3">Status</th>
+                          <th className="p-3">Justificativa / Observação</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {childAttendanceHistory.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="p-5 text-center text-slate-400">
+                              Nenhuma chamada registrada até o momento.
+                            </td>
+                          </tr>
+                        ) : (
+                          childAttendanceHistory.map((item) => (
+                            <tr key={item.id} className="hover:bg-slate-50">
+                              <td className="p-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                                {new Date(item.date).toLocaleDateString('pt-BR')}
+                              </td>
+                              <td className="p-3 text-slate-700">{item.moduleName || '-'}</td>
+                              <td className="p-3">
+                                <span
+                                  className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                                    item.status === 'P'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : item.status === 'FJ'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                  }`}
+                                >
+                                  {item.status === 'P'
+                                    ? 'Presente (P)'
+                                    : item.status === 'FJ'
+                                    ? 'Falta Justificada (FJ)'
+                                    : 'Falta (F)'}
+                                </span>
+                              </td>
+                              <td className="p-3 text-slate-600">
+                                {item.notes || item.lessonJustification || '-'}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              {/* Diário de Aulas & Conteúdos Ministrados */}
+              <div className="pt-4 border-t border-slate-100 space-y-3">
+                <h4 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-indigo-600" />
+                  Aulas Ministradas &amp; Justificativas da Turma ({childLessonLogs.length})
+                </h4>
+                {childLessonLogs.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Nenhum registro de aula lançado para a turma de {currentChild.name} ainda.
+                  </p>
+                ) : (
+                  <div className="space-y-2 text-xs">
+                    {childLessonLogs.map((log) => (
+                      <div key={log.id} className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            {log.moduleName && (
+                              <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded font-bold text-[10px]">
+                                {log.moduleName}
+                              </span>
+                            )}
+                            <span className="font-bold text-slate-900">{log.topic}</span>
+                          </div>
+                          <span className="text-[11px] text-slate-500 font-mono">
+                            {new Date(log.date).toLocaleDateString('pt-BR')}
+                          </span>
+                        </div>
+                        {log.summary && <p className="text-slate-700">{log.summary}</p>}
+                        {log.justification && (
+                          <p className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">
+                            <strong>Justificativa / Obs. da Aula:</strong> {log.justification}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Ocorrências Pedagógicas, Comportamentais e Disciplinares para os Pais */}

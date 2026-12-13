@@ -20,6 +20,10 @@ import { VerifySignaturePage } from './components/contratos/VerifySignaturePage'
 import { StudentDetailsModal } from './components/shared/StudentDetailsModal';
 import { StudentDeclarationModal } from './components/shared/StudentDeclarationModal';
 import { EditStudentModal } from './components/shared/EditStudentModal';
+import {
+  StudentLifecycleModal,
+  StudentLifecycleModalMode,
+} from './components/shared/StudentLifecycleModal';
 import { WhatsAppNotificationModal } from './components/shared/WhatsAppNotificationModal';
 import { FinanceiroPage } from './components/financeiro/FinanceiroPage';
 import { Configuracoes } from './components/configuracoes/Configuracoes';
@@ -175,6 +179,10 @@ export default function App() {
   const [selectedStudentForDetails, setSelectedStudentForDetails] = useState<Student | null>(null);
   const [selectedStudentForDeclaration, setSelectedStudentForDeclaration] = useState<Student | null>(null);
   const [selectedStudentForEdit, setSelectedStudentForEdit] = useState<Student | null>(null);
+  const [studentLifecycleModal, setStudentLifecycleModal] = useState<{
+    student: Student;
+    mode: StudentLifecycleModalMode;
+  } | null>(null);
   const [whatsAppData, setWhatsAppData] = useState<{
     recipient?: string;
     phone?: string;
@@ -745,6 +753,8 @@ export default function App() {
             classes={store.classes}
             grades={store.grades}
             attendance={store.attendance}
+            lessonLogs={store.lessonLogs}
+            occurrences={store.occurrences}
             billets={store.billets}
             materials={store.studyMaterials}
             announcements={store.announcements}
@@ -801,6 +811,7 @@ export default function App() {
             classes={store.classes}
             grades={store.grades}
             attendance={store.attendance}
+            lessonLogs={store.lessonLogs}
             billets={store.billets}
             announcements={store.announcements}
             documentRequests={store.documentRequests}
@@ -864,6 +875,9 @@ export default function App() {
             onOpenStudentDetails={(st) => setSelectedStudentForDetails(st)}
             onGenerateDeclaration={(st) => setSelectedStudentForDeclaration(st)}
             onEditStudent={(st) => setSelectedStudentForEdit(st)}
+            onTransferStudent={(st) => setStudentLifecycleModal({ student: st, mode: 'transfer' })}
+            onSuspendStudent={(st) => setStudentLifecycleModal({ student: st, mode: 'suspend' })}
+            onCancelStudent={(st) => setStudentLifecycleModal({ student: st, mode: 'cancel' })}
             onNavigateToExternalForm={() => navigate('/estudante/matricula')}
             onUpdateDocStatus={(id, status, notes) =>
               store.updateDocumentRequestStatus(id, status, notes)
@@ -956,9 +970,16 @@ export default function App() {
             submissions={store.submissions}
             studyMaterials={store.studyMaterials}
             pontos={store.pontos}
+            schoolInfo={store.schoolInfo}
+            teacherDiaryClosings={store.teacherDiaryClosings}
             onSaveAttendance={(record) => store.saveAttendance(record)}
             onSaveGrade={(g) => store.saveGrade(g)}
+            onDeleteGrade={(id) => store.deleteGrade(id)}
             onAddLessonLog={(l) => store.addLessonLog(l)}
+            onUpdateLessonLog={(id, u) => store.updateLessonLog(id, u)}
+            onDeleteLessonLog={(id) => store.deleteLessonLog(id)}
+            onSaveTeacherDiaryClosing={(doc) => store.saveTeacherDiaryClosing(doc)}
+            onDeleteTeacherDiaryClosing={(id) => store.deleteTeacherDiaryClosing(id)}
             onAddOccurrence={(occ) => store.addOccurrence(occ)}
             onDeleteOccurrence={(id) => store.deleteOccurrence(id)}
             onOpenStudentDetails={(st) => setSelectedStudentForDetails(st)}
@@ -970,6 +991,8 @@ export default function App() {
             onDeleteStudyMaterial={(id) => store.deleteStudyMaterial(id)}
             onGradeSubmission={(id, score, fb, evalBy) => store.gradeSubmission(id, score, fb, evalBy)}
             onUpdateStudent={(id, updates) => store.updateStudent(id, updates)}
+            onUpdateClass={(id, updates) => store.updateClass(id, updates)}
+            onUpdateSchoolInfo={(info) => store.updateSchoolInfo(info)}
             onIniciarPontoTurma={(colabId, colabNome, classId, className, start, end) =>
               store.iniciarPontoTurma(colabId, colabNome, classId, className, start, end)
             }
@@ -1008,6 +1031,14 @@ export default function App() {
             onReviewPontoAdjustment={(reqId, decision, rev, opts) =>
               store.reviewPontoAdjustment(reqId, decision, rev, opts)
             }
+            onEditPontoFullAdmin={(pId, updates) => store.editPontoFullAdmin(pId, updates)}
+            onDeletePonto={(pId) => store.deletePonto(pId)}
+            onUpdateColaboradorHourBank={(cId, min, opts) =>
+              store.updateColaboradorHourBank(cId, min, opts)
+            }
+            employeeDocuments={store.rhDocuments || []}
+            onAddEmployeeDocument={(docData) => store.addEmployeeDocument(docData)}
+            onDeleteEmployeeDocument={(docId) => store.deleteEmployeeDocument(docId)}
             onOpenStandalonePonto={() => navigate('/ponto')}
             financialAccounts={store.financialAccounts}
             onPostPayrollToFinance={(monthRef, totalAmount, description, contaId) =>
@@ -1026,12 +1057,15 @@ export default function App() {
             colaboradores={store.colaboradores}
             pontos={store.pontos}
             pontoAdjustments={store.pontoAdjustments}
+            employeeDocuments={store.rhDocuments || []}
             schoolInfo={store.schoolInfo}
             onRegistrarPonto={(p) => store.registrarPontoManual(p)}
             onFecharPonto={(pId, end, notes) => store.fecharPontoColaborador(pId, end, notes)}
             onIniciarPausa={(pId, tipo, mot) => store.iniciarPausaPonto(pId, tipo, mot)}
             onFinalizarPausa={(pId, pausaId) => store.finalizarPausaPonto(pId, pausaId)}
             onSubmitPontoAdjustment={(req) => store.submitPontoAdjustment(req)}
+            onMarkDocumentViewed={(docId) => store.markEmployeeDocumentViewed(docId)}
+            onSignEmployeeDocument={(docId, payload) => store.signEmployeeDocument(docId, payload)}
             onOpenInstallModal={() => setIsInstallModalOpen(true)}
             onOpenAdminRH={
               ['master', 'socio', 'diretor', 'secretaria'].includes(store.currentUser.role) ||
@@ -1175,7 +1209,10 @@ export default function App() {
 
       {selectedStudentForDetails && (
         <StudentDetailsModal
-          student={selectedStudentForDetails}
+          student={
+            store.students.find((s) => s.id === selectedStudentForDetails.id) ||
+            selectedStudentForDetails
+          }
           billets={store.billets}
           grades={store.grades}
           schoolInfo={store.schoolInfo}
@@ -1189,6 +1226,9 @@ export default function App() {
             setSelectedStudentForDetails(null);
             setSelectedStudentForEdit(st);
           }}
+          onTransferStudent={(st) => setStudentLifecycleModal({ student: st, mode: 'transfer' })}
+          onSuspendStudent={(st) => setStudentLifecycleModal({ student: st, mode: 'suspend' })}
+          onCancelStudent={(st) => setStudentLifecycleModal({ student: st, mode: 'cancel' })}
         />
       )}
 
@@ -1205,11 +1245,42 @@ export default function App() {
           student={selectedStudentForEdit}
           classes={store.classes}
           courses={store.courses}
+          contracts={store.contracts}
+          schoolInfo={store.schoolInfo}
           onClose={() => setSelectedStudentForEdit(null)}
           onSave={(id, updates) => store.updateStudent(id, updates)}
+          onUpdateClass={(classId, updates) => store.updateClass(classId, updates)}
+          onUpdateContract={(contractId, updates) =>
+            store.updateContractDetails(contractId, updates)
+          }
+          onCreateContractVersion={(contractId, createdBy) =>
+            store.createNewContractVersion(contractId, createdBy)
+          }
+          onCreateContractForStudent={(st) =>
+            store.createOfficialContractForStudent(st, { persist: true })
+          }
           onAddModuleToCourse={(courseIdOrName, moduleName) =>
             store.addCourseModule(courseIdOrName, moduleName)
           }
+        />
+      )}
+
+      {studentLifecycleModal && (
+        <StudentLifecycleModal
+          open={true}
+          mode={studentLifecycleModal.mode}
+          student={
+            store.students.find((s) => s.id === studentLifecycleModal.student.id) ||
+            studentLifecycleModal.student
+          }
+          classes={store.classes}
+          billets={store.billets}
+          contracts={store.contracts}
+          onClose={() => setStudentLifecycleModal(null)}
+          onTransferClass={(params) => store.transferStudentClass(params)}
+          onSuspendStudent={(params) => store.suspendStudent(params)}
+          onReactivateStudent={(params) => store.reactivateStudent(params)}
+          onCancelEnrollment={(params) => store.cancelStudentEnrollment(params)}
         />
       )}
 

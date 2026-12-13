@@ -11,6 +11,8 @@ import {
   CourseAssignment,
   StudentSubmission,
   Contract,
+  LessonLog,
+  PedagogicalOccurrence,
 } from '../../types';
 import {
   GraduationCap,
@@ -41,6 +43,7 @@ import {
 import { toast } from 'sonner';
 import { DriveFileEntry } from '../../services/driveDatabase';
 import { googleAppsScriptService } from '../../services/googleAppsScriptService';
+import { getGradeAssessmentEntries } from '../../utils/gradingConfig';
 import { downloadFileSmart, useResolvedMediaUrl } from '../../services/offlineStorage';
 
 interface Props {
@@ -48,6 +51,8 @@ interface Props {
   classes: ClassItem[];
   grades: GradeRecord[];
   attendance: AttendanceRecord[];
+  lessonLogs?: LessonLog[];
+  occurrences?: PedagogicalOccurrence[];
   billets: Billet[];
   materials: StudyMaterial[];
   announcements: SchoolAnnouncement[];
@@ -67,6 +72,8 @@ export const PortalAluno: React.FC<Props> = ({
   classes,
   grades,
   attendance,
+  lessonLogs = [],
+  occurrences = [],
   billets,
   materials,
   announcements,
@@ -173,6 +180,12 @@ export const PortalAluno: React.FC<Props> = ({
   const classMaterials = materials.filter((m) => m.classId === student.classId);
   const classAssignments = assignments.filter((a) => a.classId === student.classId);
   const studentContract = contracts.find((c) => c.studentId === student.id);
+  const classLessonLogs = lessonLogs
+    .filter((l) => l.classId === student.classId)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const studentOccurrences = occurrences
+    .filter((o) => o.studentId === student.id && o.showInParentsPortalAndHistory !== false)
+    .sort((a, b) => b.date.localeCompare(a.date));
 
   // Filter student submissions
   const getSubmissionForAssignment = (assignmentId: string) => {
@@ -186,16 +199,46 @@ export const PortalAluno: React.FC<Props> = ({
   // Calculate overall attendance for this student
   let totalClasses = 0;
   let attendedClasses = 0;
+  let absencesCount = 0;
+  let justifiedCount = 0;
+  const studentAttendanceHistory: Array<{
+    id: string;
+    date: string;
+    status: 'P' | 'F' | 'FJ';
+    notes?: string;
+    moduleName?: string;
+    lessonJustification?: string;
+  }> = [];
+
   attendance.forEach((att) => {
-    if (att.classId === student.classId) {
-      const entry = att.entries.find((e) => e.studentId === student.id);
-      if (entry) {
-        totalClasses++;
-        if (entry.status === 'P' || entry.status === 'FJ') attendedClasses++;
+    const entry = att.entries.find((e) => e.studentId === student.id);
+    if (entry && (att.classId === student.classId || !student.classId)) {
+      totalClasses++;
+      if (entry.status === 'P') attendedClasses++;
+      else if (entry.status === 'FJ') {
+        attendedClasses++;
+        justifiedCount++;
+      } else if (entry.status === 'F') {
+        absencesCount++;
       }
+      studentAttendanceHistory.push({
+        id: att.id,
+        date: att.date,
+        status: entry.status,
+        notes: entry.notes,
+        moduleName: att.moduleName,
+        lessonJustification: att.lessonJustification,
+      });
     }
   });
-  const attendanceRate = totalClasses > 0 ? Math.round((attendedClasses / totalClasses) * 100) : 95;
+  studentAttendanceHistory.sort((a, b) => b.date.localeCompare(a.date));
+  const attendanceRate = totalClasses > 0 ? Math.round((attendedClasses / totalClasses) * 100) : 100;
+  const overallGradeAverage =
+    studentGrades.length > 0
+      ? Number(
+          (studentGrades.reduce((sum, g) => sum + g.finalAverage, 0) / studentGrades.length).toFixed(1)
+        )
+      : null;
 
   const handleSubmitAssignment = (e: React.FormEvent) => {
     e.preventDefault();
@@ -268,6 +311,40 @@ export const PortalAluno: React.FC<Props> = ({
         </div>
       </div>
 
+      {student.status === 'Suspenso' && (
+        <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-amber-950 shadow-xs">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="text-xs space-y-0.5">
+              <p className="font-bold text-sm">Matrícula Suspensa por Pendência Financeira</p>
+              <p className="text-amber-900">
+                {student.suspensionInfo?.reason ||
+                  'Suas aulas estão temporariamente suspensas até a regularização dos débitos em aberto.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('financeiro')}
+            className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-xs transition"
+          >
+            Ver Boletos / Regularizar
+          </button>
+        </div>
+      )}
+
+      {student.status === 'Cancelado' && (
+        <div className="p-4 bg-rose-50 border border-rose-300 rounded-2xl flex items-start gap-3 text-rose-950 shadow-xs">
+          <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="text-xs space-y-0.5">
+            <p className="font-bold text-sm">Matrícula Cancelada</p>
+            <p className="text-rose-800">
+              {student.cancellationInfo?.reason || 'Vínculo acadêmico encerrado junto à secretaria.'}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Tabs Bar */}
       <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl shadow-sm border border-slate-200 overflow-x-auto subtle-scrollbar md:overflow-visible">
         <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap text-xs font-semibold">
@@ -327,57 +404,95 @@ export const PortalAluno: React.FC<Props> = ({
           <div className="space-y-6">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
-                <span className="text-xs text-slate-500 uppercase font-semibold">Média Geral no Semestre</span>
+                <span className="text-xs text-slate-500 uppercase font-semibold">Média Geral dos Módulos</span>
                 <p className="text-3xl font-bold text-slate-900 mt-2 font-mono tabular-nums">
-                  {studentGrades[0] ? studentGrades[0].finalAverage.toFixed(1) : '8.5'}
+                  {overallGradeAverage !== null ? overallGradeAverage.toFixed(1) : '-'}
                 </p>
-                <p className="text-xs text-emerald-600 mt-1 font-medium">Aprovado por média</p>
+                <p className="text-xs text-emerald-600 mt-1 font-medium">
+                  {studentGrades.length > 0
+                    ? `${studentGrades.length} módulo(s) lançado(s)`
+                    : 'Aguardando lançamento de notas'}
+                </p>
               </div>
 
               <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
                 <span className="text-xs text-slate-500 uppercase font-semibold">Frequência Registrada</span>
                 <p className="text-3xl font-bold text-slate-900 mt-2 font-mono tabular-nums">{attendanceRate}%</p>
-                <p className="text-xs text-indigo-600 mt-1 font-medium">Acima do mínimo de 75%</p>
+                <p className="text-xs text-indigo-600 mt-1 font-medium font-mono tabular-nums">
+                  {totalClasses} chamada(s) • {absencesCount} falta(s) • {justifiedCount} FJ
+                </p>
               </div>
 
               <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200">
                 <span className="text-xs text-slate-500 uppercase font-semibold">Situação Acadêmica</span>
-                <p className="text-2xl font-bold text-emerald-600 mt-2">Regular / Ativo</p>
-                <p className="text-xs text-slate-400 mt-1">{student.className}</p>
+                <p className="text-2xl font-bold text-emerald-600 mt-2">{student.status || 'Ativo'}</p>
+                <p className="text-xs text-slate-400 mt-1">
+                  {student.className} {student.currentModule ? `• ${student.currentModule}` : ''}
+                </p>
               </div>
             </div>
 
             <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
-              <h3 className="font-bold text-sm text-slate-900">Detalhamento de Notas e Avaliações</h3>
+              <h3 className="font-bold text-sm text-slate-900">Detalhamento de Notas por Módulo e Avaliações</h3>
               <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
                 <div className="overflow-x-auto subtle-scrollbar">
-                <table className="w-full text-left min-w-[540px]">
+                <table className="w-full text-left min-w-[660px]">
                   <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
                     <tr>
-                      <th className="p-3">Turma / Componente</th>
-                      <th className="p-3">Prova 1 (40%)</th>
-                      <th className="p-3">Prova 2 (40%)</th>
-                      <th className="p-3">Atividades (20%)</th>
+                      <th className="p-3">Curso / Módulo</th>
+                      <th className="p-3">Período / Data</th>
+                      <th className="p-3">Avaliações Realizadas</th>
                       <th className="p-3">Média Final</th>
                       <th className="p-3">Situação</th>
+                      <th className="p-3">Parecer</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
                     {studentGrades.length > 0 ? (
-                      studentGrades.map((g) => (
-                        <tr key={g.id}>
-                          <td className="p-3 font-semibold text-slate-900">{student.className}</td>
-                          <td className="p-3 font-mono tabular-nums">{g.exam1.toFixed(1)}</td>
-                          <td className="p-3 font-mono tabular-nums">{g.exam2.toFixed(1)}</td>
-                          <td className="p-3 font-mono tabular-nums">{g.activities.toFixed(1)}</td>
-                          <td className="p-3 font-bold text-indigo-700 font-mono tabular-nums">{g.finalAverage.toFixed(1)}</td>
-                          <td className="p-3">
-                            <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-semibold text-[10px]">
-                              {g.status}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
+                      studentGrades.map((g) => {
+                        const entries = getGradeAssessmentEntries(g);
+                        return (
+                          <tr key={g.id} className="hover:bg-slate-50">
+                            <td className="p-3">
+                              <p className="font-bold text-slate-900">{g.moduleName || 'Módulo Geral'}</p>
+                              <p className="text-[11px] text-slate-500">
+                                {g.courseName || student.courseName} • {student.className}
+                              </p>
+                            </td>
+                            <td className="p-3 text-[11px] text-slate-500 font-mono">
+                              {g.periodLabel || (g.evaluationDate ? new Date(g.evaluationDate).toLocaleDateString('pt-BR') : '-')}
+                            </td>
+                            <td className="p-3">
+                              <div className="flex flex-wrap gap-1.5">
+                                {entries.map((av) => (
+                                  <span
+                                    key={av.assessmentId || av.name}
+                                    className="px-2 py-0.5 bg-slate-100 border border-slate-200 rounded-md font-mono text-[11px] text-slate-800"
+                                  >
+                                    <span className="font-sans font-semibold text-slate-600">{av.name}:</span>{' '}
+                                    <strong>{av.score.toFixed(1)}</strong>
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="p-3 font-bold text-indigo-700 font-mono tabular-nums">{g.finalAverage.toFixed(1)}</td>
+                            <td className="p-3">
+                              <span
+                                className={`px-2 py-0.5 rounded font-semibold text-[10px] ${
+                                  g.status === 'Aprovado'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : g.status === 'Recuperação'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {g.status}
+                              </span>
+                            </td>
+                            <td className="p-3 text-slate-600 italic">{g.teacherObservations || '-'}</td>
+                          </tr>
+                        );
+                      })
                     ) : (
                       <tr>
                         <td colSpan={6} className="p-6 text-center text-slate-400">
@@ -389,6 +504,37 @@ export const PortalAluno: React.FC<Props> = ({
                 </table>
                 </div>
               </div>
+            </div>
+
+            {/* Ocorrências Pedagógicas Lançadas no Diário */}
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-3">
+              <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-indigo-600" />
+                Ocorrências Pedagógicas &amp; Elogios Registrados ({studentOccurrences.length})
+              </h3>
+              {studentOccurrences.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Nenhuma ocorrência registrada no seu histórico escolar.
+                </p>
+              ) : (
+                <div className="space-y-2 text-xs">
+                  {studentOccurrences.map((occ) => (
+                    <div key={occ.id} className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded font-bold text-[10px]">
+                            {occ.category || 'Pedagógica'} • {occ.type}
+                          </span>
+                          <span className="font-bold text-slate-900">{occ.title}</span>
+                        </div>
+                        <span className="text-[11px] text-slate-400 font-mono">{occ.date}</span>
+                      </div>
+                      <p className="text-slate-700">{occ.description}</p>
+                      <p className="text-[10px] text-slate-500 italic">Registrado por: {occ.registeredBy}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -623,16 +769,137 @@ export const PortalAluno: React.FC<Props> = ({
           </div>
         )}
 
-        {/* FREQUÊNCIA */}
+        {/* FREQUÊNCIA & CONTEÚDO DAS AULAS */}
         {activeTab === 'presenca' && (
-          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
-            <h3 className="font-bold text-sm text-slate-900">Agenda de Aulas & Frequência</h3>
-            <p className="text-xs text-slate-500">
-              Sua turma: <strong>{studentClass?.name}</strong> • Professor: <strong>{studentClass?.teacherName}</strong> ({studentClass?.room})
-            </p>
-            <div className="p-4 bg-indigo-50/60 rounded-xl border border-indigo-100 text-xs text-indigo-900 space-y-1">
-              <p><strong>Dias de Aula:</strong> {studentClass?.scheduleDays.join(', ')} às {studentClass?.scheduleTime}</p>
-              <p><strong>Período:</strong> {studentClass?.startDate} até {studentClass?.endDate}</p>
+          <div className="space-y-6">
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900">Agenda de Aulas &amp; Frequência Individual</h3>
+                  <p className="text-xs text-slate-500">
+                    Sua turma: <strong>{studentClass?.name || student.className}</strong> • Professor:{' '}
+                    <strong>{studentClass?.teacherName || 'A definir'}</strong> ({studentClass?.room || '-'})
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 text-xs font-mono tabular-nums">
+                  <span className="px-2.5 py-1 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg font-bold">
+                    {attendanceRate}% Frequência
+                  </span>
+                  <span className="px-2.5 py-1 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg font-bold">
+                    {absencesCount} Falta(s)
+                  </span>
+                  <span className="px-2.5 py-1 bg-amber-50 border border-amber-200 text-amber-800 rounded-lg font-bold">
+                    {justifiedCount} Justificada(s)
+                  </span>
+                </div>
+              </div>
+
+              {studentClass && (
+                <div className="p-4 bg-indigo-50/60 rounded-xl border border-indigo-100 text-xs text-indigo-900 space-y-1">
+                  <p>
+                    <strong>Dias de Aula:</strong> {studentClass.scheduleDays.join(', ')} às {studentClass.scheduleTime}
+                  </p>
+                  <p>
+                    <strong>Período:</strong> {studentClass.startDate} até {studentClass.endDate}
+                  </p>
+                </div>
+              )}
+
+              <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+                <div className="overflow-x-auto subtle-scrollbar">
+                  <table className="w-full text-left min-w-[560px]">
+                    <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
+                      <tr>
+                        <th className="p-3">Data</th>
+                        <th className="p-3">Módulo</th>
+                        <th className="p-3">Situação</th>
+                        <th className="p-3">Justificativa / Observação</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {studentAttendanceHistory.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="p-6 text-center text-slate-400">
+                            Nenhuma chamada registrada até o momento.
+                          </td>
+                        </tr>
+                      ) : (
+                        studentAttendanceHistory.map((item) => (
+                          <tr key={item.id} className="hover:bg-slate-50">
+                            <td className="p-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                              {new Date(item.date).toLocaleDateString('pt-BR')}
+                            </td>
+                            <td className="p-3 text-slate-700">{item.moduleName || '-'}</td>
+                            <td className="p-3">
+                              <span
+                                className={`px-2.5 py-0.5 rounded font-bold text-[10px] ${
+                                  item.status === 'P'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : item.status === 'FJ'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {item.status === 'P'
+                                  ? 'Presente (P)'
+                                  : item.status === 'FJ'
+                                  ? 'Falta Justificada (FJ)'
+                                  : 'Falta (F)'}
+                              </span>
+                            </td>
+                            <td className="p-3 text-slate-600">
+                              {item.notes || item.lessonJustification || '-'}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            {/* Aulas Ministradas e Justificativas do Professor */}
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
+              <h3 className="font-bold text-sm text-slate-900">
+                Diário de Aulas Ministradas &amp; Conteúdos ({classLessonLogs.length})
+              </h3>
+              {classLessonLogs.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  Nenhum registro de conteúdo de aula lançado para sua turma ainda.
+                </p>
+              ) : (
+                <div className="space-y-3 text-xs">
+                  {classLessonLogs.map((log) => (
+                    <div key={log.id} className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {log.moduleName && (
+                            <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded font-bold text-[10px]">
+                              {log.moduleName}
+                            </span>
+                          )}
+                          <h4 className="font-bold text-slate-900">{log.topic}</h4>
+                        </div>
+                        <span className="font-mono text-slate-500 font-bold">
+                          {new Date(log.date).toLocaleDateString('pt-BR')}
+                        </span>
+                      </div>
+                      {log.summary && <p className="text-slate-700">{log.summary}</p>}
+                      {log.justification && (
+                        <p className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">
+                          <strong>Observação / Justificativa da Aula:</strong> {log.justification}
+                        </p>
+                      )}
+                      {log.homework && (
+                        <p className="text-slate-600">
+                          <strong>Tarefa / Lição de Casa:</strong> {log.homework}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

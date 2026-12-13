@@ -16,6 +16,10 @@ import {
   Save,
   Sparkles,
   FileCheck2,
+  ArrowRightLeft,
+  PauseCircle,
+  PlayCircle,
+  Ban,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatShortScheduleDays, sortClassesByWeekday } from '../../../utils/classSorting';
@@ -41,6 +45,9 @@ interface Props {
   onOpenStudentContract?: (student: Student) => void;
   onUpdateStudent?: (id: string, updates: Partial<Student>) => void;
   onOpenBillet?: (billet: Billet) => void;
+  onTransferStudent?: (student: Student) => void;
+  onSuspendStudent?: (student: Student) => void;
+  onCancelStudent?: (student: Student) => void;
 }
 
 export const StudentsTab: React.FC<Props> = ({
@@ -58,6 +65,9 @@ export const StudentsTab: React.FC<Props> = ({
   onOpenStudentContract,
   onUpdateStudent,
   onOpenBillet,
+  onTransferStudent,
+  onSuspendStudent,
+  onCancelStudent,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -155,6 +165,16 @@ export const StudentsTab: React.FC<Props> = ({
   };
 
   const handleToggleStatus = (student: Student) => {
+    if (student.status === 'Suspenso') {
+      if (onSuspendStudent) {
+        onSuspendStudent(student);
+        return;
+      }
+    }
+    if (student.status === 'Cancelado') {
+      toast.info('Matrícula cancelada. Para reativar um ex-aluno, edite o cadastro manualmente.');
+      return;
+    }
     if (!onUpdateStudent) return;
     const nextStatus = student.status === 'Ativo' ? 'Inativo' : 'Ativo';
     onUpdateStudent(student.id, { status: nextStatus as any });
@@ -218,6 +238,7 @@ export const StudentsTab: React.FC<Props> = ({
           >
             <option value="all">Todos os Status</option>
             <option value="Ativo">Apenas Ativos</option>
+            <option value="Suspenso">Suspensos (Falta de Pagamento)</option>
             <option value="Inativo">Inativos</option>
             <option value="inadimplente">⚠️ Em Débito / Inadimplentes</option>
             <option value="Trancado">Trancados</option>
@@ -339,48 +360,73 @@ export const StudentsTab: React.FC<Props> = ({
                       </td>
 
                       <td className="p-3.5">
-                        {isOverdue ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (overdueList.length > 0 && onOpenBillet) {
-                                onOpenBillet(overdueList[0]);
-                              } else {
-                                onOpenStudentDetails(student);
+                        <div className="flex flex-col items-start gap-1">
+                          {student.status === 'Suspenso' ? (
+                            <button
+                              type="button"
+                              onClick={() => onSuspendStudent?.(student)}
+                              className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200 transition shadow-xs flex items-center gap-1.5 cursor-pointer"
+                              title={
+                                student.suspensionInfo?.reason ||
+                                'Suspenso das aulas por falta de pagamento. Clique para reativar.'
                               }
-                            }}
-                            className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-200 transition shadow-xs flex items-center gap-1.5 cursor-pointer"
-                            title={`Aluno com ${overdueList.length} boleto(s) em atraso! Clique para abrir os boletos do aluno.`}
-                          >
-                            <span className="w-2 h-2 rounded-full bg-rose-600 animate-ping inline-block" />
-                            <span>Inadimplente ({overdueList.length})</span>
-                            <CreditCard className="w-3 h-3 text-rose-600 ml-0.5" />
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleStatus(student)}
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer hover:opacity-80 flex items-center gap-1.5 shadow-xs ${
-                              student.status === 'Ativo'
-                                ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                                : student.status === 'Trancado'
-                                ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
-                                : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
-                            }`}
-                            title="Clique para alternar entre Ativo e Inativo"
-                          >
+                            >
+                              <PauseCircle className="w-3 h-3 text-amber-700" />
+                              <span>Suspenso</span>
+                            </button>
+                          ) : student.status === 'Cancelado' ? (
                             <span
-                              className={`w-1.5 h-1.5 rounded-full ${
-                                student.status === 'Ativo' ? 'bg-emerald-600' : 'bg-slate-500'
+                              className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-200 inline-flex items-center gap-1.5"
+                              title={student.cancellationInfo?.reason || 'Matrícula cancelada'}
+                            >
+                              <Ban className="w-3 h-3 text-rose-600" />
+                              <span>Cancelado</span>
+                            </span>
+                          ) : !isOverdue ? (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleStatus(student)}
+                              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer hover:opacity-80 flex items-center gap-1.5 shadow-xs ${
+                                student.status === 'Ativo'
+                                  ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                                  : student.status === 'Trancado'
+                                  ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
+                                  : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
                               }`}
-                            />
-                            <span>{student.status}</span>
-                          </button>
-                        )}
+                              title="Clique para alternar entre Ativo e Inativo"
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  student.status === 'Ativo' ? 'bg-emerald-600' : 'bg-slate-500'
+                                }`}
+                              />
+                              <span>{student.status}</span>
+                            </button>
+                          ) : null}
+
+                          {isOverdue && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (overdueList.length > 0 && onOpenBillet) {
+                                  onOpenBillet(overdueList[0]);
+                                } else {
+                                  onOpenStudentDetails(student);
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-200 transition shadow-xs flex items-center gap-1.5 cursor-pointer"
+                              title={`Aluno com ${overdueList.length} boleto(s) em atraso! Clique para abrir os boletos do aluno.`}
+                            >
+                              <span className="w-2 h-2 rounded-full bg-rose-600 animate-ping inline-block" />
+                              <span>Inadimplente ({overdueList.length})</span>
+                              <CreditCard className="w-3 h-3 text-rose-600 ml-0.5" />
+                            </button>
+                          )}
+                        </div>
                       </td>
 
                       <td className="p-3.5 text-right">
-                        <div className="flex items-center justify-end space-x-1.5">
+                        <div className="flex items-center justify-end space-x-1">
                           <button
                             onClick={() => onOpenStudentDetails(student)}
                             className="p-1.5 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-600 rounded-lg text-slate-600 transition"
@@ -388,6 +434,48 @@ export const StudentsTab: React.FC<Props> = ({
                           >
                             <Eye className="w-4 h-4" />
                           </button>
+                          {onTransferStudent && student.status !== 'Cancelado' && (
+                            <button
+                              type="button"
+                              onClick={() => onTransferStudent(student)}
+                              className="p-1.5 bg-slate-100 hover:bg-indigo-100 hover:text-indigo-700 rounded-lg text-slate-600 transition"
+                              title="Transferir de Turma"
+                            >
+                              <ArrowRightLeft className="w-4 h-4" />
+                            </button>
+                          )}
+                          {onSuspendStudent && student.status !== 'Cancelado' && (
+                            <button
+                              type="button"
+                              onClick={() => onSuspendStudent(student)}
+                              className={`p-1.5 rounded-lg transition ${
+                                student.status === 'Suspenso'
+                                  ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                  : 'bg-slate-100 hover:bg-amber-100 hover:text-amber-700 text-slate-600'
+                              }`}
+                              title={
+                                student.status === 'Suspenso'
+                                  ? 'Reativar Aluno (Acerto Financeiro)'
+                                  : 'Suspender por Falta de Pagamento'
+                              }
+                            >
+                              {student.status === 'Suspenso' ? (
+                                <PlayCircle className="w-4 h-4" />
+                              ) : (
+                                <PauseCircle className="w-4 h-4" />
+                              )}
+                            </button>
+                          )}
+                          {onCancelStudent && student.status !== 'Cancelado' && (
+                            <button
+                              type="button"
+                              onClick={() => onCancelStudent(student)}
+                              className="p-1.5 bg-slate-100 hover:bg-rose-100 hover:text-rose-700 rounded-lg text-slate-600 transition"
+                              title="Cancelar Matrícula & Contrato"
+                            >
+                              <Ban className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             onClick={() => onOpenStudentContract?.(student)}
                             className={`p-1.5 rounded-lg transition ${

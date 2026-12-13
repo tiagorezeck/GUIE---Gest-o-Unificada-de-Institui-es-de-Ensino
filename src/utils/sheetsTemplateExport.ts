@@ -43,6 +43,7 @@ export const GOOGLE_SHEETS_TAB_MAP: Record<string, string> = {
   pontos: 'Time_Pontos',
   pontoAdjustments: 'Ajustes_Ponto',
   ocorrenciasRH: 'Time_Ocorrencias',
+  rhDocuments: 'Documentos_RH',
   userAccounts: 'Usuarios_Acesso',
   inviteLinks: 'Links_Cadastro',
   rbacConfig: 'Permissoes_RBAC',

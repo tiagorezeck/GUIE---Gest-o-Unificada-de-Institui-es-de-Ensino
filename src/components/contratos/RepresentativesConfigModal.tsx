@@ -3,6 +3,7 @@ import { SchoolRepresentative } from '../../types';
 import { X, Save, Plus, UserCheck, Trash2, PenTool } from 'lucide-react';
 import { toast } from 'sonner';
 import { DigitalSignaturePad } from '../shared/DigitalSignaturePad';
+import { maskCPF, normalizeEmail, STANDARD_PLACEHOLDERS } from '../../utils/masks';
 
 interface Props {
   representatives: SchoolRepresentative[];
@@ -200,8 +201,9 @@ export const RepresentativesConfigModal: React.FC<Props> = ({
                 <input
                   type="text"
                   required
+                  placeholder={STANDARD_PLACEHOLDERS.cpf}
                   value={cpf}
-                  onChange={(e) => setCpf(e.target.value)}
+                  onChange={(e) => setCpf(maskCPF(e.target.value))}
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
@@ -225,8 +227,9 @@ export const RepresentativesConfigModal: React.FC<Props> = ({
                 </label>
                 <input
                   type="email"
+                  placeholder={STANDARD_PLACEHOLDERS.email}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => setEmail(normalizeEmail(e.target.value))}
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>

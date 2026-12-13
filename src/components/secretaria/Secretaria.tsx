@@ -83,6 +83,9 @@ interface Props {
   onOpenStudentDetails: (student: Student) => void;
   onGenerateDeclaration: (student: Student) => void;
   onEditStudent: (student: Student) => void;
+  onTransferStudent?: (student: Student) => void;
+  onSuspendStudent?: (student: Student) => void;
+  onCancelStudent?: (student: Student) => void;
   onNavigateToExternalForm: () => void;
   onUpdateDocStatus: (id: string, status: DocumentRequest['status'], notes?: string) => void;
   onRequestDoc: (studentId: string, studentName: string, docType: string, notes?: string) => void;
@@ -129,6 +132,9 @@ export const Secretaria: React.FC<Props> = ({
   onOpenStudentDetails,
   onGenerateDeclaration,
   onEditStudent,
+  onTransferStudent,
+  onSuspendStudent,
+  onCancelStudent,
   onNavigateToExternalForm,
   onUpdateDocStatus,
   onRequestDoc,
@@ -220,6 +226,9 @@ export const Secretaria: React.FC<Props> = ({
             onOpenStudentDetails={onOpenStudentDetails}
             onGenerateDeclaration={onGenerateDeclaration}
             onEditStudent={onEditStudent}
+            onTransferStudent={onTransferStudent}
+            onSuspendStudent={onSuspendStudent}
+            onCancelStudent={onCancelStudent}
             onDeleteStudent={onDeleteStudent}
             onAddNewStudent={() => {
               setPreEnrollmentForEnrollment(null);
@@ -241,6 +250,7 @@ export const Secretaria: React.FC<Props> = ({
             rooms={rooms}
             onAddNewClass={() => setActiveTab(4)}
             onOpenStudentDetails={onOpenStudentDetails}
+            onTransferStudent={onTransferStudent}
             onDeleteClass={onDeleteClass}
             onUpdateClass={onUpdateClass}
           />

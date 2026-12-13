@@ -10,7 +10,16 @@ import {
   Contract,
   DefaultWitness,
 } from '../../../types';
-import { maskCPF, maskRG, maskPhone, maskCEP } from '../../../utils/masks';
+import {
+  maskCPF,
+  maskRG,
+  maskPhone,
+  maskCEP,
+  maskUF,
+  normalizeEmail,
+  STANDARD_PLACEHOLDERS,
+} from '../../../utils/masks';
+import { fetchAddressByCep } from '../../../utils/cep';
 import { StudentPhotoModal } from '../../estudante/StudentPhotoModal';
 import { DigitalSignaturePad } from '../../shared/DigitalSignaturePad';
 import { formatBRL, buildDataReplacementMap, renderContractFromTemplate } from '../../../utils/contractEngine';
@@ -107,14 +116,19 @@ export const AddStudentTab: React.FC<Props> = ({
   const [phone, setPhone] = useState('');
 
   // Step 2: Address
-  const [zip, setZip] = useState('01310-100');
-  const [street, setStreet] = useState('Avenida Paulista');
-  const [number, setNumber] = useState('1000');
+  const [zip, setZip] = useState('');
+  const [street, setStreet] = useState('');
+  const [number, setNumber] = useState('');
   const [complement, setComplement] = useState('');
-  const [neighborhood, setNeighborhood] = useState('Bela Vista');
-  const [city, setCity] = useState('São Paulo');
-  const [state, setState] = useState('SP');
+  const [neighborhood, setNeighborhood] = useState('');
+  const [city, setCity] = useState('');
+  const [state, setState] = useState('');
   const [loadingCep, setLoadingCep] = useState(false);
+  const [cepAutoResolved, setCepAutoResolved] = useState(false);
+  const [manualAddressEdit, setManualAddressEdit] = useState(true);
+  const [cepMessage, setCepMessage] = useState<string | null>(null);
+  const lastCepFetchedRef = React.useRef<string>('');
+  const addressNumberInputRef = React.useRef<HTMLInputElement>(null);
 
   // Step 3: Parent
   const [parentName, setParentName] = useState('');
@@ -333,24 +347,62 @@ export const AddStudentTab: React.FC<Props> = ({
     }
   };
 
-  // Quick ViaCEP lookup
-  const handleSearchCep = async () => {
-    const cleanZip = zip.replace(/\D/g, '');
-    if (cleanZip.length === 8) {
-      setLoadingCep(true);
-      try {
-        const res = await fetch(`https://viacep.com.br/ws/${cleanZip}/json/`);
-        const data = await res.json();
-        if (!data.erro) {
-          setStreet(data.logradouro || street);
-          setNeighborhood(data.bairro || neighborhood);
-          setCity(data.localidade || city);
-          setState(data.uf || state);
-        }
-      } catch (e) {
-        console.error('Error fetching CEP', e);
-      } finally {
-        setLoadingCep(false);
+  // Quick ViaCEP lookup (auto & manual)
+  const handleSearchCep = async (rawCepVal?: string, isAuto = false) => {
+    const cleanZip = (rawCepVal ?? zip).replace(/\D/g, '');
+    if (cleanZip.length !== 8) {
+      if (!isAuto) toast.error('Informe os 8 dígitos do CEP para buscar.');
+      return;
+    }
+    if (isAuto && lastCepFetchedRef.current === cleanZip) return;
+    lastCepFetchedRef.current = cleanZip;
+
+    setLoadingCep(true);
+    setCepMessage(null);
+    const res = await fetchAddressByCep(cleanZip);
+    setLoadingCep(false);
+
+    if (res.found) {
+      setZip(res.cep);
+      if (res.street) setStreet(res.street);
+      if (res.neighborhood) setNeighborhood(res.neighborhood);
+      if (res.city) setCity(res.city);
+      if (res.state) setState(res.state);
+      if (res.complement && !complement) setComplement(res.complement);
+
+      const hasFullStreet = Boolean(res.street && res.city && res.state);
+      setCepAutoResolved(true);
+      setManualAddressEdit(!hasFullStreet);
+      setCepMessage(
+        hasFullStreet
+          ? 'Endereço preenchido pelo CEP! Informe apenas Número e Complemento (ou edite manualmente se precisar).'
+          : 'CEP geral localizado. Complete Rua/Bairro manualmente e informe Número.'
+      );
+      setTimeout(() => {
+        addressNumberInputRef.current?.focus();
+      }, 60);
+    } else {
+      setCepAutoResolved(false);
+      setManualAddressEdit(true);
+      setCepMessage(res.error || 'CEP não encontrado. Preencha manualmente.');
+      if (!isAuto) {
+        toast.warning(res.error || 'CEP não encontrado. Preencha manualmente.');
+      }
+    }
+  };
+
+  const handleZipInputChange = (val: string) => {
+    const masked = maskCEP(val);
+    setZip(masked);
+    const digits = masked.replace(/\D/g, '');
+    if (digits.length === 8) {
+      void handleSearchCep(masked, true);
+    } else {
+      lastCepFetchedRef.current = '';
+      if (cepAutoResolved) {
+        setCepAutoResolved(false);
+        setManualAddressEdit(true);
+        setCepMessage(null);
       }
     }
   };
@@ -894,18 +946,18 @@ export const AddStudentTab: React.FC<Props> = ({
                 <label className="block font-medium text-slate-700 mb-1">E-mail</label>
                 <input
                   type="email"
-                  placeholder="aluno@email.com"
+                  placeholder={STANDARD_PLACEHOLDERS.email}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => setEmail(normalizeEmail(e.target.value))}
                   className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Celular / WhatsApp *</label>
+                <label className="block font-medium text-slate-700 mb-1">Contato / WhatsApp *</label>
                 <input
                   type="tel"
-                  placeholder="(11) 98888-7777"
+                  placeholder={STANDARD_PLACEHOLDERS.phone}
                   value={phone}
                   onChange={(e) => setPhone(maskPhone(e.target.value))}
                   className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
@@ -931,24 +983,39 @@ export const AddStudentTab: React.FC<Props> = ({
         {/* STEP 2: ENDEREÇO */}
         {step === 2 && (
           <div className="space-y-4 text-xs animate-in fade-in">
-            <h3 className="font-bold text-sm text-slate-900 pb-2 border-b">
-              Etapa 2: Endereço Residencial
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b">
+              <h3 className="font-bold text-sm text-slate-900">
+                Etapa 2: Endereço Residencial (Busca por CEP)
+              </h3>
+              {cepAutoResolved && (
+                <button
+                  type="button"
+                  onClick={() => setManualAddressEdit((prev) => !prev)}
+                  className="px-3 py-1 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 rounded-lg font-bold text-[11px] transition"
+                >
+                  {manualAddressEdit
+                    ? 'Fixar endereço do CEP'
+                    : 'Não é esse endereço? Editar manualmente'}
+                </button>
+              )}
+            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">CEP</label>
                 <div className="flex gap-2">
                   <input
                     type="text"
+                    placeholder={STANDARD_PLACEHOLDERS.cep}
                     value={zip}
-                    onChange={(e) => setZip(maskCEP(e.target.value))}
-                    className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                    onChange={(e) => handleZipInputChange(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono font-semibold"
                   />
                   <button
                     type="button"
-                    onClick={handleSearchCep}
-                    className="px-3 bg-slate-100 hover:bg-slate-200 rounded-lg border border-slate-300 text-slate-700 flex items-center justify-center transition"
+                    onClick={() => handleSearchCep(zip, false)}
+                    disabled={loadingCep}
+                    className="px-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded-lg text-white flex items-center justify-center gap-1 font-bold transition"
                     title="Buscar CEP"
                   >
                     <Search className="w-4 h-4" />
@@ -956,71 +1023,103 @@ export const AddStudentTab: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="sm:col-span-2">
-                <label className="block font-medium text-slate-700 mb-1">Rua / Logradouro</label>
-                <input
-                  type="text"
-                  value={street}
-                  onChange={(e) => setStreet(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
-                  required
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Número</label>
-                <input
-                  type="text"
-                  value={number}
-                  onChange={(e) => setNumber(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Complemento</label>
-                <input
-                  type="text"
-                  placeholder="Apto, Bloco..."
-                  value={complement}
-                  onChange={(e) => setComplement(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Bairro</label>
-                <input
-                  type="text"
-                  value={neighborhood}
-                  onChange={(e) => setNeighborhood(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Cidade / UF</label>
-                <div className="flex gap-2">
+              {cepAutoResolved && !manualAddressEdit ? (
+                <div className="sm:col-span-2 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-emerald-700 block">
+                      Localizado pelo CEP {zip}
+                    </span>
+                    <p className="font-bold text-slate-900">
+                      {street || 'Logradouro geral'} — {neighborhood || 'Centro'}
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      {city} - {state}
+                    </p>
+                  </div>
+                  <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />
+                </div>
+              ) : (
+                <div className="sm:col-span-2">
+                  <label className="block font-medium text-slate-700 mb-1">Rua / Logradouro</label>
                   <input
                     type="text"
-                    value={city}
-                    onChange={(e) => setCity(e.target.value)}
-                    className="w-3/4 border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
-                    required
-                  />
-                  <input
-                    type="text"
-                    value={state}
-                    onChange={(e) => setState(e.target.value)}
-                    className="w-1/4 border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 uppercase text-center"
+                    placeholder="Ex: Rua das Flores"
+                    value={street}
+                    onChange={(e) => setStreet(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
                     required
                   />
                 </div>
+              )}
+            </div>
+
+            {cepMessage && (
+              <p className="text-[11px] font-medium text-indigo-900 bg-indigo-50 border border-indigo-100 rounded-lg px-3 py-1.5">
+                {cepMessage}
+              </p>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">Número *</label>
+                <input
+                  ref={addressNumberInputRef}
+                  type="text"
+                  placeholder="Ex: 120"
+                  value={number}
+                  onChange={(e) => setNumber(e.target.value)}
+                  className="w-full border border-indigo-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
+                  required
+                />
               </div>
+
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">Complemento</label>
+                <input
+                  type="text"
+                  placeholder="Apto, Casa, Bloco..."
+                  value={complement}
+                  onChange={(e) => setComplement(e.target.value)}
+                  className="w-full border border-indigo-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              {manualAddressEdit && (
+                <>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Bairro</label>
+                    <input
+                      type="text"
+                      value={neighborhood}
+                      onChange={(e) => setNeighborhood(e.target.value)}
+                      className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Cidade / UF</label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={city}
+                        onChange={(e) => setCity(e.target.value)}
+                        className="w-3/4 border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                        required
+                      />
+                      <input
+                        type="text"
+                        maxLength={2}
+                        placeholder={STANDARD_PLACEHOLDERS.uf}
+                        value={state}
+                        onChange={(e) => setState(maskUF(e.target.value))}
+                        className="w-1/4 border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 uppercase text-center font-bold"
+                        required
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="flex justify-between pt-4">
@@ -1107,10 +1206,10 @@ export const AddStudentTab: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Telefone do Responsável</label>
+                <label className="block font-medium text-slate-700 mb-1">Contato do Responsável</label>
                 <input
-                  type="text"
-                  placeholder="(11) 98888-7777"
+                  type="tel"
+                  placeholder={STANDARD_PLACEHOLDERS.phone}
                   value={parentPhone}
                   onChange={(e) => setParentPhone(maskPhone(e.target.value))}
                   className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
@@ -1121,8 +1220,9 @@ export const AddStudentTab: React.FC<Props> = ({
                 <label className="block font-medium text-slate-700 mb-1">E-mail do Responsável</label>
                 <input
                   type="email"
+                  placeholder={STANDARD_PLACEHOLDERS.email}
                   value={parentEmail}
-                  onChange={(e) => setParentEmail(e.target.value)}
+                  onChange={(e) => setParentEmail(normalizeEmail(e.target.value))}
                   className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>

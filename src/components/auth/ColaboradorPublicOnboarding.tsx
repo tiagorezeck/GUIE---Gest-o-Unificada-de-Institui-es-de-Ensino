@@ -20,7 +20,13 @@ import {
 } from 'lucide-react';
 import { Colaborador, SchoolInfo, UserProfile } from '../../types';
 import { AuthBootstrapStatus, registerFullColaborador } from '../../services/authService';
-import { maskCPF, maskPhone } from '../../utils/masks';
+import {
+  maskCPF,
+  maskPhone,
+  maskRG,
+  normalizeEmail,
+  STANDARD_PLACEHOLDERS,
+} from '../../utils/masks';
 import {
   compressSquareAvatarFile,
   defaultDepartmentForRole,
@@ -387,9 +393,9 @@ export const ColaboradorPublicOnboarding: React.FC<ColaboradorPublicOnboardingPr
                 <input
                   type="text"
                   value={rg}
-                  onChange={(e) => setRg(e.target.value)}
-                  placeholder="00.000.000-0"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  onChange={(e) => setRg(maskRG(e.target.value))}
+                  placeholder={STANDARD_PLACEHOLDERS.rg}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 
@@ -404,7 +410,7 @@ export const ColaboradorPublicOnboarding: React.FC<ColaboradorPublicOnboardingPr
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">WhatsApp / Telefone *</label>
+                <label className="block font-bold text-slate-700 mb-1">Contato / WhatsApp *</label>
                 <div className="relative">
                   <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                   <input
@@ -412,8 +418,8 @@ export const ColaboradorPublicOnboarding: React.FC<ColaboradorPublicOnboardingPr
                     required
                     value={phone}
                     onChange={(e) => setPhone(maskPhone(e.target.value))}
-                    placeholder="(11) 99999-0000"
-                    className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    placeholder={STANDARD_PLACEHOLDERS.phone}
+                    className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
               </div>
@@ -425,8 +431,8 @@ export const ColaboradorPublicOnboarding: React.FC<ColaboradorPublicOnboardingPr
                   <input
                     type="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="seuemail@exemplo.com"
+                    onChange={(e) => setEmail(normalizeEmail(e.target.value))}
+                    placeholder={STANDARD_PLACEHOLDERS.email}
                     className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>

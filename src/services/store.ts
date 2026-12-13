@@ -49,6 +49,10 @@ import {
   GuieSignContractRecord,
   GuieSignEmailLog,
   RbacConfig,
+  ClassTransferRecord,
+  StudentLifecycleEvent,
+  TeacherDiaryClosingDocument,
+  EmployeeDocumentRecord,
 } from '../types';
 import {
   INITIAL_ATTENDANCE,
@@ -126,6 +130,16 @@ import {
 import { buildDataReplacementMap, renderContractFromTemplate } from '../utils/contractEngine';
 import { generateRandomWitnesses } from '../utils/witnessUtils';
 import { formatRoomList, parseRoomList, sortClassesByWeekday, sortScheduleDays } from '../utils/classSorting';
+import {
+  computeFinalAverageFromScores,
+  resolveEffectiveGradingConfig,
+} from '../utils/gradingConfig';
+import {
+  computeExpectedDailyWorkloadMinutes,
+  computePontoDurations,
+  extractLunchTimesFromPonto,
+  formatSignedMinutesHM,
+} from '../utils/pontoUtils';
 
 const PREFIX = 'sistema_escolar_v2_';
 
@@ -169,9 +183,11 @@ const PERSISTED_COLLECTIONS = [
   'pontos',
   'pontoAdjustments',
   'ocorrenciasRH',
+  'rhDocuments',
   'userAccounts',
   'inviteLinks',
   'rbacConfig',
+  'teacherDiaryClosings',
 ] as const;
 
 const OBJECT_COLLECTION_KEYS = new Set<string>(['schoolInfo', 'rbacConfig']);
@@ -947,9 +963,11 @@ function buildEmptyDatabaseState(options?: {
     pontos: [] as PontoRecord[],
     pontoAdjustments: [] as PontoAdjustmentRequest[],
     ocorrenciasRH: [] as OcorrenciaRH[],
+    rhDocuments: [] as EmployeeDocumentRecord[],
     userAccounts: options?.keepUsers ? [...options.keepUsers] : ([] as UserAccount[]),
     inviteLinks: options?.keepInvites ? [...options.keepInvites] : ([] as InviteLinkRecord[]),
     rbacConfig: getDefaultRbacConfig(),
+    teacherDiaryClosings: [] as TeacherDiaryClosingDocument[],
   };
 }
 
@@ -1013,9 +1031,11 @@ let state = {
   pontos: getStored<PontoRecord[]>('pontos', []),
   pontoAdjustments: getStored<PontoAdjustmentRequest[]>('pontoAdjustments', []),
   ocorrenciasRH: getStored<OcorrenciaRH[]>('ocorrenciasRH', []),
+  rhDocuments: getStored<EmployeeDocumentRecord[]>('rhDocuments', []),
   userAccounts: getStored<UserAccount[]>('userAccounts', []),
   inviteLinks: getStored<InviteLinkRecord[]>('inviteLinks', []),
   rbacConfig: getDefaultRbacConfig(),
+  teacherDiaryClosings: getStored<TeacherDiaryClosingDocument[]>('teacherDiaryClosings', []),
 };
 state.rbacConfig = getStored<RbacConfig>('rbacConfig', getDefaultRbacConfig());
 
@@ -1092,6 +1112,168 @@ function syncTeachersFromColaboradoresInMemory(
   return { colaboradores: nextColabs, teachers: nextTeachers, changed };
 }
 
+function normalizeClassKey(value?: string): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+const EXITED_STUDENT_STATUSES = new Set(['Cancelado', 'Trancado', 'Concluído']);
+
+function resolveClassForStudent(student: Student, classes: ClassItem[]): ClassItem | undefined {
+  if (!Array.isArray(classes) || classes.length === 0) return undefined;
+  const rawId = String(student.classId || '').trim();
+  const rawName = String(student.className || '').trim();
+  const normId = normalizeClassKey(rawId);
+  const normName = normalizeClassKey(rawName);
+
+  if (rawId) {
+    const exactById = classes.find((c) => c.id === rawId);
+    if (exactById) return exactById;
+    const ciById = classes.find((c) => normalizeClassKey(c.id) === normId);
+    if (ciById) return ciById;
+  }
+
+  if (normName) {
+    const byName = classes.find((c) => normalizeClassKey(c.name) === normName);
+    if (byName) return byName;
+  }
+
+  if (normId) {
+    const byIdAsName = classes.find((c) => normalizeClassKey(c.name) === normId);
+    if (byIdAsName) return byIdAsName;
+  }
+
+  const candidateLabel = normName || normId;
+  if (candidateLabel) {
+    const prefixMatches = classes.filter((c) => {
+      const cName = normalizeClassKey(c.name);
+      return (
+        cName.length >= 2 &&
+        (candidateLabel.startsWith(`${cName} `) ||
+          candidateLabel.startsWith(`${cName}-`) ||
+          candidateLabel.startsWith(`${cName} (`) ||
+          candidateLabel.startsWith(`${cName}/`))
+      );
+    });
+    if (prefixMatches.length === 1) return prefixMatches[0];
+  }
+
+  if (!rawId && !rawName && student.id) {
+    const byExistingList = classes.find(
+      (c) => Array.isArray(c.enrolledStudentIds) && c.enrolledStudentIds.includes(student.id)
+    );
+    if (byExistingList) return byExistingList;
+  }
+
+  return undefined;
+}
+
+export function reconcileStudentClassEnrollmentsInMemory(
+  students: Student[],
+  classes: ClassItem[]
+): { students: Student[]; classes: ClassItem[]; changed: boolean; studentsChanged: boolean; classesChanged: boolean } {
+  const safeStudents = Array.isArray(students) ? students : [];
+  const safeClasses = Array.isArray(classes) ? classes : [];
+  if (safeClasses.length === 0) {
+    return {
+      students: safeStudents,
+      classes: safeClasses,
+      changed: false,
+      studentsChanged: false,
+      classesChanged: false,
+    };
+  }
+
+  let studentsChanged = false;
+  const studentById = new Map<string, Student>();
+  const classToStudentIds = new Map<string, string[]>();
+  safeClasses.forEach((c) => classToStudentIds.set(c.id, []));
+
+  const nextStudents = safeStudents.map((s) => {
+    if (!s || !s.id) return s;
+    let updated = s;
+    const matchedClass = resolveClassForStudent(s, safeClasses);
+    if (matchedClass) {
+      const patch: Partial<Student> = {};
+      if (s.classId !== matchedClass.id) patch.classId = matchedClass.id;
+      if (s.className !== matchedClass.name) patch.className = matchedClass.name;
+      if (!s.courseId && matchedClass.courseId) patch.courseId = matchedClass.courseId;
+      if (!s.courseName && matchedClass.courseName) patch.courseName = matchedClass.courseName;
+      if (Object.keys(patch).length > 0) {
+        updated = { ...s, ...patch };
+        studentsChanged = true;
+      }
+    }
+    studentById.set(updated.id, updated);
+
+    const status = String(updated.status || 'Ativo');
+    if (!EXITED_STUDENT_STATUSES.has(status) && matchedClass) {
+      const list = classToStudentIds.get(matchedClass.id);
+      if (list && !list.includes(updated.id)) {
+        list.push(updated.id);
+      }
+    }
+    return updated;
+  });
+
+  let classesChanged = false;
+  const nextClasses = safeClasses.map((cls) => {
+    const existingIds = Array.isArray(cls.enrolledStudentIds) ? cls.enrolledStudentIds : [];
+    const targetIds = classToStudentIds.get(cls.id) || [];
+    const targetSet = new Set(targetIds);
+
+    // Preserve previous order for still-valid students, then append newly linked ones
+    const mergedIds: string[] = [];
+    const seen = new Set<string>();
+    for (const id of existingIds) {
+      if (targetSet.has(id) && !seen.has(id) && studentById.has(id)) {
+        seen.add(id);
+        mergedIds.push(id);
+      }
+    }
+    for (const id of targetIds) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        mergedIds.push(id);
+      }
+    }
+
+    const cap = Math.max(1, Number(cls.maxCapacity || 20));
+    let nextStatus = cls.status;
+    if (mergedIds.length >= cap && cls.status === 'Aberta') {
+      nextStatus = 'Lotada';
+    } else if (mergedIds.length < cap && cls.status === 'Lotada') {
+      nextStatus = 'Aberta';
+    }
+
+    const idsDiffer =
+      existingIds.length !== mergedIds.length ||
+      existingIds.some((id, idx) => id !== mergedIds[idx]) ||
+      !Array.isArray(cls.enrolledStudentIds);
+
+    if (idsDiffer || nextStatus !== cls.status) {
+      classesChanged = true;
+      return {
+        ...cls,
+        enrolledStudentIds: mergedIds,
+        status: nextStatus,
+      };
+    }
+    return cls;
+  });
+
+  return {
+    students: nextStudents,
+    classes: nextClasses,
+    changed: studentsChanged || classesChanged,
+    studentsChanged,
+    classesChanged,
+  };
+}
+
 const initialOverdueCheck = reconcileOverdueBilletsInMemory(state.billets);
 if (initialOverdueCheck.changed) {
   state.billets = initialOverdueCheck.billets;
@@ -1103,6 +1285,13 @@ if (initialTeacherSync.changed) {
   state.teachers = initialTeacherSync.teachers;
   setStored('colaboradores', state.colaboradores, true);
   setStored('teachers', state.teachers, true);
+}
+const initialClassSync = reconcileStudentClassEnrollmentsInMemory(state.students, state.classes);
+if (initialClassSync.changed) {
+  state.students = initialClassSync.students;
+  state.classes = initialClassSync.classes;
+  if (initialClassSync.studentsChanged) setStored('students', state.students, true);
+  if (initialClassSync.classesChanged) setStored('classes', state.classes, true);
 }
 
 if (initialTemplatesMigration.changed) {
@@ -1320,6 +1509,8 @@ export const SchoolStore = {
       pontoAdjustments: demoPontoAdjustments,
       ocorrenciasRH: clone(INITIAL_OCORRENCIAS_RH),
       rbacConfig: getDefaultRbacConfig(),
+      teacherDiaryClosings: [] as TeacherDiaryClosingDocument[],
+      rhDocuments: [] as EmployeeDocumentRecord[],
     };
 
     return demoData;
@@ -1758,6 +1949,13 @@ export const SchoolStore = {
         setStored('colaboradores', state.colaboradores, true);
         setStored('teachers', state.teachers, true);
       }
+      const classSyncAfterSnapshot = reconcileStudentClassEnrollmentsInMemory(state.students, state.classes);
+      if (classSyncAfterSnapshot.changed) {
+        state.students = classSyncAfterSnapshot.students;
+        state.classes = classSyncAfterSnapshot.classes;
+        if (classSyncAfterSnapshot.studentsChanged) setStored('students', state.students, true);
+        if (classSyncAfterSnapshot.classesChanged) setStored('classes', state.classes, true);
+      }
       if (appliedCount > 0) {
         notify();
       }
@@ -1837,6 +2035,13 @@ export const SchoolStore = {
         state.teachers = teacherSyncAfterMerge.teachers;
         setStored('colaboradores', state.colaboradores, true);
         setStored('teachers', state.teachers, true);
+      }
+      const classSyncAfterMerge = reconcileStudentClassEnrollmentsInMemory(state.students, state.classes);
+      if (classSyncAfterMerge.changed) {
+        state.students = classSyncAfterMerge.students;
+        state.classes = classSyncAfterMerge.classes;
+        if (classSyncAfterMerge.studentsChanged) setStored('students', state.students, true);
+        if (classSyncAfterMerge.classesChanged) setStored('classes', state.classes, true);
       }
       if (appliedCount > 0) {
         notify();
@@ -2813,8 +3018,14 @@ export const SchoolStore = {
     const manualMatricula = (studentData.enrollmentNumber || '').trim();
     const enrollmentNumber = manualMatricula || this.allocateNextEnrollmentNumber();
 
+    const resolvedClass = resolveClassForStudent(
+      { ...studentData, id, academicHistory: [] } as Student,
+      state.classes
+    );
     const newStudent: Student = {
       ...studentData,
+      classId: resolvedClass?.id || studentData.classId,
+      className: resolvedClass?.name || studentData.className,
       enrollmentNumber,
       id,
       academicHistory: [
@@ -2831,8 +3042,12 @@ export const SchoolStore = {
     state.students = [newStudent, ...state.students];
     setStored('students', state.students);
 
-    if (studentData.classId) {
-      this.addStudentToClass(studentData.classId, id);
+    const postAddSync = reconcileStudentClassEnrollmentsInMemory(state.students, state.classes);
+    if (postAddSync.changed) {
+      state.students = postAddSync.students;
+      state.classes = postAddSync.classes;
+      if (postAddSync.studentsChanged) setStored('students', state.students);
+      if (postAddSync.classesChanged) setStored('classes', state.classes);
     }
 
     const course = state.courses.find(
@@ -2923,9 +3138,451 @@ export const SchoolStore = {
   },
 
   updateStudent(id: string, updates: Partial<Student>) {
-    state.students = state.students.map((s) => (s.id === id ? { ...s, ...updates } : s));
+    const prev = state.students.find((s) => s.id === id);
+    let finalUpdates: Partial<Student> = { ...updates };
+
+    if (prev && updates.classId && updates.classId !== prev.classId && !updates.classTransferHistory) {
+      const fromCls = state.classes.find((c) => c.id === prev.classId || c.name === prev.className);
+      const toCls = state.classes.find((c) => c.id === updates.classId);
+      if (toCls) {
+        const nowIso = new Date().toISOString();
+        const actor = state.currentUser?.name || 'Secretaria';
+        const transferRec: ClassTransferRecord = {
+          id: `trf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          date: nowIso,
+          fromClassId: fromCls?.id || prev.classId,
+          fromClassName: fromCls?.name || prev.className || 'Sem turma anterior',
+          fromCourseName: prev.individualCourseName || prev.courseName,
+          toClassId: toCls.id,
+          toClassName: toCls.name,
+          toCourseName: updates.individualCourseName || updates.courseName || toCls.courseName,
+          reason: 'Alteração de turma na ficha do aluno',
+          transferredBy: actor,
+        };
+        const evt: StudentLifecycleEvent = {
+          id: `evt-trf-${Date.now()}`,
+          type: 'transferencia',
+          date: nowIso,
+          title: `Transferência: ${transferRec.fromClassName} ➔ ${transferRec.toClassName}`,
+          details: `Curso: ${transferRec.toCourseName || toCls.courseName}`,
+          reason: transferRec.reason,
+          performedBy: actor,
+        };
+        finalUpdates = {
+          ...finalUpdates,
+          className: toCls.name,
+          classTransferHistory: [transferRec, ...(prev.classTransferHistory || [])],
+          lifecycleHistory: [evt, ...(prev.lifecycleHistory || [])],
+        };
+      }
+    }
+
+    state.students = state.students.map((s) => (s.id === id ? { ...s, ...finalUpdates } : s));
+    const syncRes = reconcileStudentClassEnrollmentsInMemory(state.students, state.classes);
+    state.students = syncRes.students;
+    state.classes = syncRes.classes;
     setStored('students', state.students);
+    if (syncRes.classesChanged) {
+      setStored('classes', state.classes);
+    }
+
+    const updatedStudent = state.students.find((s) => s.id === id);
+    if (updatedStudent) {
+      const targetRespName =
+        updatedStudent.parent?.isFinancialResponsible && updatedStudent.parent?.name
+          ? updatedStudent.parent.name
+          : updatedStudent.name;
+      const targetRespCpf =
+        updatedStudent.parent?.isFinancialResponsible && updatedStudent.parent?.cpf
+          ? updatedStudent.parent.cpf
+          : updatedStudent.cpf;
+
+      let billetsChanged = false;
+      state.billets = state.billets.map((b) => {
+        if (b.studentId === id && b.status !== 'Cancelado') {
+          const nextClass = updatedStudent.className || b.className;
+          const nextCourse = updatedStudent.individualCourseName || updatedStudent.courseName || b.courseName;
+          if (
+            b.studentName !== updatedStudent.name ||
+            b.studentCpf !== updatedStudent.cpf ||
+            (b.status !== 'Pago' && (b.className !== nextClass || b.courseName !== nextCourse))
+          ) {
+            billetsChanged = true;
+            return {
+              ...b,
+              studentName: updatedStudent.name,
+              studentCpf: updatedStudent.cpf,
+              className: b.status === 'Pago' ? b.className : nextClass,
+              courseName: b.status === 'Pago' ? b.courseName : nextCourse,
+            };
+          }
+        }
+        return b;
+      });
+      if (billetsChanged) setStored('billets', state.billets);
+
+      let contractsChanged = false;
+      state.contracts = state.contracts.map((c) => {
+        if (c.studentId === id && (!c.isLockedSigned || c.manualSigned)) {
+          contractsChanged = true;
+          return {
+            ...c,
+            studentName: updatedStudent.name,
+            studentCpf: updatedStudent.cpf,
+            responsibleName: targetRespName,
+            responsibleCpf: targetRespCpf,
+            className: updatedStudent.className || c.className,
+            courseName: updatedStudent.individualCourseName || updatedStudent.courseName || c.courseName,
+            studentProfession: updatedStudent.profession ?? c.studentProfession,
+            dueDay: updatedStudent.dueDay ?? c.dueDay,
+          };
+        }
+        return c;
+      });
+      if (contractsChanged) setStored('contracts', state.contracts);
+    }
+
     notify();
+  },
+
+  transferStudentClass(params: {
+    studentId: string;
+    toClassId: string;
+    reason?: string;
+    updateCourseFromClass?: boolean;
+    updateOpenBillets?: boolean;
+  }): Student {
+    const student = state.students.find((s) => s.id === params.studentId);
+    const toClass = state.classes.find((c) => c.id === params.toClassId);
+    if (!student || !toClass) {
+      throw new Error('Aluno ou turma de destino não encontrado.');
+    }
+    if (student.classId === toClass.id) {
+      throw new Error('O aluno já está matriculado nesta turma.');
+    }
+    if (student.status === 'Cancelado') {
+      throw new Error('Não é possível transferir um aluno com matrícula cancelada.');
+    }
+
+    const fromClass = state.classes.find(
+      (c) => c.id === student.classId || c.name === student.className
+    );
+    const nowIso = new Date().toISOString();
+    const actor = state.currentUser?.name || 'Secretaria';
+    const cleanReason =
+      String(params.reason || '').trim() || 'Solicitação de transferência de turma';
+
+    const shouldUpdateCourse = Boolean(params.updateCourseFromClass);
+    const nextCourseId = shouldUpdateCourse ? toClass.courseId : student.courseId || toClass.courseId;
+    const nextCourseName = shouldUpdateCourse
+      ? toClass.courseName
+      : student.courseName || toClass.courseName;
+    const nextIndividualCourse = shouldUpdateCourse
+      ? toClass.courseName
+      : student.individualCourseName || student.courseName || toClass.courseName;
+
+    const transferRecord: ClassTransferRecord = {
+      id: `trf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      date: nowIso,
+      fromClassId: fromClass?.id || student.classId,
+      fromClassName: fromClass?.name || student.className || 'Sem turma anterior',
+      fromCourseName: student.individualCourseName || student.courseName,
+      toClassId: toClass.id,
+      toClassName: toClass.name,
+      toCourseName: nextIndividualCourse,
+      reason: cleanReason,
+      transferredBy: actor,
+    };
+
+    const lifecycleEvt: StudentLifecycleEvent = {
+      id: `evt-trf-${Date.now()}`,
+      type: 'transferencia',
+      date: nowIso,
+      title: `Transferência de Turma: ${transferRecord.fromClassName} ➔ ${toClass.name}`,
+      details: `Origem: ${transferRecord.fromClassName} (${transferRecord.fromCourseName || '-'}) • Destino: ${toClass.name} (${toClass.courseName})`,
+      reason: cleanReason,
+      performedBy: actor,
+    };
+
+    const updatedStudent: Student = {
+      ...student,
+      classId: toClass.id,
+      className: toClass.name,
+      courseId: nextCourseId,
+      courseName: nextCourseName,
+      individualCourseName: nextIndividualCourse,
+      classTransferHistory: [transferRecord, ...(student.classTransferHistory || [])],
+      lifecycleHistory: [lifecycleEvt, ...(student.lifecycleHistory || [])],
+    };
+
+    state.students = state.students.map((s) => (s.id === student.id ? updatedStudent : s));
+    const syncRes = reconcileStudentClassEnrollmentsInMemory(state.students, state.classes);
+    state.students = syncRes.students;
+    state.classes = syncRes.classes;
+    setStored('students', state.students);
+    setStored('classes', state.classes);
+
+    if (params.updateOpenBillets !== false) {
+      let billetsChanged = false;
+      state.billets = state.billets.map((b) => {
+        if (b.studentId === student.id && (b.status === 'Aberto' || b.status === 'Vencido')) {
+          billetsChanged = true;
+          return {
+            ...b,
+            className: toClass.name,
+            courseName: shouldUpdateCourse ? toClass.courseName : b.courseName,
+          };
+        }
+        return b;
+      });
+      if (billetsChanged) setStored('billets', state.billets);
+    }
+
+    let contractsChanged = false;
+    state.contracts = state.contracts.map((c) => {
+      if (c.studentId === student.id && c.status !== 'Cancelado' && !c.isLockedSigned) {
+        contractsChanged = true;
+        return {
+          ...c,
+          className: toClass.name,
+          courseName: shouldUpdateCourse ? toClass.courseName : c.courseName,
+        };
+      }
+      return c;
+    });
+    if (contractsChanged) setStored('contracts', state.contracts);
+
+    this.addNotification({
+      title: 'Transferência de Turma',
+      message: `${student.name} transferido(a) de ${transferRecord.fromClassName} para ${toClass.name}.`,
+      type: 'info',
+      link: '/secretaria',
+    });
+
+    notify();
+    return updatedStudent;
+  },
+
+  suspendStudent(params: { studentId: string; reason?: string }): Student {
+    const student = state.students.find((s) => s.id === params.studentId);
+    if (!student) {
+      throw new Error('Aluno não encontrado.');
+    }
+    if (student.status === 'Cancelado') {
+      throw new Error('Não é possível suspender uma matrícula já cancelada.');
+    }
+
+    const todayStr = new Date().toISOString().split('T')[0];
+    const overdueList = state.billets.filter(
+      (b) =>
+        b.studentId === student.id &&
+        (b.status === 'Vencido' || (b.status === 'Aberto' && b.dueDate < todayStr))
+    );
+    const overdueAmount = overdueList.reduce((acc, b) => acc + Number(b.amount || 0), 0);
+    const nowIso = new Date().toISOString();
+    const actor = state.currentUser?.name || 'Secretaria / Financeiro';
+    const cleanReason =
+      String(params.reason || '').trim() ||
+      'Suspensão das aulas por falta de pagamento até regularização financeira';
+
+    const lifecycleEvt: StudentLifecycleEvent = {
+      id: `evt-susp-${Date.now()}`,
+      type: 'suspensao',
+      date: nowIso,
+      title: 'Suspensão de Aulas (Financeiro)',
+      details:
+        overdueList.length > 0
+          ? `${overdueList.length} parcela(s) em atraso • Total R$ ${overdueAmount.toFixed(2)}`
+          : 'Suspensão preventiva aplicada até acerto financeiro',
+      reason: cleanReason,
+      performedBy: actor,
+    };
+
+    const updatedStudent: Student = {
+      ...student,
+      status: 'Suspenso',
+      suspensionInfo: {
+        suspendedAt: nowIso,
+        reason: cleanReason,
+        overdueCount: overdueList.length,
+        overdueAmount,
+        suspendedBy: actor,
+      },
+      lifecycleHistory: [lifecycleEvt, ...(student.lifecycleHistory || [])],
+    };
+
+    state.students = state.students.map((s) => (s.id === student.id ? updatedStudent : s));
+    const syncRes = reconcileStudentClassEnrollmentsInMemory(state.students, state.classes);
+    state.students = syncRes.students;
+    state.classes = syncRes.classes;
+    setStored('students', state.students);
+    if (syncRes.classesChanged) setStored('classes', state.classes);
+
+    this.addNotification({
+      title: 'Aluno Suspenso por Pendência',
+      message: `${student.name} está suspenso(a) das aulas até o acerto financeiro.`,
+      type: 'warning',
+      link: '/secretaria',
+    });
+
+    notify();
+    return updatedStudent;
+  },
+
+  reactivateStudent(params: { studentId: string; reason?: string }): Student {
+    const student = state.students.find((s) => s.id === params.studentId);
+    if (!student) {
+      throw new Error('Aluno não encontrado.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const actor = state.currentUser?.name || 'Secretaria / Financeiro';
+    const cleanReason =
+      String(params.reason || '').trim() || 'Acerto financeiro confirmado / Reativação da matrícula';
+
+    const lifecycleEvt: StudentLifecycleEvent = {
+      id: `evt-reat-${Date.now()}`,
+      type: 'reativacao',
+      date: nowIso,
+      title: 'Matrícula Reativada',
+      details: `Turma: ${student.className || 'Sem turma definida'}`,
+      reason: cleanReason,
+      performedBy: actor,
+    };
+
+    const updatedStudent: Student = {
+      ...student,
+      status: 'Ativo',
+      suspensionInfo: student.suspensionInfo
+        ? {
+            ...student.suspensionInfo,
+            reactivatedAt: nowIso,
+            reactivatedBy: actor,
+          }
+        : undefined,
+      lifecycleHistory: [lifecycleEvt, ...(student.lifecycleHistory || [])],
+    };
+
+    state.students = state.students.map((s) => (s.id === student.id ? updatedStudent : s));
+    const syncRes = reconcileStudentClassEnrollmentsInMemory(state.students, state.classes);
+    state.students = syncRes.students;
+    state.classes = syncRes.classes;
+    setStored('students', state.students);
+    if (syncRes.classesChanged) setStored('classes', state.classes);
+
+    this.addNotification({
+      title: 'Aluno Reativado para as Aulas',
+      message: `${student.name} voltou ao status Ativo na turma ${student.className || '-'}.`,
+      type: 'success',
+      link: '/secretaria',
+    });
+
+    notify();
+    return updatedStudent;
+  },
+
+  cancelStudentEnrollment(params: {
+    studentId: string;
+    reason: string;
+    notes?: string;
+    billetAction?: 'cancel_all_open' | 'cancel_future_only' | 'keep_all';
+    cancelContracts?: boolean;
+  }): Student {
+    const student = state.students.find((s) => s.id === params.studentId);
+    if (!student) {
+      throw new Error('Aluno não encontrado.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const todayStr = nowIso.split('T')[0];
+    const actor = state.currentUser?.name || 'Secretaria';
+    const cleanReason = String(params.reason || '').trim() || 'Cancelamento / Desistência do curso';
+    const billetAction = params.billetAction || 'cancel_all_open';
+
+    let canceledBilletsCount = 0;
+    if (billetAction !== 'keep_all') {
+      state.billets = state.billets.map((b) => {
+        if (b.studentId !== student.id) return b;
+        if (billetAction === 'cancel_all_open' && (b.status === 'Aberto' || b.status === 'Vencido')) {
+          canceledBilletsCount++;
+          return { ...b, status: 'Cancelado' as const };
+        }
+        if (
+          billetAction === 'cancel_future_only' &&
+          b.status === 'Aberto' &&
+          (!b.dueDate || b.dueDate >= todayStr)
+        ) {
+          canceledBilletsCount++;
+          return { ...b, status: 'Cancelado' as const };
+        }
+        return b;
+      });
+      if (canceledBilletsCount > 0) {
+        setStored('billets', state.billets);
+      }
+    }
+
+    let canceledContractsCount = 0;
+    if (params.cancelContracts !== false) {
+      state.contracts = state.contracts.map((c) => {
+        if (c.studentId === student.id && c.status !== 'Cancelado') {
+          canceledContractsCount++;
+          return {
+            ...c,
+            status: 'Cancelado' as const,
+            canceledAt: nowIso,
+            cancellationReason: cleanReason,
+            canceledBy: actor,
+          };
+        }
+        return c;
+      });
+      if (canceledContractsCount > 0) {
+        setStored('contracts', state.contracts);
+      }
+    }
+
+    const lifecycleEvt: StudentLifecycleEvent = {
+      id: `evt-canc-${Date.now()}`,
+      type: 'cancelamento',
+      date: nowIso,
+      title: `Cancelamento de Matrícula (${student.className || 'Sem turma'})`,
+      details: `${canceledContractsCount} contrato(s) rescindido(s) • ${canceledBilletsCount} boleto(s) cancelado(s) • Vaga liberada`,
+      reason: cleanReason + (params.notes ? ` — ${params.notes}` : ''),
+      performedBy: actor,
+    };
+
+    const updatedStudent: Student = {
+      ...student,
+      status: 'Cancelado',
+      cancellationInfo: {
+        canceledAt: nowIso,
+        reason: cleanReason,
+        notes: params.notes?.trim() || undefined,
+        billetAction,
+        canceledBilletsCount,
+        canceledContractsCount,
+        canceledBy: actor,
+      },
+      lifecycleHistory: [lifecycleEvt, ...(student.lifecycleHistory || [])],
+    };
+
+    state.students = state.students.map((s) => (s.id === student.id ? updatedStudent : s));
+    const syncRes = reconcileStudentClassEnrollmentsInMemory(state.students, state.classes);
+    state.students = syncRes.students;
+    state.classes = syncRes.classes;
+    setStored('students', state.students);
+    setStored('classes', state.classes);
+
+    this.addNotification({
+      title: 'Matrícula e Contrato Cancelados',
+      message: `${student.name} foi desligado(a) da turma ${student.className || '-'} e a vaga foi liberada.`,
+      type: 'info',
+      link: '/secretaria',
+    });
+
+    notify();
+    return updatedStudent;
   },
 
   deleteStudent(id: string) {
@@ -2935,7 +3592,11 @@ export const SchoolStore = {
     }
     trackDeletedId('students', id);
     state.students = state.students.filter((s) => s.id !== id);
+    const syncRes = reconcileStudentClassEnrollmentsInMemory(state.students, state.classes);
+    state.students = syncRes.students;
+    state.classes = syncRes.classes;
     setStored('students', state.students);
+    if (syncRes.classesChanged) setStored('classes', state.classes);
     notify();
   },
 
@@ -2960,9 +3621,13 @@ export const SchoolStore = {
       enrolledStudentIds: [],
     };
     state.classes = sortClassesByWeekday([newClass, ...state.classes]);
+    const syncAfterAddClass = reconcileStudentClassEnrollmentsInMemory(state.students, state.classes);
+    state.students = syncAfterAddClass.students;
+    state.classes = syncAfterAddClass.classes;
+    if (syncAfterAddClass.studentsChanged) setStored('students', state.students);
     setStored('classes', state.classes);
     notify();
-    return newClass;
+    return state.classes.find((c) => c.id === newClass.id) || newClass;
   },
 
   updateClass(id: string, updates: Partial<ClassItem>) {
@@ -2991,6 +3656,10 @@ export const SchoolStore = {
     state.classes = sortClassesByWeekday(
       state.classes.map((c) => (c.id === id ? { ...c, ...normalizedUpdates } : c))
     );
+    const syncAfterUpdateClass = reconcileStudentClassEnrollmentsInMemory(state.students, state.classes);
+    state.students = syncAfterUpdateClass.students;
+    state.classes = syncAfterUpdateClass.classes;
+    if (syncAfterUpdateClass.studentsChanged) setStored('students', state.students);
     setStored('classes', state.classes);
     notify();
   },
@@ -3199,6 +3868,26 @@ export const SchoolStore = {
       link: '/adm',
     });
 
+    // Se o aluno estava Suspenso por inadimplência e quitou todos os boletos vencidos, reativa automaticamente
+    const suspendedStudent = state.students.find(
+      (s) => s.id === billet.studentId && s.status === 'Suspenso'
+    );
+    if (suspendedStudent) {
+      const todayCheck = new Date().toISOString().split('T')[0];
+      const stillOverdue = state.billets.some(
+        (b) =>
+          b.studentId === suspendedStudent.id &&
+          (b.status === 'Vencido' || (b.status === 'Aberto' && b.dueDate < todayCheck))
+      );
+      if (!stillOverdue) {
+        this.reactivateStudent({
+          studentId: suspendedStudent.id,
+          reason: `Reativação automática após quitação do boleto ${billet.referenceMonth}`,
+        });
+        return;
+      }
+    }
+
     notify();
   },
 
@@ -3369,14 +4058,21 @@ export const SchoolStore = {
     const existingIndex = state.attendance.findIndex(
       (a) => a.classId === record.classId && a.date === record.date
     );
+    const nowIso = new Date().toISOString();
     if (existingIndex >= 0) {
+      const prev = state.attendance[existingIndex];
       state.attendance[existingIndex] = {
-        ...state.attendance[existingIndex],
+        ...prev,
+        ...record,
         entries: record.entries,
+        moduleName: record.moduleName !== undefined ? record.moduleName : prev.moduleName,
+        lessonJustification:
+          record.lessonJustification !== undefined ? record.lessonJustification : prev.lessonJustification,
+        updatedAt: nowIso,
       };
     } else {
       state.attendance = [
-        { ...record, id: 'att-' + Date.now() },
+        { ...record, id: 'att-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5), updatedAt: nowIso },
         ...state.attendance,
       ];
     }
@@ -3384,23 +4080,72 @@ export const SchoolStore = {
     notify();
   },
 
-  saveGrade(gradeData: Omit<GradeRecord, 'id' | 'finalAverage' | 'status'>) {
-    const avg = Number(((gradeData.exam1 * 0.4) + (gradeData.exam2 * 0.4) + (gradeData.activities * 0.2)).toFixed(1));
-    const status: GradeRecord['status'] = avg >= 7 ? 'Aprovado' : avg >= 5 ? 'Recuperação' : 'Reprovado';
+  saveGrade(gradeData: Omit<GradeRecord, 'id' | 'finalAverage' | 'status'> & { id?: string }) {
+    const targetClass = (state.classes || []).find((c) => c.id === gradeData.classId);
+    const { config: gradingCfg } = resolveEffectiveGradingConfig(state.schoolInfo, targetClass);
 
-    const existingIndex = state.grades.findIndex(
-      (g) => g.classId === gradeData.classId && g.studentId === gradeData.studentId
-    );
+    let avg = 0;
+    let status: GradeRecord['status'] = 'Reprovado';
+    let normalizedExam1 = Number(gradeData.exam1) || 0;
+    let normalizedExam2 = Number(gradeData.exam2) || 0;
+    let normalizedActivities = Number(gradeData.activities) || 0;
 
+    if (Array.isArray(gradeData.assessments) && gradeData.assessments.length > 0) {
+      const calc = computeFinalAverageFromScores(gradeData.assessments, gradingCfg);
+      avg = calc.average;
+      status = calc.status;
+      normalizedExam1 = gradeData.assessments[0]?.score ?? normalizedExam1;
+      normalizedExam2 = gradeData.assessments[1]?.score ?? normalizedExam2;
+      normalizedActivities = gradeData.assessments[2]?.score ?? normalizedActivities;
+    } else {
+      const fallbackEntries = [
+        { assessmentId: gradingCfg.assessments[0]?.id, score: normalizedExam1, weight: 40, maxScore: 10 },
+        { assessmentId: gradingCfg.assessments[1]?.id, score: normalizedExam2, weight: 40, maxScore: 10 },
+        { assessmentId: gradingCfg.assessments[2]?.id, score: normalizedActivities, weight: 20, maxScore: 10 },
+      ];
+      const calc = computeFinalAverageFromScores(fallbackEntries, gradingCfg);
+      avg = calc.average;
+      status = calc.status;
+    }
+
+    const targetModKey = normalizeClassKey(gradeData.moduleName || '');
+
+    let existingIndex = -1;
+    if (gradeData.id) {
+      existingIndex = state.grades.findIndex((g) => g.id === gradeData.id);
+    }
+    if (existingIndex < 0) {
+      existingIndex = state.grades.findIndex((g) => {
+        if (g.classId !== gradeData.classId || g.studentId !== gradeData.studentId) return false;
+        const gModKey = normalizeClassKey(g.moduleName || '');
+        if (targetModKey) {
+          return gModKey === targetModKey;
+        }
+        return !gModKey;
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const { id: passedId, ...restGrade } = gradeData;
     const fullRecord: GradeRecord = {
-      ...gradeData,
-      id: existingIndex >= 0 ? state.grades[existingIndex].id : 'grd-' + Date.now(),
+      ...restGrade,
+      exam1: normalizedExam1,
+      exam2: normalizedExam2,
+      activities: normalizedActivities,
+      passingAverageApplied: gradingCfg.passingAverage,
+      id:
+        existingIndex >= 0
+          ? state.grades[existingIndex].id
+          : passedId || `grd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       finalAverage: avg,
       status,
+      updatedAt: nowIso,
     };
 
     if (existingIndex >= 0) {
-      state.grades[existingIndex] = fullRecord;
+      const next = [...state.grades];
+      next[existingIndex] = fullRecord;
+      state.grades = next;
     } else {
       state.grades = [fullRecord, ...state.grades];
     }
@@ -3409,10 +4154,65 @@ export const SchoolStore = {
     notify();
   },
 
+  deleteGrade(id: string) {
+    trackDeletedId('grades', id);
+    state.grades = (state.grades || []).filter((g) => g.id !== id);
+    setStored('grades', state.grades);
+    notify();
+  },
+
   addLessonLog(logData: Omit<LessonLog, 'id'>) {
-    const newLog: LessonLog = { ...logData, id: 'log-' + Date.now() };
+    const newLog: LessonLog = {
+      ...logData,
+      id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      updatedAt: new Date().toISOString(),
+    };
     state.lessonLogs = [newLog, ...state.lessonLogs];
     setStored('lessonLogs', state.lessonLogs);
+    notify();
+    return newLog;
+  },
+
+  updateLessonLog(id: string, updates: Partial<LessonLog>) {
+    const next = (state.lessonLogs || []).map((l) =>
+      l.id === id ? { ...l, ...updates, id: l.id, updatedAt: new Date().toISOString() } : l
+    );
+    state.lessonLogs = next;
+    setStored('lessonLogs', next);
+    notify();
+  },
+
+  deleteLessonLog(id: string) {
+    trackDeletedId('lessonLogs', id);
+    state.lessonLogs = (state.lessonLogs || []).filter((l) => l.id !== id);
+    setStored('lessonLogs', state.lessonLogs);
+    notify();
+  },
+
+  saveTeacherDiaryClosing(
+    doc: Omit<TeacherDiaryClosingDocument, 'id'> & { id?: string }
+  ): TeacherDiaryClosingDocument {
+    const record: TeacherDiaryClosingDocument = {
+      ...doc,
+      id: doc.id || `diary-close-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    };
+    const list = [...(state.teacherDiaryClosings || [])];
+    const idx = list.findIndex((item) => item.id === record.id);
+    if (idx >= 0) {
+      list[idx] = record;
+    } else {
+      list.unshift(record);
+    }
+    state.teacherDiaryClosings = list;
+    setStored('teacherDiaryClosings', list);
+    notify();
+    return record;
+  },
+
+  deleteTeacherDiaryClosing(id: string) {
+    trackDeletedId('teacherDiaryClosings', id);
+    state.teacherDiaryClosings = (state.teacherDiaryClosings || []).filter((d) => d.id !== id);
+    setStored('teacherDiaryClosings', state.teacherDiaryClosings);
     notify();
   },
 
@@ -4392,6 +5192,27 @@ export const SchoolStore = {
     notify();
   },
 
+  updateContractDetails(contractId: string, updates: Partial<Contract>): Contract | undefined {
+    const existing = [...(state.contracts || [])];
+    const idx = existing.findIndex((c) => c.id === contractId);
+    if (idx < 0) return undefined;
+    const current = existing[idx];
+    if (current.isLockedSigned && !current.manualSigned) {
+      throw new Error(
+        'Contrato assinado eletronicamente (GUIE SIGN) está bloqueado. Gere uma nova versão (V2) para editar.'
+      );
+    }
+    const merged: Contract = {
+      ...current,
+      ...updates,
+    };
+    existing[idx] = merged;
+    state.contracts = existing;
+    setStored('contracts', existing);
+    notify();
+    return merged;
+  },
+
   createNewContractVersion(contractId: string, createdBy = 'Administração'): Contract | undefined {
     const current = (state.contracts || []).find((c) => c.id === contractId);
     if (!current) return undefined;
@@ -4659,16 +5480,19 @@ export const SchoolStore = {
     }
   },
 
-  cancelContract(contractId: string) {
+  cancelContract(contractId: string, options?: { allowRescindSigned?: boolean; reason?: string }) {
     const existing = [...(state.contracts || [])];
     const idx = existing.findIndex((c) => c.id === contractId);
     if (idx >= 0) {
-      if (existing[idx].isLockedSigned) {
-        throw new Error('Contrato já autenticado pelo GUIE SIGN. Gere uma nova versão para substituí-lo.');
+      if (existing[idx].isLockedSigned && !options?.allowRescindSigned) {
+        throw new Error('Contrato já autenticado pelo GUIE SIGN. Use o Cancelamento de Matrícula/Rescisão no cadastro do aluno para encerrar este vínculo.');
       }
       existing[idx] = {
         ...existing[idx],
         status: 'Cancelado',
+        canceledAt: new Date().toISOString(),
+        cancellationReason: options?.reason || 'Rescisão / Cancelamento contratual',
+        canceledBy: state.currentUser?.name || 'Secretaria',
       };
       state.contracts = existing;
       setStored('contracts', existing);
@@ -4829,19 +5653,50 @@ export const SchoolStore = {
     const idx = existing.findIndex((p) => p.id === pontoId);
     if (idx >= 0) {
       const p = existing[idx];
-      const [startH, startM] = p.startTime.split(':').map(Number);
-      const [endH, endM] = realEndTime.split(':').map(Number);
-      const totalMin = Math.max(0, (endH * 60 + endM) - (startH * 60 + startM));
+      const colab = (state.colaboradores || []).find((c) => c.id === p.colaboradorId);
+      const expectedMin =
+        p.expectedWorkloadMinutes !== undefined
+          ? p.expectedWorkloadMinutes
+          : computeExpectedDailyWorkloadMinutes(colab);
+      const lunch = extractLunchTimesFromPonto(p);
+      const calc = computePontoDurations({
+        startTime: p.startTime,
+        endTime: realEndTime,
+        pausas: p.pausas,
+        lunchStart: lunch.lunchStart,
+        lunchEnd: lunch.lunchEnd,
+        discountMinutes: p.discountMinutes || 0,
+        expectedWorkloadMinutes: expectedMin,
+      });
 
+      const prevOvertime = p.status === 'em_andamento' ? 0 : (p.overtimeMinutes ?? 0);
       const updated: PontoRecord = {
         ...p,
         realEndTime,
-        durationMinutes: totalMin,
+        durationMinutes: calc.netDurationMinutes,
+        pauseDeductedMinutes: calc.pauseDeductedMinutes,
+        expectedWorkloadMinutes: expectedMin,
+        overtimeMinutes: calc.overtimeMinutes,
         status: p.status === 'ajustado_gestor' ? 'ajustado_gestor' : 'finalizado',
       };
       existing[idx] = updated;
       state.pontos = existing;
       setStored('pontos', existing);
+
+      const delta = calc.overtimeMinutes - prevOvertime;
+      if (colab && delta !== 0) {
+        state.colaboradores = (state.colaboradores || []).map((c) =>
+          c.id === colab.id
+            ? {
+                ...c,
+                hourBankMinutes: (c.hourBankMinutes || 0) + delta,
+                hourBankUpdatedAt: new Date().toISOString(),
+              }
+            : c
+        );
+        setStored('colaboradores', state.colaboradores);
+      }
+
       notify();
       return updated;
     }
@@ -4849,12 +5704,58 @@ export const SchoolStore = {
   },
 
   registrarPontoManual(pontoData: Omit<PontoRecord, 'id'>): PontoRecord {
+    const colab = (state.colaboradores || []).find((c) => c.id === pontoData.colaboradorId);
+    const expectedMin =
+      pontoData.expectedWorkloadMinutes !== undefined
+        ? pontoData.expectedWorkloadMinutes
+        : computeExpectedDailyWorkloadMinutes(colab);
+    const isFinalized = pontoData.status !== 'em_andamento' && Boolean(pontoData.realEndTime);
+    let computedDuration = pontoData.durationMinutes || 0;
+    let pauseDeducted = pontoData.pauseDeductedMinutes || 0;
+    let overtimeMin = pontoData.overtimeMinutes;
+
+    if (isFinalized && pontoData.realEndTime) {
+      const lunch = extractLunchTimesFromPonto(pontoData);
+      const calc = computePontoDurations({
+        startTime: pontoData.startTime,
+        endTime: pontoData.realEndTime,
+        pausas: pontoData.pausas,
+        lunchStart: lunch.lunchStart,
+        lunchEnd: lunch.lunchEnd,
+        discountMinutes: pontoData.discountMinutes || 0,
+        expectedWorkloadMinutes: expectedMin,
+      });
+      if (pontoData.durationMinutes === undefined || pontoData.durationMinutes === 0) {
+        computedDuration = calc.netDurationMinutes;
+      }
+      pauseDeducted = calc.pauseDeductedMinutes;
+      overtimeMin = computedDuration - expectedMin;
+    }
+
     const newPonto: PontoRecord = {
       ...pontoData,
       id: `ponto-${Date.now()}`,
+      durationMinutes: computedDuration,
+      pauseDeductedMinutes: pauseDeducted,
+      expectedWorkloadMinutes: expectedMin,
+      ...(overtimeMin !== undefined ? { overtimeMinutes: overtimeMin } : {}),
     };
     state.pontos = [newPonto, ...(state.pontos || [])];
     setStored('pontos', state.pontos);
+
+    if (colab && isFinalized && overtimeMin) {
+      state.colaboradores = (state.colaboradores || []).map((c) =>
+        c.id === colab.id
+          ? {
+              ...c,
+              hourBankMinutes: (c.hourBankMinutes || 0) + overtimeMin!,
+              hourBankUpdatedAt: new Date().toISOString(),
+            }
+          : c
+      );
+      setStored('colaboradores', state.colaboradores);
+    }
+
     notify();
     return newPonto;
   },
@@ -4873,17 +5774,32 @@ export const SchoolStore = {
     const idx = existing.findIndex((p) => p.id === pontoId);
     if (idx >= 0) {
       const target = existing[idx];
+      const colab = (state.colaboradores || []).find((c) => c.id === target.colaboradorId);
       const realEnd = adjustments.realEndTime || target.realEndTime || target.expectedEndTime || target.startTime;
-      const [startH, startM] = target.startTime.split(':').map(Number);
-      const [endH, endM] = realEnd.split(':').map(Number);
-      const baseDuration = Math.max(0, (endH * 60 + endM) - (startH * 60 + startM));
       const discount = adjustments.discountMinutes ?? target.discountMinutes ?? 0;
-      const finalDuration = Math.max(0, baseDuration - discount);
+      const expectedMin =
+        target.expectedWorkloadMinutes !== undefined
+          ? target.expectedWorkloadMinutes
+          : computeExpectedDailyWorkloadMinutes(colab);
+      const lunch = extractLunchTimesFromPonto(target);
+      const calc = computePontoDurations({
+        startTime: target.startTime,
+        endTime: realEnd,
+        pausas: target.pausas,
+        lunchStart: lunch.lunchStart,
+        lunchEnd: lunch.lunchEnd,
+        discountMinutes: discount,
+        expectedWorkloadMinutes: expectedMin,
+      });
 
+      const prevOvertime = target.status === 'em_andamento' ? 0 : (target.overtimeMinutes ?? 0);
       const updated: PontoRecord = {
         ...target,
         realEndTime: realEnd,
-        durationMinutes: finalDuration,
+        durationMinutes: calc.netDurationMinutes,
+        pauseDeductedMinutes: calc.pauseDeductedMinutes,
+        expectedWorkloadMinutes: expectedMin,
+        overtimeMinutes: calc.overtimeMinutes,
         discountMinutes: discount,
         discountReason: adjustments.discountReason || target.discountReason,
         adjustedBy: adjustments.adjustedBy,
@@ -4894,6 +5810,21 @@ export const SchoolStore = {
       existing[idx] = updated;
       state.pontos = existing;
       setStored('pontos', existing);
+
+      const delta = calc.overtimeMinutes - prevOvertime;
+      if (colab && delta !== 0) {
+        state.colaboradores = (state.colaboradores || []).map((c) =>
+          c.id === colab.id
+            ? {
+                ...c,
+                hourBankMinutes: (c.hourBankMinutes || 0) + delta,
+                hourBankUpdatedAt: new Date().toISOString(),
+              }
+            : c
+        );
+        setStored('colaboradores', state.colaboradores);
+      }
+
       this.addNotification({
         title: 'Ponto Ajustado pelo Gestor',
         message: `Ponto de ${target.colaboradorNome} ajustado por ${adjustments.adjustedBy}. Desconto: ${discount} min.`,
@@ -4902,6 +5833,197 @@ export const SchoolStore = {
       });
       notify();
     }
+  },
+
+  editPontoFullAdmin(
+    pontoId: string,
+    updates: {
+      date?: string;
+      startTime?: string;
+      lunchStart?: string;
+      lunchEnd?: string;
+      realEndTime?: string;
+      locationName?: string;
+      discountMinutes?: number;
+      discountReason?: string;
+      manualDurationMinutes?: number | null;
+      notes?: string;
+      adjustedBy: string;
+    }
+  ): PontoRecord | undefined {
+    const existing = [...(state.pontos || [])];
+    const idx = existing.findIndex((p) => p.id === pontoId);
+    if (idx < 0) return undefined;
+
+    const target = existing[idx];
+    const colab = (state.colaboradores || []).find((c) => c.id === target.colaboradorId);
+    const nextStart = updates.startTime || target.startTime;
+    const nextLunchStart = updates.lunchStart !== undefined ? updates.lunchStart || undefined : target.lunchStart;
+    const nextLunchEnd = updates.lunchEnd !== undefined ? updates.lunchEnd || undefined : target.lunchEnd;
+    const nextEnd = updates.realEndTime !== undefined ? updates.realEndTime || undefined : target.realEndTime;
+    const nextDiscount = updates.discountMinutes ?? target.discountMinutes ?? 0;
+    const expectedMin =
+      target.expectedWorkloadMinutes !== undefined
+        ? target.expectedWorkloadMinutes
+        : computeExpectedDailyWorkloadMinutes(colab);
+
+    // Sync Almoço pause entry if lunchStart/lunchEnd was edited
+    let nextPausas = [...(target.pausas || [])];
+    const lunchIdx = nextPausas.findIndex((pa) => pa.tipo === 'Almoço');
+    if (nextLunchStart || nextLunchEnd) {
+      let lunchDur = 0;
+      if (nextLunchStart && nextLunchEnd) {
+        const calcLunch = computePontoDurations({
+          startTime: nextLunchStart,
+          endTime: nextLunchEnd,
+          expectedWorkloadMinutes: 0,
+        });
+        lunchDur = calcLunch.grossMinutes;
+      }
+      const lunchObj: PontoPausa = {
+        id: lunchIdx >= 0 ? nextPausas[lunchIdx].id : `pausa-almoco-${Date.now()}`,
+        tipo: 'Almoço',
+        startTime: nextLunchStart || nextPausas[lunchIdx]?.startTime || '12:00',
+        endTime: nextLunchEnd,
+        durationMinutes: nextLunchEnd ? lunchDur : undefined,
+        motivo: lunchIdx >= 0 ? nextPausas[lunchIdx].motivo : 'Intervalo de almoço',
+      };
+      if (lunchIdx >= 0) nextPausas[lunchIdx] = lunchObj;
+      else nextPausas.push(lunchObj);
+    } else if (updates.lunchStart === '' && updates.lunchEnd === '' && lunchIdx >= 0) {
+      nextPausas = nextPausas.filter((_, i) => i !== lunchIdx);
+    }
+
+    const calc = computePontoDurations({
+      startTime: nextStart,
+      endTime: nextEnd,
+      pausas: nextPausas,
+      lunchStart: nextLunchStart,
+      lunchEnd: nextLunchEnd,
+      discountMinutes: nextDiscount,
+      expectedWorkloadMinutes: expectedMin,
+    });
+
+    const hasManualOverride =
+      updates.manualDurationMinutes !== undefined &&
+      updates.manualDurationMinutes !== null &&
+      Number.isFinite(updates.manualDurationMinutes) &&
+      updates.manualDurationMinutes >= 0;
+
+    const finalDuration = nextEnd
+      ? hasManualOverride
+        ? Math.round(updates.manualDurationMinutes!)
+        : calc.netDurationMinutes
+      : 0;
+    const finalOvertime = nextEnd ? finalDuration - expectedMin : 0;
+    const prevOvertime = target.status === 'em_andamento' ? 0 : (target.overtimeMinutes ?? 0);
+
+    const updated: PontoRecord = {
+      ...target,
+      date: updates.date || target.date,
+      startTime: nextStart,
+      lunchStart: nextLunchStart,
+      lunchEnd: nextLunchEnd,
+      realEndTime: nextEnd,
+      locationName: updates.locationName !== undefined ? updates.locationName : target.locationName,
+      pausas: nextPausas,
+      durationMinutes: finalDuration,
+      pauseDeductedMinutes: calc.pauseDeductedMinutes,
+      expectedWorkloadMinutes: expectedMin,
+      overtimeMinutes: nextEnd ? finalOvertime : undefined,
+      discountMinutes: nextDiscount,
+      discountReason: updates.discountReason !== undefined ? updates.discountReason : target.discountReason,
+      notes: updates.notes !== undefined ? updates.notes : target.notes,
+      adjustedBy: updates.adjustedBy,
+      adjustedAt: new Date().toISOString(),
+      status: nextEnd ? 'ajustado_gestor' : 'em_andamento',
+    };
+
+    existing[idx] = updated;
+    state.pontos = existing;
+    setStored('pontos', existing);
+
+    const delta = (nextEnd ? finalOvertime : 0) - prevOvertime;
+    if (colab && delta !== 0) {
+      state.colaboradores = (state.colaboradores || []).map((c) =>
+        c.id === colab.id
+          ? {
+              ...c,
+              hourBankMinutes: (c.hourBankMinutes || 0) + delta,
+              hourBankUpdatedAt: new Date().toISOString(),
+            }
+          : c
+      );
+      setStored('colaboradores', state.colaboradores);
+    }
+
+    notify();
+    return updated;
+  },
+
+  deletePonto(pontoId: string) {
+    const existing = state.pontos || [];
+    const target = existing.find((p) => p.id === pontoId);
+    if (!target) return;
+
+    trackDeletedId('pontos', pontoId);
+    state.pontos = existing.filter((p) => p.id !== pontoId);
+    setStored('pontos', state.pontos);
+
+    if (target.status !== 'em_andamento' && target.overtimeMinutes) {
+      const colab = (state.colaboradores || []).find((c) => c.id === target.colaboradorId);
+      if (colab) {
+        state.colaboradores = (state.colaboradores || []).map((c) =>
+          c.id === colab.id
+            ? {
+                ...c,
+                hourBankMinutes: (c.hourBankMinutes || 0) - (target.overtimeMinutes || 0),
+                hourBankUpdatedAt: new Date().toISOString(),
+              }
+            : c
+        );
+        setStored('colaboradores', state.colaboradores);
+      }
+    }
+
+    notify();
+  },
+
+  updateColaboradorHourBank(
+    colaboradorId: string,
+    hourBankMinutes: number,
+    options?: {
+      dailyWorkloadHours?: number;
+      notes?: string;
+      updatedBy?: string;
+    }
+  ) {
+    state.colaboradores = (state.colaboradores || []).map((c) =>
+      c.id === colaboradorId
+        ? {
+            ...c,
+            hourBankMinutes: Math.round(hourBankMinutes),
+            ...(options?.dailyWorkloadHours !== undefined
+              ? { dailyWorkloadHours: options.dailyWorkloadHours }
+              : {}),
+            hourBankUpdatedAt: new Date().toISOString(),
+            hourBankNotes: options?.notes ?? c.hourBankNotes,
+          }
+        : c
+    );
+    setStored('colaboradores', state.colaboradores);
+    const colab = state.colaboradores.find((c) => c.id === colaboradorId);
+    if (colab) {
+      this.addNotification({
+        title: 'Banco de Horas Atualizado',
+        message: `Saldo de Banco de Horas de ${colab.name} ajustado para ${formatSignedMinutesHM(
+          hourBankMinutes
+        )}${options?.updatedBy ? ` por ${options.updatedBy}` : ''}.`,
+        type: 'info',
+        link: '/rh',
+      });
+    }
+    notify();
   },
 
   addOcorrenciaRH(data: Omit<OcorrenciaRH, 'id'>): OcorrenciaRH {
@@ -4989,7 +6111,11 @@ export const SchoolStore = {
       };
       const p = existing[idx];
       const pausas = [...(p.pausas || []), novaPausa];
-      existing[idx] = { ...p, pausas };
+      existing[idx] = {
+        ...p,
+        pausas,
+        ...(tipo === 'Almoço' ? { lunchStart: p.lunchStart || timeStr } : {}),
+      };
       state.pontos = existing;
       setStored('pontos', existing);
       notify();
@@ -5005,11 +6131,15 @@ export const SchoolStore = {
       const p = existing[idx];
       const now = new Date();
       const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      let closedLunchEnd: string | undefined;
       const pausas = (p.pausas || []).map((pausa) => {
         if (pausa.id === pausaId && !pausa.endTime) {
           const [sH, sM] = pausa.startTime.split(':').map(Number);
           const [eH, eM] = timeStr.split(':').map(Number);
-          const dur = Math.max(0, (eH * 60 + eM) - (sH * 60 + sM));
+          const startMin = sH * 60 + sM;
+          const endMin = eH * 60 + eM;
+          const dur = endMin >= startMin ? endMin - startMin : 24 * 60 - startMin + endMin;
+          if (pausa.tipo === 'Almoço') closedLunchEnd = timeStr;
           return {
             ...pausa,
             endTime: timeStr,
@@ -5019,7 +6149,11 @@ export const SchoolStore = {
         return pausa;
       });
 
-      const updated = { ...p, pausas };
+      const updated: PontoRecord = {
+        ...p,
+        pausas,
+        ...(closedLunchEnd ? { lunchEnd: closedLunchEnd } : {}),
+      };
       existing[idx] = updated;
       state.pontos = existing;
       setStored('pontos', existing);
@@ -5034,29 +6168,57 @@ export const SchoolStore = {
     const idx = existing.findIndex((p) => p.id === pontoId);
     if (idx >= 0) {
       const p = existing[idx];
+      const colab = (state.colaboradores || []).find((c) => c.id === p.colaboradorId);
       const now = new Date();
       const endTime = realEndTime || `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-      const [sH, sM] = p.startTime.split(':').map(Number);
-      const [eH, eM] = endTime.split(':').map(Number);
-      let totalMin = Math.max(0, (eH * 60 + eM) - (sH * 60 + sM));
+      const expectedMin =
+        p.expectedWorkloadMinutes !== undefined
+          ? p.expectedWorkloadMinutes
+          : computeExpectedDailyWorkloadMinutes(colab);
+      const lunch = extractLunchTimesFromPonto(p);
 
-      // Descontar tempo de pausas não remuneradas (ex: almoço)
-      const pausasDuration = (p.pausas || []).reduce((acc, pausa) => {
-        return acc + (pausa.durationMinutes || 0);
-      }, 0);
+      const calc = computePontoDurations({
+        startTime: p.startTime,
+        endTime,
+        pausas: p.pausas,
+        lunchStart: lunch.lunchStart,
+        lunchEnd: lunch.lunchEnd,
+        discountMinutes: p.discountMinutes || 0,
+        expectedWorkloadMinutes: expectedMin,
+      });
 
-      const netDuration = Math.max(0, totalMin - (p.discountMinutes || 0));
+      const prevOvertime = p.status === 'em_andamento' ? 0 : (p.overtimeMinutes ?? 0);
 
       const updated: PontoRecord = {
         ...p,
+        ...(lunch.lunchStart ? { lunchStart: lunch.lunchStart } : {}),
+        ...(lunch.lunchEnd ? { lunchEnd: lunch.lunchEnd } : {}),
         realEndTime: endTime,
-        durationMinutes: netDuration,
+        durationMinutes: calc.netDurationMinutes,
+        pauseDeductedMinutes: calc.pauseDeductedMinutes,
+        expectedWorkloadMinutes: expectedMin,
+        overtimeMinutes: calc.overtimeMinutes,
         status: p.status === 'ajustado_gestor' ? 'ajustado_gestor' : 'finalizado',
         notes: notes !== undefined ? notes : p.notes,
       };
       existing[idx] = updated;
       state.pontos = existing;
       setStored('pontos', existing);
+
+      const delta = calc.overtimeMinutes - prevOvertime;
+      if (colab && delta !== 0) {
+        state.colaboradores = (state.colaboradores || []).map((c) =>
+          c.id === colab.id
+            ? {
+                ...c,
+                hourBankMinutes: (c.hourBankMinutes || 0) + delta,
+                hourBankUpdatedAt: new Date().toISOString(),
+              }
+            : c
+        );
+        setStored('colaboradores', state.colaboradores);
+      }
+
       notify();
       return updated;
     }
@@ -5124,23 +6286,36 @@ export const SchoolStore = {
               p.date === current.date
           );
 
-      const calcDuration = (s: string, e: string, disc = 0) => {
-        if (!s || !e) return 0;
-        const [sH, sM] = s.split(':').map(Number);
-        const [eH, eM] = e.split(':').map(Number);
-        return Math.max(0, eH * 60 + eM - (sH * 60 + sM) - disc);
-      };
+      const colab = (state.colaboradores || []).find((c) => c.id === current.colaboradorId);
+      const expectedMin = computeExpectedDailyWorkloadMinutes(colab);
+      let hourBankDelta = 0;
 
       if (targetIdx >= 0) {
         const target = existingPontos[targetIdx];
         const finalStart = options?.approvedStartTime || current.requestedStartTime || target.startTime;
         const finalEnd = end || target.realEndTime || target.expectedEndTime || finalStart;
         const disc = options?.discountMinutes ?? target.discountMinutes ?? 0;
+        const lunch = extractLunchTimesFromPonto(target);
+        const calc = computePontoDurations({
+          startTime: finalStart,
+          endTime: finalEnd,
+          pausas: target.pausas,
+          lunchStart: lunch.lunchStart,
+          lunchEnd: lunch.lunchEnd,
+          discountMinutes: disc,
+          expectedWorkloadMinutes: expectedMin,
+        });
+        const prevOvertime = target.status === 'em_andamento' ? 0 : (target.overtimeMinutes ?? 0);
+        hourBankDelta = calc.overtimeMinutes - prevOvertime;
+
         existingPontos[targetIdx] = {
           ...target,
           startTime: finalStart,
           realEndTime: finalEnd,
-          durationMinutes: calcDuration(finalStart, finalEnd, disc),
+          durationMinutes: calc.netDurationMinutes,
+          pauseDeductedMinutes: calc.pauseDeductedMinutes,
+          expectedWorkloadMinutes: expectedMin,
+          overtimeMinutes: calc.overtimeMinutes,
           discountMinutes: disc,
           status: 'ajustado_gestor',
           adjustedBy: reviewerName,
@@ -5152,6 +6327,16 @@ export const SchoolStore = {
       } else {
         const finalEnd = end || undefined;
         const disc = options?.discountMinutes || 0;
+        const calc = finalEnd
+          ? computePontoDurations({
+              startTime: start,
+              endTime: finalEnd,
+              discountMinutes: disc,
+              expectedWorkloadMinutes: expectedMin,
+            })
+          : null;
+        hourBankDelta = calc ? calc.overtimeMinutes : 0;
+
         const newPonto: PontoRecord = {
           id: `ponto-adj-${Date.now()}`,
           colaboradorId: current.colaboradorId,
@@ -5161,7 +6346,10 @@ export const SchoolStore = {
           startTime: start,
           expectedEndTime: finalEnd || '18:00',
           realEndTime: finalEnd,
-          durationMinutes: finalEnd ? calcDuration(start, finalEnd, disc) : 0,
+          durationMinutes: calc ? calc.netDurationMinutes : 0,
+          pauseDeductedMinutes: calc ? calc.pauseDeductedMinutes : 0,
+          expectedWorkloadMinutes: expectedMin,
+          ...(calc ? { overtimeMinutes: calc.overtimeMinutes } : {}),
           status: 'ajustado_gestor',
           discountMinutes: disc,
           adjustedBy: reviewerName,
@@ -5176,6 +6364,19 @@ export const SchoolStore = {
       }
       state.pontos = existingPontos;
       setStored('pontos', existingPontos);
+
+      if (colab && hourBankDelta !== 0) {
+        state.colaboradores = (state.colaboradores || []).map((c) =>
+          c.id === colab.id
+            ? {
+                ...c,
+                hourBankMinutes: (c.hourBankMinutes || 0) + hourBankDelta,
+                hourBankUpdatedAt: nowIso,
+              }
+            : c
+        );
+        setStored('colaboradores', state.colaboradores);
+      }
     }
 
     this.addNotification({
@@ -5187,6 +6388,97 @@ export const SchoolStore = {
 
     notify();
     return updatedReq;
+  },
+
+  // Documentos / Holerites do Colaborador & Assinatura Digital em PDF
+  addEmployeeDocument(docData: Omit<EmployeeDocumentRecord, 'id'>): EmployeeDocumentRecord {
+    const newDoc: EmployeeDocumentRecord = {
+      ...docData,
+      id: `rhdoc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    };
+    state.rhDocuments = [newDoc, ...(state.rhDocuments || [])];
+    setStored('rhDocuments', state.rhDocuments);
+    this.addNotification({
+      title: 'Novo Documento / Holerite Disponível',
+      message: `${docData.category} "${docData.title}" enviado para ${docData.colaboradorNome}.`,
+      type: 'info',
+      link: '/ponto',
+    });
+    notify();
+    return newDoc;
+  },
+
+  markEmployeeDocumentViewed(docId: string) {
+    const nowIso = new Date().toISOString();
+    let changed = false;
+    state.rhDocuments = (state.rhDocuments || []).map((doc) => {
+      if (doc.id !== docId) return doc;
+      if (doc.status === 'Pendente') {
+        changed = true;
+        return {
+          ...doc,
+          status: 'Visualizado',
+          viewedAt: doc.viewedAt || nowIso,
+        };
+      }
+      return doc;
+    });
+    if (changed) {
+      setStored('rhDocuments', state.rhDocuments);
+      notify();
+    }
+  },
+
+  signEmployeeDocument(
+    docId: string,
+    payload: {
+      signedByName: string;
+      signedAt?: string;
+      signedFileName: string;
+      signedFileUrl: string;
+      signedDownloadUrl?: string;
+      signedDriveFileId?: string;
+      signatureDataUrl: string;
+      signatureHash: string;
+    }
+  ): EmployeeDocumentRecord | undefined {
+    const nowIso = payload.signedAt || new Date().toISOString();
+    let updatedDoc: EmployeeDocumentRecord | undefined;
+    state.rhDocuments = (state.rhDocuments || []).map((doc) => {
+      if (doc.id !== docId) return doc;
+      updatedDoc = {
+        ...doc,
+        status: 'Assinado',
+        viewedAt: doc.viewedAt || nowIso,
+        signedAt: nowIso,
+        signedByName: payload.signedByName,
+        signedFileName: payload.signedFileName,
+        signedFileUrl: payload.signedFileUrl,
+        signedDownloadUrl: payload.signedDownloadUrl,
+        signedDriveFileId: payload.signedDriveFileId,
+        signatureDataUrl: payload.signatureDataUrl,
+        signatureHash: payload.signatureHash,
+      };
+      return updatedDoc;
+    });
+    if (updatedDoc) {
+      setStored('rhDocuments', state.rhDocuments);
+      this.addNotification({
+        title: 'Documento Assinado pelo Colaborador',
+        message: `${payload.signedByName} assinou digitalmente "${updatedDoc.title}".`,
+        type: 'success',
+        link: '/rh',
+      });
+      notify();
+    }
+    return updatedDoc;
+  },
+
+  deleteEmployeeDocument(docId: string) {
+    trackDeletedId('rhDocuments', docId);
+    state.rhDocuments = (state.rhDocuments || []).filter((d) => d.id !== docId);
+    setStored('rhDocuments', state.rhDocuments);
+    notify();
   },
 };
 
@@ -5254,6 +6546,13 @@ async function hydrateFromLocalFolderAndIndexedDB(): Promise<void> {
           state.teachers = teacherSync.teachers;
           void saveCollectionToIndexedDB('colaboradores', state.colaboradores);
           void saveCollectionToIndexedDB('teachers', state.teachers);
+        }
+        const classSync = reconcileStudentClassEnrollmentsInMemory(state.students, state.classes);
+        if (classSync.changed) {
+          state.students = classSync.students;
+          state.classes = classSync.classes;
+          if (classSync.studentsChanged) void saveCollectionToIndexedDB('students', state.students);
+          if (classSync.classesChanged) void saveCollectionToIndexedDB('classes', state.classes);
         }
         notify();
       }
@@ -5330,6 +6629,24 @@ export function useSchoolStore() {
       }
     ) => SchoolStore.createOfficialContractForStudent(student, opts),
     updateStudent: (id: string, s: Partial<Student>) => SchoolStore.updateStudent(id, s),
+    transferStudentClass: (params: {
+      studentId: string;
+      toClassId: string;
+      reason?: string;
+      updateCourseFromClass?: boolean;
+      updateOpenBillets?: boolean;
+    }) => SchoolStore.transferStudentClass(params),
+    suspendStudent: (params: { studentId: string; reason?: string }) =>
+      SchoolStore.suspendStudent(params),
+    reactivateStudent: (params: { studentId: string; reason?: string }) =>
+      SchoolStore.reactivateStudent(params),
+    cancelStudentEnrollment: (params: {
+      studentId: string;
+      reason: string;
+      notes?: string;
+      billetAction?: 'cancel_all_open' | 'cancel_future_only' | 'keep_all';
+      cancelContracts?: boolean;
+    }) => SchoolStore.cancelStudentEnrollment(params),
     deleteStudent: (id: string) => SchoolStore.deleteStudent(id),
     addClass: (c: Omit<ClassItem, 'id' | 'enrolledStudentIds'>) => SchoolStore.addClass(c),
     updateClass: (id: string, c: Partial<ClassItem>) => SchoolStore.updateClass(id, c),
@@ -5363,8 +6680,15 @@ export function useSchoolStore() {
       contaId?: string
     ) => SchoolStore.postMonthlyPayrollToFinance(monthRef, totalAmount, description, contaId),
     saveAttendance: (r: Omit<AttendanceRecord, 'id'>) => SchoolStore.saveAttendance(r),
-    saveGrade: (g: Omit<GradeRecord, 'id' | 'finalAverage' | 'status'>) => SchoolStore.saveGrade(g),
+    saveGrade: (g: Omit<GradeRecord, 'id' | 'finalAverage' | 'status'> & { id?: string }) =>
+      SchoolStore.saveGrade(g),
+    deleteGrade: (id: string) => SchoolStore.deleteGrade(id),
     addLessonLog: (l: Omit<LessonLog, 'id'>) => SchoolStore.addLessonLog(l),
+    updateLessonLog: (id: string, u: Partial<LessonLog>) => SchoolStore.updateLessonLog(id, u),
+    deleteLessonLog: (id: string) => SchoolStore.deleteLessonLog(id),
+    saveTeacherDiaryClosing: (doc: Omit<TeacherDiaryClosingDocument, 'id'> & { id?: string }) =>
+      SchoolStore.saveTeacherDiaryClosing(doc),
+    deleteTeacherDiaryClosing: (id: string) => SchoolStore.deleteTeacherDiaryClosing(id),
     addStudyMaterial: (m: Omit<StudyMaterial, 'id' | 'uploadDate'>) => SchoolStore.addStudyMaterial(m),
     deleteStudyMaterial: (id: string) => SchoolStore.deleteStudyMaterial(id),
     addAnnouncement: (a: Omit<SchoolAnnouncement, 'id' | 'date'>) => SchoolStore.addAnnouncement(a),
@@ -5430,6 +6754,8 @@ export function useSchoolStore() {
     deleteDefaultWitness: (id: string) => SchoolStore.deleteDefaultWitness(id),
     randomizeDefaultWitnesses: () => SchoolStore.randomizeDefaultWitnesses(),
     saveContract: (contract: Contract) => SchoolStore.saveContract(contract),
+    updateContractDetails: (contractId: string, updates: Partial<Contract>) =>
+      SchoolStore.updateContractDetails(contractId, updates),
     updateContractWitnesses: (
       contractId: string,
       selectedWitnessIds: string[],
@@ -5453,7 +6779,8 @@ export function useSchoolStore() {
     saveGuieSignAudit: (entry: GuieSignAuditEntry) => SchoolStore.saveGuieSignAudit(entry),
     signContractClient: (contractId: string, sig: string, name: string) => SchoolStore.signContractClient(contractId, sig, name),
     signContractSchool: (contractId: string, sig: string, name: string) => SchoolStore.signContractSchool(contractId, sig, name),
-    cancelContract: (contractId: string) => SchoolStore.cancelContract(contractId),
+    cancelContract: (contractId: string, options?: { allowRescindSigned?: boolean; reason?: string }) =>
+      SchoolStore.cancelContract(contractId, options),
     saveMetaFinanceira: (meta: MetaFinanceira) => SchoolStore.saveMetaFinanceira(meta),
     addEvent: (e: Omit<SchoolCalendarEvent, 'id'>) => SchoolStore.addEvent(e),
     updateEvent: (id: string, u: Partial<SchoolCalendarEvent>) => SchoolStore.updateEvent(id, u),
@@ -5483,6 +6810,45 @@ export function useSchoolStore() {
         notes?: string;
       }
     ) => SchoolStore.ajustarPontoGestor(pontoId, adjustments),
+    editPontoFullAdmin: (
+      pontoId: string,
+      updates: {
+        date?: string;
+        startTime?: string;
+        lunchStart?: string;
+        lunchEnd?: string;
+        realEndTime?: string;
+        locationName?: string;
+        discountMinutes?: number;
+        discountReason?: string;
+        manualDurationMinutes?: number | null;
+        notes?: string;
+        adjustedBy: string;
+      }
+    ) => SchoolStore.editPontoFullAdmin(pontoId, updates),
+    deletePonto: (pontoId: string) => SchoolStore.deletePonto(pontoId),
+    updateColaboradorHourBank: (
+      colaboradorId: string,
+      hourBankMinutes: number,
+      options?: { dailyWorkloadHours?: number; notes?: string; updatedBy?: string }
+    ) => SchoolStore.updateColaboradorHourBank(colaboradorId, hourBankMinutes, options),
+    addEmployeeDocument: (docData: Omit<EmployeeDocumentRecord, 'id'>) =>
+      SchoolStore.addEmployeeDocument(docData),
+    markEmployeeDocumentViewed: (docId: string) => SchoolStore.markEmployeeDocumentViewed(docId),
+    signEmployeeDocument: (
+      docId: string,
+      payload: {
+        signedByName: string;
+        signedAt?: string;
+        signedFileName: string;
+        signedFileUrl: string;
+        signedDownloadUrl?: string;
+        signedDriveFileId?: string;
+        signatureDataUrl: string;
+        signatureHash: string;
+      }
+    ) => SchoolStore.signEmployeeDocument(docId, payload),
+    deleteEmployeeDocument: (docId: string) => SchoolStore.deleteEmployeeDocument(docId),
     addOcorrenciaRH: (o: Omit<OcorrenciaRH, 'id'>) => SchoolStore.addOcorrenciaRH(o),
     updateOcorrenciaRH: (id: string, u: Partial<OcorrenciaRH>) => SchoolStore.updateOcorrenciaRH(id, u),
     deleteOcorrenciaRH: (id: string) => SchoolStore.deleteOcorrenciaRH(id),
