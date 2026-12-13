@@ -1,29 +1,43 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import {
+  forwardToGoogleAppsScript,
+  resolveEffectiveServerConfig,
+  validateGasUrl,
+} from './_driveUtils.js';
 
 export const SESSION_COOKIE_NAME = 'learnup_session';
 export const SESSION_HEADER_NAME = 'x-guie-session';
+export const SESSION_SECRET_CRED_KEY = '__session_signing_secret_v1';
 
-const SECRET_FILE_CANDIDATES = [
-  path.resolve(process.cwd(), '.data', '.session_secret'),
-  path.resolve('/tmp', '.guie_data', '.session_secret'),
-];
+const PERSISTENT_DISK_SECRET_FILE = path.resolve(process.cwd(), '.data', '.session_secret');
+const TMP_SECRET_FILE = path.resolve('/tmp', '.guie_data', '.session_secret');
+const SECRET_FILE_CANDIDATES = [PERSISTENT_DISK_SECRET_FILE, TMP_SECRET_FILE];
 
 const g = globalThis;
 if (!g.__guieRateLimitBuckets) {
   g.__guieRateLimitBuckets = new Map();
 }
 
-function loadOrCreatePersistentSecret() {
-  if (g.__learnupAuthSecret) return String(g.__learnupAuthSecret);
-
+function writeSecretToFiles(secret) {
   for (const filePath of SECRET_FILE_CANDIDATES) {
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(filePath, secret, { encoding: 'utf8', mode: 0o600 });
+      break;
+    } catch {
+      // Serverless read-only filesystem: try next candidate
+    }
+  }
+}
+
+function readSecretFromFiles(candidates = SECRET_FILE_CANDIDATES) {
+  for (const filePath of candidates) {
     try {
       if (fs.existsSync(filePath)) {
         const stored = fs.readFileSync(filePath, 'utf8').trim();
         if (stored.length >= 32) {
-          g.__learnupAuthSecret = stored;
           return stored;
         }
       }
@@ -31,18 +45,20 @@ function loadOrCreatePersistentSecret() {
       // Try next candidate
     }
   }
+  return '';
+}
 
-  const fresh = crypto.randomBytes(32).toString('hex');
-  for (const filePath of SECRET_FILE_CANDIDATES) {
-    try {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(filePath, fresh, { encoding: 'utf8', mode: 0o600 });
-      break;
-    } catch {
-      // Serverless read-only filesystem: try next candidate
-    }
+function loadOrCreatePersistentSecret() {
+  if (g.__learnupAuthSecret) return String(g.__learnupAuthSecret);
+
+  const fromFiles = readSecretFromFiles();
+  if (fromFiles) {
+    g.__learnupAuthSecret = fromFiles;
+    return fromFiles;
   }
 
+  const fresh = crypto.randomBytes(32).toString('hex');
+  writeSecretToFiles(fresh);
   g.__learnupAuthSecret = fresh;
   return fresh;
 }
@@ -53,6 +69,96 @@ export function getSessionSigningKey() {
     process.env.DRIVE_API_SECRET ||
     loadOrCreatePersistentSecret()
   );
+}
+
+/**
+ * Garante em ambientes serverless (Vercel/Cloud Run) sem SESSION_SECRET configurado
+ * que todos os workers/instâncias compartilhem a mesma chave de assinatura via store privado do servidor.
+ */
+export async function ensurePersistentSessionSigningKey(candidateTargetUrl) {
+  const envKey = process.env.SESSION_SECRET || process.env.DRIVE_API_SECRET;
+  if (envKey) return envKey;
+
+  const effective = resolveEffectiveServerConfig();
+  let driveUrl = effective.webappUrl || '';
+  if (!driveUrl && candidateTargetUrl) {
+    const check = validateGasUrl(String(candidateTargetUrl));
+    if (check.valid) driveUrl = check.normalizedUrl;
+  }
+
+  if (!driveUrl) {
+    return getSessionSigningKey();
+  }
+
+  if (g.__learnupAuthSecret && g.__learnupAuthSecretSyncedUrl === driveUrl) {
+    return String(g.__learnupAuthSecret);
+  }
+
+  // Se já existe em disco permanente (.data) E já há segredo em memória, evita roundtrip desnecessário
+  const diskSecret = readSecretFromFiles([PERSISTENT_DISK_SECRET_FILE]);
+  if (diskSecret && g.__learnupAuthSecretSyncedUrl) {
+    g.__learnupAuthSecret = diskSecret;
+    return diskSecret;
+  }
+
+  const now = Date.now();
+  if (
+    g.__learnupAuthSecretLastCloudAttempt &&
+    now - Number(g.__learnupAuthSecretLastCloudAttempt) < 60000 &&
+    g.__learnupAuthSecret
+  ) {
+    return String(g.__learnupAuthSecret);
+  }
+
+  if (g.__learnupAuthSecretPromise) {
+    return g.__learnupAuthSecretPromise;
+  }
+
+  g.__learnupAuthSecretLastCloudAttempt = now;
+  g.__learnupAuthSecretPromise = (async () => {
+    try {
+      const credRes = await forwardToGoogleAppsScript({
+        targetUrl: driveUrl,
+        action: 'get_credentials',
+      });
+      if (credRes.status === 200 && credRes.body && typeof credRes.body === 'object') {
+        const creds =
+          credRes.body.credentials && typeof credRes.body.credentials === 'object'
+            ? { ...credRes.body.credentials }
+            : {};
+        const cloudSecret =
+          typeof creds[SESSION_SECRET_CRED_KEY] === 'string'
+            ? creds[SESSION_SECRET_CRED_KEY].trim()
+            : '';
+
+        if (cloudSecret.length >= 32) {
+          g.__learnupAuthSecret = cloudSecret;
+          g.__learnupAuthSecretSyncedUrl = driveUrl;
+          writeSecretToFiles(cloudSecret);
+          return cloudSecret;
+        }
+
+        const localKey = diskSecret || readSecretFromFiles() || loadOrCreatePersistentSecret();
+        creds[SESSION_SECRET_CRED_KEY] = localKey;
+        await forwardToGoogleAppsScript({
+          targetUrl: driveUrl,
+          action: 'save_credentials',
+          data: creds,
+        }).catch(() => {});
+        g.__learnupAuthSecret = localKey;
+        g.__learnupAuthSecretSyncedUrl = driveUrl;
+        writeSecretToFiles(localKey);
+        return localKey;
+      }
+    } catch {
+      // Fallback para chave local em disco/memória
+    } finally {
+      g.__learnupAuthSecretPromise = null;
+    }
+    return getSessionSigningKey();
+  })();
+
+  return g.__learnupAuthSecretPromise;
 }
 
 export function timingSafeEqualStr(a, b) {

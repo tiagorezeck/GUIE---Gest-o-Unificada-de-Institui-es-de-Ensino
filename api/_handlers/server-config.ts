@@ -9,6 +9,7 @@ import {
 import {
   applySameOriginCors,
   checkRateLimit,
+  ensurePersistentSessionSigningKey,
   getClientIpAddress,
   verifyRequestSession,
 } from '../_sessionUtils.js';
@@ -56,6 +57,9 @@ export default async function handler(req: any, res: any) {
 
     try {
       const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
+      await ensurePersistentSessionSigningKey(
+        typeof body.webappUrl === 'string' ? body.webappUrl : undefined
+      );
       const session = verifyRequestSession(req);
       const effective = resolveEffectiveServerConfig();
       const isAlreadyConfigured = Boolean(effective.webappUrl);

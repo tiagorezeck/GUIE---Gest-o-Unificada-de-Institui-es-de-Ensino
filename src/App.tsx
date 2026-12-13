@@ -48,7 +48,10 @@ import {
   logoutSession,
 } from './services/authService';
 import { getEffectiveDriveUrl } from './services/driveDatabase';
-import { subscribeSessionExpired } from './services/sessionToken';
+import {
+  subscribeSessionExpired,
+  tryRenewSessionTokenDetailed,
+} from './services/sessionToken';
 import { isSchoolManagerRole, ROLE_DISPLAY_LABELS } from './components/shared/UserAvatar';
 import {
   applyDynamicPortalManifest,
@@ -346,6 +349,55 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  // Auto-save completo (local + nuvem) ao sair/minimizar/fechar o PWA + renovação contínua silenciosa da sessão
+  useEffect(() => {
+    if (!sessionUser || store.isDemoMode) return;
+
+    let lastKeepaliveAt = Date.now();
+    const keepSessionAlive = () => {
+      const now = Date.now();
+      if (now - lastKeepaliveAt < 2 * 60 * 1000) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      lastKeepaliveAt = now;
+      void tryRenewSessionTokenDetailed(getEffectiveDriveUrl());
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void store.saveAllNow({ reason: 'hide', keepalive: true, forceCloud: true });
+      } else if (document.visibilityState === 'visible') {
+        keepSessionAlive();
+      }
+    };
+
+    const handlePageHide = () => {
+      void store.saveAllNow({ reason: 'exit', keepalive: true, forceCloud: true });
+    };
+
+    const handleBeforeUnload = () => {
+      void store.saveAllNow({ reason: 'exit', keepalive: true });
+    };
+
+    const keepaliveInterval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        keepSessionAlive();
+      }
+    }, 10 * 60 * 1000);
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    document.addEventListener('freeze', handlePageHide as EventListener);
+
+    return () => {
+      window.clearInterval(keepaliveInterval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      document.removeEventListener('freeze', handlePageHide as EventListener);
+    };
+  }, [sessionUser?.id, store.isDemoMode]);
+
   useEffect(() => {
     if (!sessionUser) return;
     const allowed = getEffectiveAllowedRoutes(
@@ -388,6 +440,14 @@ export default function App() {
       setSessionUser(null);
       navigate('/');
       return;
+    }
+    try {
+      await Promise.race([
+        store.saveAllNow({ reason: 'logout', forceCloud: true }),
+        new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+      ]);
+    } catch {
+      // prossegue com logout mesmo se nuvem estiver indisponível (backup local já salvo)
     }
     store.resetBootstrapLock();
     setOnboardingOpen(false);

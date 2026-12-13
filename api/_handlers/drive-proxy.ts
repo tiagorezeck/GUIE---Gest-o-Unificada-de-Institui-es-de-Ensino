@@ -4,6 +4,7 @@ import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from '../_dri
 import {
   applySameOriginCors,
   checkRateLimit,
+  ensurePersistentSessionSigningKey,
   getClientIpAddress,
   verifyRequestSession,
 } from '../_sessionUtils.js';
@@ -111,20 +112,24 @@ export default async function handler(req: any, res: any) {
     });
   }
 
-  const session = verifyRequestSession(req);
-  if (!session) {
-    return res.status(401).json({
-      status: 'unauthorized',
-      code: 'SESSION_EXPIRED',
-      message: 'Sua sessão expirou. Faça login novamente para sincronizar ou acessar os dados da escola.',
-    });
-  }
-
   try {
     const query = req.query || {};
     const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
     const merged = { ...query, ...body };
     const requestedAction = String(merged.action || '').trim();
+
+    await ensurePersistentSessionSigningKey(
+      typeof merged.targetUrl === 'string' ? merged.targetUrl : undefined
+    );
+
+    const session = verifyRequestSession(req);
+    if (!session) {
+      return res.status(401).json({
+        status: 'unauthorized',
+        code: 'SESSION_EXPIRED',
+        message: 'Sua sessão expirou. Faça login novamente para sincronizar ou acessar os dados da escola.',
+      });
+    }
 
     if (SERVER_ONLY_ACTIONS.has(requestedAction)) {
       return res.status(403).json({

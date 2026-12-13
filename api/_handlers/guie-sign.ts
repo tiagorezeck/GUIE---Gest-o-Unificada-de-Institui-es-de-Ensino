@@ -6,6 +6,7 @@ import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from '../_dri
 import {
   applySameOriginCors,
   checkRateLimit,
+  ensurePersistentSessionSigningKey,
   getClientIpAddress,
   verifyRequestSession,
   type VerifiedSessionClaims,
@@ -1040,6 +1041,7 @@ export default async function handler(req: any, res: any) {
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
   const action = String(req.query?.action || body?.action || '').trim();
   const payload = req.method === 'GET' ? req.query : body;
+  await ensurePersistentSessionSigningKey();
   const session = verifyRequestSession(req);
 
   try {

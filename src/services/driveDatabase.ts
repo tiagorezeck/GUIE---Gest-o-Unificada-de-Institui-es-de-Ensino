@@ -2,7 +2,7 @@ import { GLOBAL_GAS_CONFIG } from '../config/gasConfig';
 import {
   buildAuthHeaders,
   notifySessionExpired,
-  tryRenewSessionToken,
+  tryRenewSessionTokenDetailed,
 } from './sessionToken';
 
 async function fetchJsonWithSessionRetry(
@@ -35,11 +35,13 @@ async function fetchJsonWithSessionRetry(
   let attempt = await exec();
 
   if (checkExpired(attempt)) {
-    const renewed = await tryRenewSessionToken(getEffectiveDriveUrl());
-    if (renewed) {
+    const renewStatus = await tryRenewSessionTokenDetailed(getEffectiveDriveUrl());
+    if (renewStatus === 'renewed') {
       attempt = await exec();
-    }
-    if (checkExpired(attempt)) {
+      if (checkExpired(attempt)) {
+        notifySessionExpired(attempt.json?.message);
+      }
+    } else if (renewStatus === 'unauthorized') {
       notifySessionExpired(attempt.json?.message);
     }
   }
@@ -407,6 +409,7 @@ export const executeDriveRequest = async (payload: {
   fileName?: string;
   nocache?: boolean;
   extra?: Record<string, any>;
+  keepalive?: boolean;
 }) => {
   const effectiveUrl = normalizeGasUrl(payload.targetUrl || getEffectiveDriveUrl());
   if (!effectiveUrl) {
@@ -431,10 +434,18 @@ export const executeDriveRequest = async (payload: {
     nocache: payload.nocache,
   });
 
+  // Navegadores impõem limite de 64 KB em requisições fetch com keepalive: true
+  const bodyBytes =
+    typeof TextEncoder !== 'undefined'
+      ? new TextEncoder().encode(requestBody).length
+      : requestBody.length;
+  const canUseKeepalive = Boolean(payload.keepalive) && bodyBytes <= 60 * 1024;
+
   const { res, rawText, json: data } = await fetchJsonWithSessionRetry('/api/drive-proxy', () => ({
     method: 'POST',
     headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     credentials: 'include',
+    ...(canUseKeepalive ? { keepalive: true } : {}),
     body: requestBody,
   }));
 
@@ -475,12 +486,18 @@ export const testDriveConnection = async (url?: string, token?: string) => {
 };
 
 // 2. Sincronizar / Salvar no Google Drive e Sheets
-export const pushToGoogleDrive = async (url: string | undefined, dbData: any, token?: string) => {
+export const pushToGoogleDrive = async (
+  url: string | undefined,
+  dbData: any,
+  token?: string,
+  options?: { keepalive?: boolean }
+) => {
   const res = await executeDriveRequest({
     targetUrl: url,
     action: 'save',
     data: dbData,
     apiToken: token,
+    keepalive: options?.keepalive,
   });
 
   saveDriveConfig({

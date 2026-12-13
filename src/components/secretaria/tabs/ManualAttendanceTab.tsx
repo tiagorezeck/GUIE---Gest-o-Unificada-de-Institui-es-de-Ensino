@@ -212,7 +212,7 @@ export const ManualAttendanceTab: React.FC<Props> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-start lg:justify-end gap-2 shrink-0">
             {headerAction}
             {Object.keys(customDatesByClass).length > 0 && (
               <button
@@ -247,27 +247,27 @@ export const ManualAttendanceTab: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Filtros */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-100 text-xs">
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1">
-              <Calendar className="w-3.5 h-3.5 text-indigo-600" />
-              <span>Mês da Lista</span>
+        {/* Filtros responsivos sem sobreposição */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 xl:grid-cols-12 gap-3 pt-2 border-t border-slate-100 text-xs">
+          <div className="min-w-0 sm:col-span-1 lg:col-span-2 xl:col-span-2">
+            <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1 truncate">
+              <Calendar className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <span className="truncate">Mês da Lista</span>
             </label>
             <input
               type="month"
               value={monthRef}
               onChange={(e) => setMonthRef(e.target.value || new Date().toISOString().slice(0, 7))}
-              className="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full min-w-0 border border-slate-300 rounded-xl px-3 py-2 bg-white font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
 
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Filtrar por Dia</label>
+          <div className="min-w-0 sm:col-span-1 lg:col-span-2 xl:col-span-2">
+            <label className="block font-semibold text-slate-700 mb-1 truncate">Filtrar por Dia</label>
             <select
               value={selectedWeekdayFilter}
               onChange={(e) => setSelectedWeekdayFilter(e.target.value)}
-              className="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white font-medium outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full min-w-0 border border-slate-300 rounded-xl px-3 py-2 bg-white font-medium outline-none focus:ring-2 focus:ring-indigo-500 truncate"
             >
               <option value="all">Todos os dias da semana</option>
               {WEEKDAY_SHORT_NAMES.map((shortLabel, idx) => (
@@ -278,12 +278,12 @@ export const ManualAttendanceTab: React.FC<Props> = ({
             </select>
           </div>
 
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Filtrar Turma</label>
+          <div className="min-w-0 sm:col-span-2 lg:col-span-2 xl:col-span-3">
+            <label className="block font-semibold text-slate-700 mb-1 truncate">Filtrar Turma</label>
             <select
               value={selectedClassFilter}
               onChange={(e) => setSelectedClassFilter(e.target.value)}
-              className="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white font-medium outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full min-w-0 border border-slate-300 rounded-xl px-3 py-2 bg-white font-medium outline-none focus:ring-2 focus:ring-indigo-500 truncate"
             >
               <option value="all">Todas as turmas ({classes.length})</option>
               {sortedClasses.map((cls) => (
@@ -295,13 +295,13 @@ export const ManualAttendanceTab: React.FC<Props> = ({
             </select>
           </div>
 
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Linhas Mín. / Cabeçalho</label>
-            <div className="flex gap-1.5">
+          <div className="min-w-0 sm:col-span-1 lg:col-span-3 xl:col-span-3">
+            <label className="block font-semibold text-slate-700 mb-1 truncate">Linhas Mín. / Cabeçalho</label>
+            <div className="grid grid-cols-2 gap-1.5 min-w-0">
               <select
                 value={minRows}
                 onChange={(e) => setMinRows(Number(e.target.value))}
-                className="flex-1 border border-slate-300 rounded-xl px-2.5 py-2 bg-white font-medium outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-w-0 border border-slate-300 rounded-xl px-2.5 py-2 bg-white font-medium outline-none focus:ring-2 focus:ring-indigo-500 truncate"
                 title="Quantidade mínima de linhas numeradas por folha"
               >
                 <option value={15}>Mín. 15 linhas</option>
@@ -312,7 +312,7 @@ export const ManualAttendanceTab: React.FC<Props> = ({
               <select
                 value={studentColumnLabel}
                 onChange={(e) => setStudentColumnLabel(e.target.value as 'Aluno' | 'Usuário')}
-                className="border border-slate-300 rounded-xl px-2 py-2 bg-white font-medium outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-w-0 border border-slate-300 rounded-xl px-2.5 py-2 bg-white font-medium outline-none focus:ring-2 focus:ring-indigo-500 truncate"
                 title="Título da coluna de nomes"
               >
                 <option value="Aluno">Coluna: Aluno</option>
@@ -321,16 +321,16 @@ export const ManualAttendanceTab: React.FC<Props> = ({
             </div>
           </div>
 
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Buscar Turma ou Aluno</label>
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+          <div className="min-w-0 sm:col-span-1 lg:col-span-3 xl:col-span-2">
+            <label className="block font-semibold text-slate-700 mb-1 truncate">Buscar Turma ou Aluno</label>
+            <div className="relative min-w-0">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 placeholder="Ex: PF01, Maria..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-8 pr-3 py-2 border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-w-0 pl-8 pr-3 py-2 border border-slate-300 rounded-xl bg-white outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
           </div>

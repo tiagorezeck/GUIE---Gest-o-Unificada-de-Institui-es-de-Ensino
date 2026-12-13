@@ -12,7 +12,12 @@ import {
   resolveEffectiveServerConfig,
   validateGasUrl,
 } from '../_driveUtils.js';
-import { extractSessionToken, getSessionSigningKey } from '../_sessionUtils.js';
+import {
+  ensurePersistentSessionSigningKey,
+  extractSessionToken,
+  getSessionSigningKey,
+  SESSION_SECRET_CRED_KEY,
+} from '../_sessionUtils.js';
 
 type UserRole =
   | 'master'
@@ -556,9 +561,14 @@ function isHttpsRequest(req: any): boolean {
     .split(',')[0]
     .trim()
     .toLowerCase();
+  const xfPort = String(req.headers?.['x-forwarded-port'] || '')
+    .split(',')[0]
+    .trim();
   return (
     Boolean(req.secure) ||
     xfProto === 'https' ||
+    String(req.headers?.['x-forwarded-ssl'] || '').toLowerCase() === 'on' ||
+    xfPort === '443' ||
     String(req.headers?.origin || '').startsWith('https://') ||
     String(req.headers?.referer || '').startsWith('https://')
   );
@@ -879,6 +889,7 @@ async function loadAuthState(options?: {
   store: AuthStoreData;
   driveDbSnapshot: Record<string, any> | null;
   driveUrl: string;
+  driveReachable: boolean;
 }> {
   const local = readLocalAuthFile();
   const driveUrl = resolveDriveUrl(options?.targetUrl, Boolean(options?.preferCandidate));
@@ -891,7 +902,7 @@ async function loadAuthState(options?: {
       options?.preferCache &&
       (local.userAccounts.length > 0 || Object.keys(local.credentials).length > 0))
   ) {
-    return { store: local, driveDbSnapshot: null, driveUrl };
+    return { store: local, driveDbSnapshot: null, driveUrl, driveReachable: true };
   }
 
   try {
@@ -932,6 +943,7 @@ async function loadAuthState(options?: {
       : [];
     delete rawDriveCreds.__passkeys_v1;
     delete rawDriveCreds.__device_tokens_v1;
+    delete rawDriveCreds[SESSION_SECRET_CRED_KEY];
 
     const passkeyMap = new Map<string, StoredPasskey>();
     for (const pk of local.passkeys || []) {
@@ -987,7 +999,7 @@ async function loadAuthState(options?: {
         passkeys: (local.passkeys || []).filter((pk) => freshIds.has(pk.userId)),
       };
       writeLocalAuthFile(cleanMerged);
-      return { store: cleanMerged, driveDbSnapshot: driveData, driveUrl };
+      return { store: cleanMerged, driveDbSnapshot: driveData, driveUrl, driveReachable: true };
     }
 
     const merged: AuthStoreData = {
@@ -1000,9 +1012,9 @@ async function loadAuthState(options?: {
 
     writeLocalAuthFile(merged);
     g.__learnupAuthStoreDriveUrl = driveUrl;
-    return { store: merged, driveDbSnapshot: driveData, driveUrl };
+    return { store: merged, driveDbSnapshot: driveData, driveUrl, driveReachable: true };
   } catch {
-    return { store: local, driveDbSnapshot: null, driveUrl };
+    return { store: local, driveDbSnapshot: null, driveUrl, driveReachable: false };
   }
 }
 
@@ -1067,6 +1079,7 @@ async function persistAuthState(params: {
       ...params.nextStore.credentials,
       __passkeys_v1: params.nextStore.passkeys || [],
       __device_tokens_v1: activeDeviceTokens,
+      [SESSION_SECRET_CRED_KEY]: getSessionSigningKey(),
     };
 
     const [credSave, dbSave] = await Promise.all([
@@ -1090,6 +1103,46 @@ async function persistAuthState(params: {
   }
 }
 
+async function persistDeviceTokensToDrive(nextStore: AuthStoreData, driveUrl: string): Promise<void> {
+  writeLocalAuthFile(nextStore);
+  if (!driveUrl) return;
+  try {
+    const existingRes = await forwardToGoogleAppsScript({
+      targetUrl: driveUrl,
+      action: 'get_credentials',
+    });
+    const baseCreds =
+      existingRes.status === 200 &&
+      existingRes.body?.credentials &&
+      typeof existingRes.body.credentials === 'object'
+        ? { ...(existingRes.body.credentials as Record<string, any>) }
+        : {};
+    const nowMs = Date.now();
+    const activeDeviceTokens = (nextStore.deviceTokens || [])
+      .filter((t) => t?.tokenHash && new Date(t.expiresAt).getTime() > nowMs)
+      .slice(0, 60);
+
+    const payload: Record<string, any> = {
+      ...baseCreds,
+      ...nextStore.credentials,
+      __passkeys_v1:
+        (nextStore.passkeys && nextStore.passkeys.length > 0
+          ? nextStore.passkeys
+          : baseCreds.__passkeys_v1) || [],
+      __device_tokens_v1: activeDeviceTokens,
+      [SESSION_SECRET_CRED_KEY]: getSessionSigningKey(),
+    };
+
+    await forwardToGoogleAppsScript({
+      targetUrl: driveUrl,
+      action: 'save_credentials',
+      data: payload,
+    });
+  } catch {
+    // Fallback já salvo no arquivo local
+  }
+}
+
 export default async function handler(req: any, res: any) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
@@ -1103,6 +1156,10 @@ export default async function handler(req: any, res: any) {
       typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
     const action = String(body.action || query.action || 'status').trim();
     const targetUrl = body.targetUrl || query.targetUrl;
+
+    await ensurePersistentSessionSigningKey(
+      typeof targetUrl === 'string' ? targetUrl : undefined
+    );
 
     // 1. STATUS / PUBLIC BOOTSTRAP CHECK (+ INVITE METADATA)
     if (req.method === 'GET' && action === 'status') {
@@ -1175,27 +1232,59 @@ export default async function handler(req: any, res: any) {
       const claims = token ? verifySessionToken(token) : null;
 
       const forceRefresh = query.refresh === '1';
-      const { store } = await loadAuthState({
+      let { store, driveUrl, driveReachable } = await loadAuthState({
         targetUrl,
         preferCache: !forceRefresh,
-        preferCandidate: claims?.role === 'master',
+        preferCandidate: claims?.role === 'master' || Boolean(targetUrl),
       });
 
-      let account: StoredAccount | undefined;
+      let account: StoredAccount | undefined = claims
+        ? resolveAccountFromClaims(claims, store)
+        : undefined;
+      let deviceMatch = !claims ? findAccountByDeviceCookie(req, store) : null;
+
+      if (!forceRefresh && driveUrl && ((!claims && !deviceMatch) || (claims && !account))) {
+        const fresh = await loadAuthState({
+          targetUrl,
+          preferCache: false,
+          preferCandidate: true,
+        });
+        store = fresh.store;
+        driveUrl = fresh.driveUrl;
+        driveReachable = fresh.driveReachable;
+        account = claims ? resolveAccountFromClaims(claims, store) : undefined;
+        deviceMatch = !claims ? findAccountByDeviceCookie(req, store) : null;
+      }
+
       let activeSessionToken = token;
 
       if (claims) {
-        account = resolveAccountFromClaims(claims, store);
+        if (!account && !driveReachable) {
+          // Token HMAC válido e íntegro; se o Google Drive oscilou no cold start, preserva a sessão
+          const nowIso = new Date().toISOString();
+          account = {
+            id: claims.sub,
+            name: claims.email ? claims.email.split('@')[0] : 'Usuário Autenticado',
+            email: claims.email || '',
+            role: claims.role,
+            requestedRole: claims.role,
+            status: 'ativo',
+            avatar: defaultAvatarForRole(claims.role),
+            createdAt: nowIso,
+          };
+        }
         if (account && account.status === 'ativo') {
+          activeSessionToken = signSessionToken(account);
+          setSessionCookie(req, res, activeSessionToken);
           const existingDeviceMatch = findAccountByDeviceCookie(req, store);
           if (!existingDeviceMatch) {
             const updatedStore = issueTrustedDeviceToken(req, res, store, account.id);
-            writeLocalAuthFile(updatedStore);
+            await persistDeviceTokensToDrive(updatedStore, driveUrl);
+            store = updatedStore;
           }
         }
       } else {
         // Fallback: seamless restore from HttpOnly trusted-device cookie when user did NOT click Logout
-        const deviceMatch = findAccountByDeviceCookie(req, store);
         if (deviceMatch && !deviceMatch.manualLogout) {
           account = deviceMatch.account;
           activeSessionToken = signSessionToken(account);
@@ -1204,7 +1293,9 @@ export default async function handler(req: any, res: any) {
       }
 
       if (!account || account.status !== 'ativo') {
-        clearSessionCookie(req, res, false);
+        if (driveReachable) {
+          clearSessionCookie(req, res, false);
+        }
         return res.status(401).json({
           status: 'unauthorized',
           authenticated: false,
@@ -1284,7 +1375,9 @@ export default async function handler(req: any, res: any) {
       }
       const local = readLocalAuthFile();
       const updated = clearTrustedDeviceCookie(req, res, local);
-      if (updated) writeLocalAuthFile(updated);
+      if (updated) {
+        await persistDeviceTokensToDrive(updated, resolveDriveUrl(targetUrl));
+      }
       clearSessionCookie(req, res, false);
       return res.status(200).json({
         status: 'success',
@@ -1368,7 +1461,7 @@ export default async function handler(req: any, res: any) {
       }
 
       const nextStoreWithDevice = issueTrustedDeviceToken(req, res, workingStore, account.id);
-      writeLocalAuthFile(nextStoreWithDevice);
+      await persistDeviceTokensToDrive(nextStoreWithDevice, resolveDriveUrl(targetUrl));
 
       const sessionToken = signSessionToken(account);
       setSessionCookie(req, res, sessionToken);
@@ -2222,7 +2315,7 @@ export default async function handler(req: any, res: any) {
           }
 
           responseStore = issueTrustedDeviceToken(req, res, responseStore, defaultAccount.id);
-          writeLocalAuthFile(responseStore);
+          await persistDeviceTokensToDrive(responseStore, driveUrl);
 
           const token = signSessionToken(defaultAccount);
           setSessionCookie(req, res, token);
@@ -2331,10 +2424,10 @@ export default async function handler(req: any, res: any) {
       const rememberDevice = body.rememberDevice !== false;
       if (rememberDevice) {
         const updatedStore = issueTrustedDeviceToken(req, res, store, matchedAccount.id);
-        writeLocalAuthFile(updatedStore);
+        await persistDeviceTokensToDrive(updatedStore, driveUrl);
       } else {
         const updatedStore = clearTrustedDeviceCookie(req, res, store);
-        if (updatedStore) writeLocalAuthFile(updatedStore);
+        if (updatedStore) await persistDeviceTokensToDrive(updatedStore, driveUrl);
       }
 
       const token = signSessionToken(matchedAccount);

@@ -1,6 +1,9 @@
 let memoryBearerToken = '';
 let lastAuthenticatedAt = 0;
-let pendingRenewPromise: Promise<boolean> | null = null;
+let lastExpiredNotifiedAt = 0;
+
+export type SessionRenewResult = 'renewed' | 'unauthorized' | 'transient_error';
+let pendingRenewDetailedPromise: Promise<SessionRenewResult> | null = null;
 const sessionExpiredListeners = new Set<(reason?: string) => void>();
 
 export function getAuthBearerToken(): string {
@@ -12,6 +15,7 @@ export function setAuthBearerToken(token?: string): void {
   memoryBearerToken = clean;
   if (clean) {
     lastAuthenticatedAt = Date.now();
+    lastExpiredNotifiedAt = 0;
   }
 }
 
@@ -48,6 +52,11 @@ export function notifySessionExpired(reason?: string): void {
   if (isWithinPostLoginGrace(8000)) {
     return;
   }
+  const now = Date.now();
+  if (now - lastExpiredNotifiedAt < 2500) {
+    return;
+  }
+  lastExpiredNotifiedAt = now;
   clearAuthBearerToken();
   sessionExpiredListeners.forEach((fn) => {
     try {
@@ -60,13 +69,18 @@ export function notifySessionExpired(reason?: string): void {
 
 /**
  * Tenta renovar a sessão silenciosamente usando o cookie HttpOnly de dispositivo confiável
- * ou o token de sessão válido (incluindo targetUrl do Google Drive quando configurado).
+ * ou o token de sessão válido, diferenciando 401 real de falhas temporárias de rede/offline.
  */
-export async function tryRenewSessionToken(targetUrl?: string): Promise<boolean> {
-  if (typeof fetch === 'undefined') return false;
-  if (pendingRenewPromise) return pendingRenewPromise;
+export async function tryRenewSessionTokenDetailed(
+  targetUrl?: string
+): Promise<SessionRenewResult> {
+  if (typeof fetch === 'undefined') return 'transient_error';
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'transient_error';
+  }
+  if (pendingRenewDetailedPromise) return pendingRenewDetailedPromise;
 
-  pendingRenewPromise = (async () => {
+  pendingRenewDetailedPromise = (async (): Promise<SessionRenewResult> => {
     try {
       const qs = new URLSearchParams({ action: 'me' });
       const cleanTarget = String(targetUrl || '').trim();
@@ -78,19 +92,32 @@ export async function tryRenewSessionToken(targetUrl?: string): Promise<boolean>
         cache: 'no-store',
         headers: buildAuthHeaders({ Accept: 'application/json' }),
       });
-      if (!res.ok) return false;
-      const json = await res.json().catch(() => null);
-      if (json?.authenticated && json?.token) {
-        setAuthBearerToken(String(json.token));
-        return true;
+
+      if (res.status === 401 || res.status === 403) {
+        return 'unauthorized';
       }
-      return Boolean(json?.authenticated);
+      if (!res.ok) {
+        return 'transient_error';
+      }
+
+      const json = await res.json().catch(() => null);
+      if (json?.authenticated) {
+        if (json?.token) {
+          setAuthBearerToken(String(json.token));
+        }
+        return 'renewed';
+      }
+      return 'unauthorized';
     } catch {
-      return false;
+      return 'transient_error';
     } finally {
-      pendingRenewPromise = null;
+      pendingRenewDetailedPromise = null;
     }
   })();
 
-  return pendingRenewPromise;
+  return pendingRenewDetailedPromise;
+}
+
+export async function tryRenewSessionToken(targetUrl?: string): Promise<boolean> {
+  return (await tryRenewSessionTokenDetailed(targetUrl)) === 'renewed';
 }

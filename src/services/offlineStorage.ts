@@ -614,6 +614,21 @@ export function scheduleDatabaseSnapshotMirror(
   }, 200);
 }
 
+export async function flushDatabaseSnapshotMirrorNow(
+  snapshot: Record<string, any>,
+  metaExtra?: { dirtyCollections?: string[]; deletedIds?: Record<string, string[]> }
+): Promise<void> {
+  if (dbWriteTimer) {
+    clearTimeout(dbWriteTimer);
+    dbWriteTimer = null;
+  }
+  latestPendingMetaExtra = metaExtra;
+  await Promise.all([
+    writeDatabaseSnapshotToLocal(snapshot, metaExtra).catch(() => {}),
+    mirrorQueueJsonToDisk().catch(() => {}),
+  ]);
+}
+
 export async function writeDatabaseSnapshotToLocal(
   snapshot: Record<string, any>,
   metaExtra?: { dirtyCollections?: string[]; deletedIds?: Record<string, string[]> }

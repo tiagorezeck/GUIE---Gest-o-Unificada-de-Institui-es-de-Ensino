@@ -110,6 +110,7 @@ import {
 import {
   clearAllOfflineStorage,
   deleteLocalBackupSnapshot,
+  flushDatabaseSnapshotMirrorNow,
   flushOfflineQueue,
   getLocalBackupSnapshot,
   getOfflineStorageStatus,
@@ -226,6 +227,9 @@ let liveSyncListenersAttached = false;
 let bootstrapPromise: Promise<boolean> | null = null;
 let lastKnownCloudRev = 0;
 let lastBackgroundPullAt = 0;
+let lastLocalMutationAt = 0;
+let lastExitSaveCompletedAt = 0;
+let inFlightSaveAllPromise: Promise<{ localSaved: boolean; cloudSaved: boolean }> | null = null;
 
 const dirtyCollections = new Set<string>();
 const deletedIdsByCollection = new Map<string, Set<string>>();
@@ -439,6 +443,7 @@ function setStored<T>(key: string, value: T, skipAutoSync = false): void {
   void saveCollectionToIndexedDB(key, value);
 
   if (!skipAutoSync && !isApplyingCloudSnapshot) {
+    lastLocalMutationAt = Date.now();
     dirtyCollections.add(key);
     persistPendingSyncMetadata();
     markDatabaseSyncDirty(true);
@@ -2552,7 +2557,11 @@ export const SchoolStore = {
     return bootstrapPromise;
   },
 
-  async pushToCloud(options?: { silent?: boolean; skipPreMerge?: boolean }): Promise<any> {
+  async pushToCloud(options?: {
+    silent?: boolean;
+    skipPreMerge?: boolean;
+    keepalive?: boolean;
+  }): Promise<any> {
     if (demoSandboxActive) {
       if (options?.silent) return null;
       throw new Error('Modo Demonstração ativo: as alterações de teste não são enviadas para a nuvem.');
@@ -2585,7 +2594,9 @@ export const SchoolStore = {
       const activeUrl = getEffectiveDriveUrl();
       if (activeUrl) setLastConnectedDbUrl(activeUrl);
       const snapshot = this.getFullDatabaseSnapshot();
-      const res = await pushToGoogleDrive(undefined, snapshot, undefined);
+      const res = await pushToGoogleDrive(undefined, snapshot, undefined, {
+        keepalive: options?.keepalive,
+      });
       const nextRev = extractCloudRev(res);
       if (nextRev > 0) {
         lastKnownCloudRev = nextRev;
@@ -2625,6 +2636,128 @@ export const SchoolStore = {
       if (!options?.silent) throw err;
       return null;
     }
+  },
+
+  async saveAllNow(options?: {
+    reason?: 'exit' | 'hide' | 'logout' | 'manual';
+    keepalive?: boolean;
+    forceCloud?: boolean;
+  }): Promise<{ localSaved: boolean; cloudSaved: boolean }> {
+    if (demoSandboxActive) {
+      return { localSaved: false, cloudSaved: false };
+    }
+
+    const reason = options?.reason || 'exit';
+    const isInteractive = reason === 'logout' || reason === 'manual';
+
+    if (inFlightSaveAllPromise) {
+      return inFlightSaveAllPromise;
+    }
+
+    const now = Date.now();
+    if (
+      !isInteractive &&
+      now - lastExitSaveCompletedAt < 2500 &&
+      lastLocalMutationAt <= lastExitSaveCompletedAt
+    ) {
+      return { localSaved: true, cloudSaved: true };
+    }
+
+    const hadScheduledSync = Boolean(autoSyncTimer);
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+
+    inFlightSaveAllPromise = (async () => {
+      let localSaved = false;
+      let cloudSaved = false;
+
+      // 1. Gravação local imediata (localStorage + IndexedDB + Pasta Local/OPFS + Backup local)
+      try {
+        persistPendingSyncMetadata();
+        const snapshot = this.getFullDatabaseSnapshot();
+        const keysToPersist =
+          isInteractive || dirtyCollections.size === 0
+            ? Array.from(PERSISTED_COLLECTIONS)
+            : Array.from(dirtyCollections);
+
+        await Promise.all([
+          Promise.all(
+            keysToPersist.map((k) => saveCollectionToIndexedDB(k, (state as any)[k]))
+          ),
+          flushDatabaseSnapshotMirrorNow(snapshot, {
+            dirtyCollections: Array.from(dirtyCollections),
+            deletedIds: serializeDeletedIdsMap(),
+          }),
+        ]);
+
+        if (
+          hasMeaningfulCloudData(snapshot) &&
+          (isInteractive || dirtyCollections.size > 0 || hadScheduledSync)
+        ) {
+          void saveLocalBackupSnapshot(snapshot, {
+            reason: 'cloud_pull',
+            label:
+              reason === 'logout'
+                ? 'Backup automático ao sair da conta'
+                : 'Backup automático ao sair do PWA',
+            sourceUrl: getEffectiveDriveUrl() || undefined,
+          });
+        }
+        localSaved = true;
+      } catch {
+        // segue para tentativa em nuvem mesmo se storage local oscilar
+      }
+
+      // 2. Sincronização automática com a nuvem (Google Drive & Sheets) quando online
+      const offlineStatus = getOfflineStorageStatus();
+      const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+      const cloudReady = isCloudActive() && online;
+      const hasPendingChanges =
+        hadScheduledSync ||
+        dirtyCollections.size > 0 ||
+        offlineStatus.pendingDatabaseSync ||
+        offlineStatus.pendingUploadsCount > 0 ||
+        (cloudState.lastSyncTimestamp ? lastLocalMutationAt > cloudState.lastSyncTimestamp : lastLocalMutationAt > 0);
+
+      const staleCloudSync =
+        !cloudState.lastSyncTimestamp || Date.now() - cloudState.lastSyncTimestamp > 20000;
+
+      if (cloudReady && (hasPendingChanges || (options?.forceCloud && staleCloudSync) || isInteractive)) {
+        try {
+          if (offlineStatus.pendingUploadsCount > 0) {
+            await flushOfflineQueue().catch(() => {});
+          }
+          const stillNeedsPush =
+            dirtyCollections.size > 0 ||
+            getOfflineStorageStatus().pendingDatabaseSync ||
+            hadScheduledSync ||
+            Boolean(options?.forceCloud) ||
+            isInteractive;
+
+          if (stillNeedsPush) {
+            const pushed = await this.pushToCloud({
+              silent: true,
+              skipPreMerge: false,
+              keepalive: options?.keepalive,
+            });
+            cloudSaved = Boolean(pushed);
+          } else {
+            cloudSaved = true;
+          }
+        } catch {
+          markDatabaseSyncDirty(true);
+        }
+      }
+
+      lastExitSaveCompletedAt = Date.now();
+      return { localSaved, cloudSaved };
+    })().finally(() => {
+      inFlightSaveAllPromise = null;
+    });
+
+    return inFlightSaveAllPromise;
   },
 
   async pullFromCloud(nocache = true): Promise<any> {
@@ -7012,8 +7145,13 @@ export function useSchoolStore() {
     bootstrapFromCloud: () => SchoolStore.bootstrapFromCloud(),
     switchDatabaseConnection: (newUrl: string, options?: { mode?: 'pull' | 'auto' | 'keep_local' }) =>
       SchoolStore.switchDatabaseConnection(newUrl, options),
-    pushToCloud: (options?: { silent?: boolean; skipPreMerge?: boolean }) =>
+    pushToCloud: (options?: { silent?: boolean; skipPreMerge?: boolean; keepalive?: boolean }) =>
       SchoolStore.pushToCloud(options),
+    saveAllNow: (options?: {
+      reason?: 'exit' | 'hide' | 'logout' | 'manual';
+      keepalive?: boolean;
+      forceCloud?: boolean;
+    }) => SchoolStore.saveAllNow(options),
     pullFromCloud: (nocache?: boolean) => SchoolStore.pullFromCloud(nocache),
     listLocalBackups: () => SchoolStore.listLocalBackups(),
     createManualLocalBackup: (label?: string) => SchoolStore.createManualLocalBackup(label),
