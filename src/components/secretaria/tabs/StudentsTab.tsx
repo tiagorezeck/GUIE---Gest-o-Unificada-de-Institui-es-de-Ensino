@@ -319,9 +319,6 @@ export const StudentsTab: React.FC<Props> = ({
                                   {student.enrollmentNumber}
                                 </span>
                               )}
-                              <span className="text-[11px] text-slate-500 font-mono">
-                                CPF: {student.cpf}
-                              </span>
                               {studentContract?.manualSigned && (
                                 <span
                                   className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold"
@@ -387,7 +384,7 @@ export const StudentsTab: React.FC<Props> = ({
                               type="button"
                               onClick={() => handleToggleStatus(student)}
                               className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer hover:opacity-80 flex items-center gap-1.5 shadow-xs ${
-                                student.status === 'Ativo'
+                                !student.status || student.status === 'Ativo'
                                   ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
                                   : student.status === 'Trancado'
                                   ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
@@ -397,10 +394,10 @@ export const StudentsTab: React.FC<Props> = ({
                             >
                               <span
                                 className={`w-1.5 h-1.5 rounded-full ${
-                                  student.status === 'Ativo' ? 'bg-emerald-600' : 'bg-slate-500'
+                                  !student.status || student.status === 'Ativo' ? 'bg-emerald-600' : 'bg-slate-500'
                                 }`}
                               />
-                              <span>{student.status}</span>
+                              <span>{student.status || 'Ativo'}</span>
                             </button>
                           ) : null}
 

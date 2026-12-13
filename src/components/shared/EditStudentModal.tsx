@@ -41,6 +41,7 @@ import {
   STANDARD_PLACEHOLDERS,
 } from '../../utils/masks';
 import { fetchAddressByCep } from '../../utils/cep';
+import { calculateInstallmentEndDate, formatDateBRL } from '../../utils/contractEngine';
 
 const WEEKDAYS_OPTIONS = [
   'Segunda',
@@ -121,6 +122,7 @@ export const EditStudentModal: React.FC<Props> = ({
   // --- Responsáveis ---
   const [parentName, setParentName] = useState(student.parent?.name || '');
   const [parentCpf, setParentCpf] = useState(maskCpfOrCnpj(student.parent?.cpf || ''));
+  const [parentBirthDate, setParentBirthDate] = useState(student.parent?.birthDate || '');
   const [parentRelationship, setParentRelationship] = useState(
     student.parent?.relationship || 'Mãe'
   );
@@ -168,13 +170,6 @@ export const EditStudentModal: React.FC<Props> = ({
   );
   const [alsoUpdateClassSchedule, setAlsoUpdateClassSchedule] = useState(false);
 
-  // --- Dados Financeiros do Aluno & Contratuais ---
-  const [enrollmentDate, setEnrollmentDate] = useState(
-    (student.enrollmentDate || '').split('T')[0] || new Date().toISOString().split('T')[0]
-  );
-  const [monthlyFee, setMonthlyFee] = useState<number>(Number(student.monthlyFee || 0));
-  const [dueDay, setDueDay] = useState<number>(Number(student.dueDay || 10));
-
   const studentContracts = useMemo(
     () => contracts.filter((c) => c.studentId === student.id),
     [contracts, student.id]
@@ -195,6 +190,23 @@ export const EditStudentModal: React.FC<Props> = ({
     selectedContract && selectedContract.isLockedSigned && !selectedContract.manualSigned
   );
 
+  // --- Dados da Matrícula (separados das parcelas mensais) ---
+  const [enrollmentDate, setEnrollmentDate] = useState(
+    (student.enrollmentDate || '').split('T')[0] || new Date().toISOString().split('T')[0]
+  );
+  const [enrollmentFee, setEnrollmentFee] = useState<number>(
+    Number(student.enrollmentFee ?? selectedContract?.enrollmentFee ?? 0)
+  );
+  const [enrollmentDueDate, setEnrollmentDueDate] = useState(
+    (student.enrollmentDueDate || selectedContract?.enrollmentDueDate || student.enrollmentDate || '').split('T')[0] || ''
+  );
+  const [monthlyFee, setMonthlyFee] = useState<number>(
+    Number(student.monthlyFee || selectedContract?.installmentValue || 0)
+  );
+  const [dueDay, setDueDay] = useState<number>(
+    Math.max(1, Math.min(31, Number(selectedContract?.dueDay || student.dueDay || 10)))
+  );
+
   const [ctrNumber, setCtrNumber] = useState(selectedContract?.contractNumber || '');
   const [ctrStatus, setCtrStatus] = useState<Contract['status']>(
     selectedContract?.status || 'Pendente'
@@ -208,12 +220,6 @@ export const EditStudentModal: React.FC<Props> = ({
   const [ctrStartDate, setCtrStartDate] = useState(
     (selectedContract?.startDate || '').split('T')[0] || ''
   );
-  const [ctrEndDate, setCtrEndDate] = useState(
-    (selectedContract?.endDate || '').split('T')[0] || ''
-  );
-  const [ctrEnrollmentFee, setCtrEnrollmentFee] = useState<number>(
-    Number(selectedContract?.enrollmentFee || 0)
-  );
   const [ctrInstallments, setCtrInstallments] = useState<number>(
     Number(selectedContract?.installments || 12)
   );
@@ -224,7 +230,7 @@ export const EditStudentModal: React.FC<Props> = ({
     Number(selectedContract?.totalAmount || 0)
   );
   const [ctrDueDay, setCtrDueDay] = useState<number>(
-    Number(selectedContract?.dueDay || student.dueDay || 10)
+    Math.max(1, Math.min(31, Number(selectedContract?.dueDay || student.dueDay || 10)))
   );
   const [ctrPaymentMethod, setCtrPaymentMethod] = useState(
     selectedContract?.paymentMethod || 'PIX'
@@ -232,6 +238,17 @@ export const EditStudentModal: React.FC<Props> = ({
   const [ctrEntryPaymentDate, setCtrEntryPaymentDate] = useState(
     (selectedContract?.entryPaymentDate || '').split('T')[0] || ''
   );
+  const [ctrEndDate, setCtrEndDate] = useState(() => {
+    const existingEnd = (selectedContract?.endDate || '').split('T')[0] || '';
+    if (existingEnd) return existingEnd;
+    const baseDate =
+      (selectedContract?.entryPaymentDate || selectedContract?.startDate || '').split('T')[0] || '';
+    return calculateInstallmentEndDate(
+      baseDate,
+      Number(selectedContract?.installments || 12),
+      Number(selectedContract?.dueDay || student.dueDay || 10)
+    );
+  });
   const [ctrAdminFee, setCtrAdminFee] = useState<number>(
     Number(selectedContract?.administrativeFee || 0)
   );
@@ -253,22 +270,44 @@ export const EditStudentModal: React.FC<Props> = ({
   );
   const [ctrNotes, setCtrNotes] = useState(selectedContract?.notes || '');
 
+  const calculatedCtrEndDate = useMemo(
+    () =>
+      calculateInstallmentEndDate(
+        ctrEntryPaymentDate || ctrStartDate,
+        ctrInstallments,
+        ctrDueDay
+      ),
+    [ctrEntryPaymentDate, ctrStartDate, ctrInstallments, ctrDueDay]
+  );
+
   // Sincroniza campos quando o usuário troca de contrato no seletor
   useEffect(() => {
     if (!selectedContract) return;
+    const nextDue = Math.max(1, Math.min(31, Number(selectedContract.dueDay || dueDay || 10)));
+    const nextInst = Number(selectedContract.installments || 12);
+    const nextStart = (selectedContract.startDate || '').split('T')[0] || '';
+    const nextEntry = (selectedContract.entryPaymentDate || '').split('T')[0] || '';
+    const nextEnd =
+      (selectedContract.endDate || '').split('T')[0] ||
+      calculateInstallmentEndDate(nextEntry || nextStart, nextInst, nextDue);
+
     setCtrNumber(selectedContract.contractNumber || '');
     setCtrStatus(selectedContract.status || 'Pendente');
     setCtrResponsibleName(selectedContract.responsibleName || '');
     setCtrResponsibleCpf(maskCpfOrCnpj(selectedContract.responsibleCpf || ''));
-    setCtrStartDate((selectedContract.startDate || '').split('T')[0] || '');
-    setCtrEndDate((selectedContract.endDate || '').split('T')[0] || '');
-    setCtrEnrollmentFee(Number(selectedContract.enrollmentFee || 0));
-    setCtrInstallments(Number(selectedContract.installments || 12));
+    setCtrStartDate(nextStart);
+    setCtrEndDate(nextEnd);
+    setEnrollmentFee(Number(selectedContract.enrollmentFee ?? student.enrollmentFee ?? 0));
+    if (selectedContract.enrollmentDueDate) {
+      setEnrollmentDueDate(selectedContract.enrollmentDueDate.split('T')[0]);
+    }
+    setCtrInstallments(nextInst);
     setCtrInstallmentValue(Number(selectedContract.installmentValue || 0));
     setCtrTotalAmount(Number(selectedContract.totalAmount || 0));
-    setCtrDueDay(Number(selectedContract.dueDay || dueDay || 10));
+    setCtrDueDay(nextDue);
+    setDueDay(nextDue);
     setCtrPaymentMethod(selectedContract.paymentMethod || 'PIX');
-    setCtrEntryPaymentDate((selectedContract.entryPaymentDate || '').split('T')[0] || '');
+    setCtrEntryPaymentDate(nextEntry);
     setCtrAdminFee(Number(selectedContract.administrativeFee || 0));
     setCtrPunctualityDiscount(Number(selectedContract.punctualityDiscountPercent ?? 10));
     setCtrWorkbooksCount(Number(selectedContract.workbooksCount ?? 4));
@@ -455,6 +494,7 @@ export const EditStudentModal: React.FC<Props> = ({
       setIsFinancialResponsible(false);
       setParentName(`${name.trim() || student.name} (Próprio)`);
       setParentCpf(cpf);
+      setParentBirthDate(birthDate);
       setParentRelationship('Próprio');
       setParentPhone(phone);
       setParentEmail(email);
@@ -482,13 +522,30 @@ export const EditStudentModal: React.FC<Props> = ({
 
   const handleRecalcContractTotal = () => {
     const nextTotal =
-      Number(ctrEnrollmentFee || 0) +
+      Number(enrollmentFee || 0) +
       Number(ctrInstallments || 0) * Number(ctrInstallmentValue || 0);
     setCtrTotalAmount(Number(nextTotal.toFixed(2)));
   };
 
+  const syncEndDateFromInputs = (
+    nextEntry: string,
+    nextStart: string,
+    nextInstallments: number,
+    nextDueDay: number
+  ) => {
+    const computed = calculateInstallmentEndDate(
+      nextEntry || nextStart,
+      nextInstallments,
+      nextDueDay
+    );
+    if (computed) {
+      setCtrEndDate(computed);
+    }
+  };
+
   const handleCreateContractNow = () => {
     if (!onCreateContractForStudent) return;
+    const effectiveDue = Math.max(1, Math.min(31, Number(dueDay || 10)));
     const draftStudent: Student = {
       ...student,
       name: name.trim() || student.name,
@@ -507,8 +564,10 @@ export const EditStudentModal: React.FC<Props> = ({
         individualCourseName.trim() || (selectedClass ? selectedClass.courseName : student.courseName),
       enrollmentNumber: enrollmentNumber.trim() || student.enrollmentNumber,
       enrollmentDate,
+      enrollmentFee: Math.max(0, Number(enrollmentFee || 0)),
+      enrollmentDueDate: enrollmentDueDate || undefined,
       monthlyFee: Number(monthlyFee || 0),
-      dueDay: Number(dueDay || 10),
+      dueDay: effectiveDue,
       address: {
         street: street.trim(),
         number: number.trim(),
@@ -521,6 +580,7 @@ export const EditStudentModal: React.FC<Props> = ({
       parent: {
         name: parentName.trim() || name.trim(),
         cpf: parentCpf.trim() || cpf.trim(),
+        birthDate: parentBirthDate || undefined,
         relationship: parentRelationship,
         phone: maskPhone(parentPhone) || maskPhone(phone),
         email: normalizeEmail(parentEmail) || normalizeEmail(email),
@@ -543,6 +603,15 @@ export const EditStudentModal: React.FC<Props> = ({
     const normalizedParentEmail = normalizeEmail(parentEmail);
 
     const orderedCustomDays = WEEKDAYS_OPTIONS.filter((d) => scheduleDays.includes(d));
+    const effectiveDueDay = Math.max(
+      1,
+      Math.min(31, Number((selectedContract ? ctrDueDay : dueDay) || 10))
+    );
+    const effectiveMonthlyFee = Math.max(
+      0,
+      Number((selectedContract ? ctrInstallmentValue : monthlyFee) || 0)
+    );
+    const effectiveEnrollmentFee = Math.max(0, Number(enrollmentFee || 0));
 
     const updates: Partial<Student> = {
       name: name.trim(),
@@ -557,8 +626,10 @@ export const EditStudentModal: React.FC<Props> = ({
       photoUrl: photoUrl || undefined,
       status,
       enrollmentDate,
-      monthlyFee: Math.max(0, Number(monthlyFee || 0)),
-      dueDay: Math.max(1, Math.min(28, Number(dueDay || 10))),
+      enrollmentFee: effectiveEnrollmentFee,
+      enrollmentDueDate: enrollmentDueDate || undefined,
+      monthlyFee: effectiveMonthlyFee,
+      dueDay: effectiveDueDay,
       classId,
       className: selectedClass ? selectedClass.name : student.className,
       courseId: selectedClass ? selectedClass.courseId : matchedCourse?.id || student.courseId,
@@ -582,6 +653,7 @@ export const EditStudentModal: React.FC<Props> = ({
       parent: {
         name: parentName.trim() || (isSelfResponsible ? `${name.trim()} (Próprio)` : ''),
         cpf: parentCpf.trim(),
+        birthDate: parentBirthDate || undefined,
         relationship: parentRelationship,
         phone: maskPhone(parentPhone),
         email: normalizedParentEmail,
@@ -617,12 +689,13 @@ export const EditStudentModal: React.FC<Props> = ({
           courseName: chosenCourseName,
           className: selectedClass ? selectedClass.name : selectedContract.className,
           startDate: ctrStartDate || selectedContract.startDate,
-          endDate: ctrEndDate || selectedContract.endDate,
-          enrollmentFee: Math.max(0, Number(ctrEnrollmentFee || 0)),
+          endDate: ctrEndDate || calculatedCtrEndDate || selectedContract.endDate,
+          enrollmentFee: effectiveEnrollmentFee,
+          enrollmentDueDate: enrollmentDueDate || undefined,
           installments: Math.max(1, Number(ctrInstallments || 1)),
           installmentValue: Math.max(0, Number(ctrInstallmentValue || 0)),
           totalAmount: Math.max(0, Number(ctrTotalAmount || 0)),
-          dueDay: Math.max(1, Math.min(28, Number(ctrDueDay || dueDay || 10))),
+          dueDay: effectiveDueDay,
           paymentMethod: ctrPaymentMethod.trim() || 'PIX',
           entryPaymentDate: ctrEntryPaymentDate || undefined,
           administrativeFee: Math.max(0, Number(ctrAdminFee || 0)),
@@ -1137,7 +1210,7 @@ export const EditStudentModal: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
                         CPF / CNPJ do Responsável
@@ -1148,6 +1221,17 @@ export const EditStudentModal: React.FC<Props> = ({
                         value={parentCpf}
                         onChange={(e) => setParentCpf(maskCpfOrCnpj(e.target.value))}
                         className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Data de Nasc. Responsável
+                      </label>
+                      <input
+                        type="date"
+                        value={parentBirthDate}
+                        onChange={(e) => setParentBirthDate(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
                       />
                     </div>
                     <div>
@@ -1478,10 +1562,10 @@ export const EditStudentModal: React.FC<Props> = ({
               {/* TAB 5: DADOS CONTRATUAIS & FINANCEIROS */}
               {activeTab === 'contratual' && (
                 <div className="space-y-4 animate-in fade-in">
-                  {/* Parâmetros Financeiros do Aluno */}
+                  {/* Bloco 1: Matrícula (separada das parcelas mensais) */}
                   <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
                     <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wide">
-                      Matrícula & Cobrança do Aluno
+                      Matrícula
                     </h4>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                       <div>
@@ -1497,28 +1581,26 @@ export const EditStudentModal: React.FC<Props> = ({
                       </div>
                       <div>
                         <label className="block font-semibold text-slate-700 mb-1">
-                          Mensalidade (R$)
+                          Valor da Matrícula (R$)
                         </label>
                         <input
                           type="number"
                           step="0.01"
                           min={0}
-                          value={monthlyFee}
-                          onChange={(e) => setMonthlyFee(Number(e.target.value))}
+                          value={enrollmentFee}
+                          onChange={(e) => setEnrollmentFee(Number(e.target.value))}
                           className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-mono font-bold"
                         />
                       </div>
                       <div>
                         <label className="block font-semibold text-slate-700 mb-1">
-                          Dia de Vencimento
+                          Data de Vencimento
                         </label>
                         <input
-                          type="number"
-                          min={1}
-                          max={28}
-                          value={dueDay}
-                          onChange={(e) => setDueDay(Number(e.target.value))}
-                          className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-mono"
+                          type="date"
+                          value={enrollmentDueDate}
+                          onChange={(e) => setEnrollmentDueDate(e.target.value)}
+                          className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
                         />
                       </div>
                     </div>
@@ -1526,25 +1608,57 @@ export const EditStudentModal: React.FC<Props> = ({
 
                   {/* Contrato Vinculado */}
                   {studentContracts.length === 0 ? (
-                    <div className="p-5 bg-amber-50/70 border border-amber-200 rounded-2xl flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <h4 className="font-bold text-amber-950 text-sm">
-                          Nenhum contrato vinculado a este aluno
-                        </h4>
-                        <p className="text-[11px] text-amber-800 mt-0.5">
-                          Você pode gerar o contrato padrão agora para preencher e ajustar cláusulas, valores e prazos.
-                        </p>
+                    <div className="space-y-3">
+                      <div className="p-4 bg-white border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">
+                            Mensalidade / Valor da Parcela (R$)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            value={monthlyFee}
+                            onChange={(e) => setMonthlyFee(Number(e.target.value))}
+                            className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-mono font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">
+                            Dia de Vencimento (Boleto 1 a 31)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={31}
+                            value={dueDay}
+                            onChange={(e) =>
+                              setDueDay(Math.max(1, Math.min(31, Number(e.target.value || 1))))
+                            }
+                            className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-mono"
+                          />
+                        </div>
                       </div>
-                      {onCreateContractForStudent && (
-                        <button
-                          type="button"
-                          onClick={handleCreateContractNow}
-                          className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-xs transition"
-                        >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Gerar Contrato Agora</span>
-                        </button>
-                      )}
+                      <div className="p-5 bg-amber-50/70 border border-amber-200 rounded-2xl flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h4 className="font-bold text-amber-950 text-sm">
+                            Nenhum contrato vinculado a este aluno
+                          </h4>
+                          <p className="text-[11px] text-amber-800 mt-0.5">
+                            Você pode gerar o contrato padrão agora para preencher e ajustar cláusulas, valores e prazos.
+                          </p>
+                        </div>
+                        {onCreateContractForStudent && (
+                          <button
+                            type="button"
+                            onClick={handleCreateContractNow}
+                            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-xs transition"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Gerar Contrato Agora</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ) : (
                     <div className="p-4 bg-white border border-slate-200 rounded-2xl space-y-4">
@@ -1645,7 +1759,16 @@ export const EditStudentModal: React.FC<Props> = ({
                             <input
                               type="date"
                               value={ctrStartDate}
-                              onChange={(e) => setCtrStartDate(e.target.value)}
+                              onChange={(e) => {
+                                const nextStart = e.target.value;
+                                setCtrStartDate(nextStart);
+                                syncEndDateFromInputs(
+                                  ctrEntryPaymentDate,
+                                  nextStart,
+                                  ctrInstallments,
+                                  ctrDueDay
+                                );
+                              }}
                               className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
                             />
                           </div>
@@ -1691,14 +1814,24 @@ export const EditStudentModal: React.FC<Props> = ({
                         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 items-end">
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">
-                              Taxa Matrícula
+                              Dia Vencimento (Boleto)
                             </label>
                             <input
                               type="number"
-                              step="0.01"
-                              min={0}
-                              value={ctrEnrollmentFee}
-                              onChange={(e) => setCtrEnrollmentFee(Number(e.target.value))}
+                              min={1}
+                              max={31}
+                              value={ctrDueDay}
+                              onChange={(e) => {
+                                const val = Math.max(1, Math.min(31, Number(e.target.value || 1)));
+                                setCtrDueDay(val);
+                                setDueDay(val);
+                                syncEndDateFromInputs(
+                                  ctrEntryPaymentDate,
+                                  ctrStartDate,
+                                  ctrInstallments,
+                                  val
+                                );
+                              }}
                               className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                             />
                           </div>
@@ -1711,7 +1844,16 @@ export const EditStudentModal: React.FC<Props> = ({
                               min={1}
                               max={60}
                               value={ctrInstallments}
-                              onChange={(e) => setCtrInstallments(Number(e.target.value))}
+                              onChange={(e) => {
+                                const val = Math.max(1, Math.min(60, Number(e.target.value || 1)));
+                                setCtrInstallments(val);
+                                syncEndDateFromInputs(
+                                  ctrEntryPaymentDate,
+                                  ctrStartDate,
+                                  val,
+                                  ctrDueDay
+                                );
+                              }}
                               className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                             />
                           </div>
@@ -1724,7 +1866,11 @@ export const EditStudentModal: React.FC<Props> = ({
                               step="0.01"
                               min={0}
                               value={ctrInstallmentValue}
-                              onChange={(e) => setCtrInstallmentValue(Number(e.target.value))}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                setCtrInstallmentValue(val);
+                                setMonthlyFee(val);
+                              }}
                               className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                             />
                           </div>
@@ -1745,7 +1891,7 @@ export const EditStudentModal: React.FC<Props> = ({
                             type="button"
                             onClick={handleRecalcContractTotal}
                             className="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 rounded-lg font-semibold flex items-center justify-center gap-1 text-[11px] transition"
-                            title="Recalcular Total"
+                            title="Recalcular Total (Matrícula + Parcelas × Valor)"
                           >
                             <Calculator className="w-3.5 h-3.5" />
                             <span>Recalcular</span>
@@ -1777,22 +1923,34 @@ export const EditStudentModal: React.FC<Props> = ({
                             <input
                               type="date"
                               value={ctrEntryPaymentDate}
-                              onChange={(e) => setCtrEntryPaymentDate(e.target.value)}
+                              onChange={(e) => {
+                                const nextEntry = e.target.value;
+                                setCtrEntryPaymentDate(nextEntry);
+                                syncEndDateFromInputs(
+                                  nextEntry,
+                                  ctrStartDate,
+                                  ctrInstallments,
+                                  ctrDueDay
+                                );
+                              }}
                               className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
                             />
                           </div>
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">
-                              Dia Venc. Contrato
+                              Término (Entrada × Parcelas)
                             </label>
-                            <input
-                              type="number"
-                              min={1}
-                              max={28}
-                              value={ctrDueDay}
-                              onChange={(e) => setCtrDueDay(Number(e.target.value))}
-                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
-                            />
+                            <div
+                              className="w-full border border-indigo-200 bg-indigo-50/60 rounded-lg p-2 font-mono font-bold text-indigo-900 flex items-center justify-between gap-1"
+                              title="Calculado automaticamente pela Data Entrada × quantidade de parcelas e Dia de Vencimento"
+                            >
+                              <span>
+                                {calculatedCtrEndDate ? formatDateBRL(calculatedCtrEndDate) : '—'}
+                              </span>
+                              <span className="text-[10px] font-sans font-semibold text-indigo-600">
+                                {ctrInstallments}x
+                              </span>
+                            </div>
                           </div>
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">

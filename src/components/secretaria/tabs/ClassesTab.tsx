@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ConfirmDialog } from '../../shared/ConfirmDialog';
+import { formatSafeDateBRL } from '../../../utils/contractEngine';
 import {
   WEEKDAY_CANONICAL_NAMES,
   WEEKDAY_FULL_LABELS,
@@ -657,7 +658,6 @@ export const ClassesTab: React.FC<Props> = ({
                 <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
                   <tr>
                     <th className="p-3">Aluno</th>
-                    <th className="p-3">CPF</th>
                     <th className="p-3">Telefone</th>
                     <th className="p-3">Data Matrícula</th>
                     <th className="p-3">Status</th>
@@ -667,32 +667,33 @@ export const ClassesTab: React.FC<Props> = ({
                 <tbody className="divide-y divide-slate-200">
                   {enrolledStudents.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="p-6 text-center text-slate-400">
+                      <td colSpan={5} className="p-6 text-center text-slate-400">
                         Nenhum aluno matriculado nesta turma ainda.
                       </td>
                     </tr>
                   ) : (
-                    enrolledStudents.map((s) => (
+                    enrolledStudents.map((s) => {
+                      const effectiveStatus = s.status || 'Ativo';
+                      return (
                       <tr key={s.id} className="hover:bg-slate-50">
                         <td className="p-3 font-semibold text-slate-900">{s.name}</td>
-                        <td className="p-3 text-slate-600 font-mono">{s.cpf}</td>
-                        <td className="p-3 text-slate-600">{s.phone}</td>
+                        <td className="p-3 text-slate-600">{s.phone || '—'}</td>
                         <td className="p-3 text-slate-600">
-                          {new Date(s.enrollmentDate).toLocaleDateString('pt-BR')}
+                          {formatSafeDateBRL(s.enrollmentDate)}
                         </td>
                         <td className="p-3">
                           <span
                             className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                              s.status === 'Ativo'
+                              effectiveStatus === 'Ativo'
                                 ? 'bg-emerald-100 text-emerald-800'
-                                : s.status === 'Suspenso'
+                                : effectiveStatus === 'Suspenso'
                                 ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                                : s.status === 'Cancelado'
+                                : effectiveStatus === 'Cancelado'
                                 ? 'bg-rose-100 text-rose-800'
                                 : 'bg-slate-100 text-slate-700'
                             }`}
                           >
-                            {s.status === 'Suspenso' ? 'Suspenso (Inadimplência)' : s.status}
+                            {effectiveStatus === 'Suspenso' ? 'Suspenso (Inadimplência)' : effectiveStatus}
                           </span>
                         </td>
                         <td className="p-3 text-right">
@@ -718,7 +719,8 @@ export const ClassesTab: React.FC<Props> = ({
                           </div>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>

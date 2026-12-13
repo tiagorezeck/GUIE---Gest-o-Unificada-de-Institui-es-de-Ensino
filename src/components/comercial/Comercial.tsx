@@ -24,6 +24,7 @@ import {
   ChevronRight,
   Tag,
 } from 'lucide-react';
+import { formatSafeDateBRL } from '../../utils/contractEngine';
 import {
   Lead,
   LeadStage,
@@ -759,7 +760,8 @@ export const Comercial: React.FC<Props> = ({
                                       {student.name}
                                     </strong>
                                     <span className="text-[10px] text-slate-400 font-mono">
-                                      CPF: {student.cpf} • Matrícula {student.enrollmentDate}
+                                      {student.enrollmentNumber ? `Mat. ${student.enrollmentNumber} • ` : ''}
+                                      Matrícula {formatSafeDateBRL(student.enrollmentDate)}
                                     </span>
                                   </div>
                                 </div>

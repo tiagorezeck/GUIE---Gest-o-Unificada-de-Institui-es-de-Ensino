@@ -573,6 +573,8 @@ function buildContractHtmlFromDeps(
     contractNumber: c.contractNumber,
     totalAmount: c.totalAmount,
     enrollmentFee: c.enrollmentFee ?? 0,
+    enrollmentDueDate: c.enrollmentDueDate || student.enrollmentDueDate || c.startDate,
+    enrollmentDate: student.enrollmentDate || c.startDate,
     installments: c.installments,
     installmentValue: c.installmentValue,
     dueDay: c.dueDay || student.dueDay || 10,
@@ -2892,7 +2894,7 @@ export const SchoolStore = {
     const fallbackWits = defaultWits.length >= 2 ? defaultWits : (state.defaultWitnesses || []).slice(0, 2);
 
     const installments = Math.max(1, Number(opts?.installments || course?.durationMonths || 12));
-    const enrollmentFee = Math.max(0, Number(opts?.enrollmentFee ?? 0));
+    const enrollmentFee = Math.max(0, Number(opts?.enrollmentFee ?? student.enrollmentFee ?? 0));
     const hasOverrideTotal =
       typeof opts?.totalAmountOverride === 'number' && opts.totalAmountOverride > 0;
     const installmentValue = hasOverrideTotal
@@ -2902,6 +2904,8 @@ export const SchoolStore = {
       ? Number(opts!.totalAmountOverride!.toFixed(2))
       : installmentValue * installments + enrollmentFee;
     const startDate = student.enrollmentDate || new Date().toISOString().split('T')[0];
+    const clampedDueDay = Math.max(1, Math.min(31, Number(student.dueDay || 10)));
+    const enrollmentDueDate = student.enrollmentDueDate || startDate;
     const endDateObj = new Date(startDate + 'T12:00:00');
     endDateObj.setMonth(endDateObj.getMonth() + installments);
     const endDate = endDateObj.toISOString().split('T')[0];
@@ -2922,9 +2926,11 @@ export const SchoolStore = {
       contractNumber: contractNum,
       totalAmount,
       enrollmentFee,
+      enrollmentDueDate,
+      enrollmentDate: startDate,
       installments,
       installmentValue,
-      dueDay: student.dueDay || 10,
+      dueDay: clampedDueDay,
       startDate,
       endDate,
       sellerName,
@@ -2956,9 +2962,10 @@ export const SchoolStore = {
       className: student.className || cls?.name || '',
       totalAmount,
       enrollmentFee,
+      enrollmentDueDate,
       installments,
       installmentValue,
-      dueDay: student.dueDay || 10,
+      dueDay: clampedDueDay,
       startDate,
       endDate,
       status: isManualSigned ? 'Assinado' : opts?.status || 'Pendente',
@@ -3080,6 +3087,7 @@ export const SchoolStore = {
 
       if (enrollmentFee > 0) {
         const feeCents = String(Math.round(enrollmentFee * 100)).padStart(14, '0');
+        const matDue = newStudent.enrollmentDueDate || newStudent.enrollmentDate || todayStr;
         createdBillets.push({
           id: `billet-${baseId}-mat`,
           billetNumber: `23793.${Math.floor(10000 + Math.random() * 90000)} ${Math.floor(10000 + Math.random() * 90000)}.${Math.floor(100000 + Math.random() * 900000)} ${Math.floor(10000 + Math.random() * 90000)}.${Math.floor(100000 + Math.random() * 900000)} 1 ${feeCents}`,
@@ -3089,20 +3097,24 @@ export const SchoolStore = {
           courseName: newStudent.courseName,
           className: newStudent.className,
           amount: enrollmentFee,
-          dueDate: newStudent.enrollmentDate || todayStr,
-          status: 'Aberto',
+          dueDate: matDue,
+          status: matDue < todayStr ? 'Vencido' : 'Aberto',
           barcode: `23791${Math.floor(1000000000 + Math.random() * 9000000000)}${Math.floor(1000000000 + Math.random() * 9000000000)}`,
           referenceMonth: `Matrícula (${String(today.getMonth() + 1).padStart(2, '0')}/${today.getFullYear()})`,
         });
       }
 
       if (newStudent.monthlyFee > 0) {
-        const dueDay = Math.max(1, Math.min(28, Number(newStudent.dueDay || 10)));
+        const dueDay = Math.max(1, Math.min(31, Number(newStudent.dueDay || 10)));
         const amountCents = String(Math.round(newStudent.monthlyFee * 100)).padStart(14, '0');
         for (let i = 0; i < totalInstallments; i++) {
-          const due = new Date(today.getFullYear(), today.getMonth() + i, dueDay);
-          const dueDateStr = due.toISOString().split('T')[0];
-          const refMonth = `${String(due.getMonth() + 1).padStart(2, '0')}/${due.getFullYear()}`;
+          const totalMonthsIndex = today.getFullYear() * 12 + today.getMonth() + i;
+          const targetYear = Math.floor(totalMonthsIndex / 12);
+          const targetMonthZero = totalMonthsIndex % 12;
+          const daysInMonth = new Date(targetYear, targetMonthZero + 1, 0).getDate();
+          const targetDay = Math.min(dueDay, daysInMonth);
+          const dueDateStr = `${String(targetYear).padStart(4, '0')}-${String(targetMonthZero + 1).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+          const refMonth = `${String(targetMonthZero + 1).padStart(2, '0')}/${targetYear}`;
           createdBillets.push({
             id: `billet-${baseId}-${i + 1}`,
             billetNumber: `23793.${Math.floor(10000 + Math.random() * 90000)} ${Math.floor(10000 + Math.random() * 90000)}.${Math.floor(100000 + Math.random() * 900000)} ${Math.floor(10000 + Math.random() * 90000)}.${Math.floor(100000 + Math.random() * 900000)} 1 ${amountCents}`,

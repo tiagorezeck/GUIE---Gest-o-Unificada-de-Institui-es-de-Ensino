@@ -12,6 +12,7 @@ import {
 } from '../../../types';
 import {
   maskCPF,
+  maskCpfOrCnpj,
   maskRG,
   maskPhone,
   maskCEP,
@@ -22,7 +23,13 @@ import {
 import { fetchAddressByCep } from '../../../utils/cep';
 import { StudentPhotoModal } from '../../estudante/StudentPhotoModal';
 import { DigitalSignaturePad } from '../../shared/DigitalSignaturePad';
-import { formatBRL, buildDataReplacementMap, renderContractFromTemplate } from '../../../utils/contractEngine';
+import {
+  formatBRL,
+  formatDateBRL,
+  calculateInstallmentEndDate,
+  buildDataReplacementMap,
+  renderContractFromTemplate,
+} from '../../../utils/contractEngine';
 import { INITIAL_CONTRACT_TEMPLATES, INITIAL_SCHOOL_INFO } from '../../../services/mockData';
 import { useResolvedMediaUrl } from '../../../services/offlineStorage';
 import { previewNextContractNumber, previewNextEnrollmentNumber } from '../../../services/store';
@@ -133,6 +140,7 @@ export const AddStudentTab: React.FC<Props> = ({
   // Step 3: Parent
   const [parentName, setParentName] = useState('');
   const [parentCpf, setParentCpf] = useState('');
+  const [parentBirthDate, setParentBirthDate] = useState('');
   const [relationship, setRelationship] = useState('Mãe');
   const [parentPhone, setParentPhone] = useState('');
   const [parentEmail, setParentEmail] = useState('');
@@ -142,7 +150,9 @@ export const AddStudentTab: React.FC<Props> = ({
   const [selectedCourseId, setSelectedCourseId] = useState(courses[0]?.id || '');
   const [selectedClassId, setSelectedClassId] = useState('');
   const [dueDay, setDueDay] = useState(10);
+  const [enrollmentDate, setEnrollmentDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [enrollmentFee, setEnrollmentFee] = useState(150);
+  const [enrollmentDueDate, setEnrollmentDueDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [paymentMethod, setPaymentMethod] = useState('PIX');
   const [entryPaymentDate, setEntryPaymentDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [workbooksCount, setWorkbooksCount] = useState(4);
@@ -209,10 +219,14 @@ export const AddStudentTab: React.FC<Props> = ({
   }, [defaultWitnesses, witness1Id, witness2Id]);
 
   const { renderedContractHtml, contractStartDate, contractEndDate, contractTotalAmount } = useMemo(() => {
-    const startIso = new Date().toISOString().split('T')[0];
-    const endIso = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().split('T')[0];
+    const startIso = enrollmentDate || new Date().toISOString().split('T')[0];
+    const courseInstallments = Math.max(1, Number(currentCourse?.durationMonths || 12));
+    const clampedDueDay = Math.max(1, Math.min(31, Number(dueDay || 10)));
+    const endIso =
+      calculateInstallmentEndDate(entryPaymentDate || startIso, courseInstallments, clampedDueDay) ||
+      new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().split('T')[0];
     const monthly = currentCourse?.monthlyFee || 0;
-    const totalAmt = monthly * 12 + (enrollmentFee || 0);
+    const totalAmt = monthly * courseInstallments + (enrollmentFee || 0);
     const targetClass = chosenClass || classes[0];
 
     const draftStudent: Student = {
@@ -240,6 +254,7 @@ export const AddStudentTab: React.FC<Props> = ({
       parent: {
         name: parentName || name || 'Contratante',
         cpf: parentCpf || cpf || '000.000.000-00',
+        birthDate: parentBirthDate || undefined,
         relationship,
         phone: parentPhone || phone,
         email: parentEmail || email,
@@ -250,8 +265,10 @@ export const AddStudentTab: React.FC<Props> = ({
       courseId: currentCourse?.id || '',
       courseName: currentCourse?.name || 'Curso Regular',
       enrollmentDate: startIso,
+      enrollmentFee: Number(enrollmentFee || 0),
+      enrollmentDueDate: enrollmentDueDate || startIso,
       monthlyFee: monthly,
-      dueDay,
+      dueDay: clampedDueDay,
       status: 'Ativo',
       documents: [],
       academicHistory: [],
@@ -266,9 +283,11 @@ export const AddStudentTab: React.FC<Props> = ({
       contractNumber,
       totalAmount: totalAmt,
       enrollmentFee,
-      installments: 12,
+      enrollmentDueDate: enrollmentDueDate || startIso,
+      enrollmentDate: startIso,
+      installments: courseInstallments,
       installmentValue: monthly,
-      dueDay,
+      dueDay: clampedDueDay,
       startDate: startIso,
       endDate: endIso,
       sellerName: 'Secretaria / Atendimento Presencial',
@@ -314,12 +333,15 @@ export const AddStudentTab: React.FC<Props> = ({
     zip,
     parentName,
     parentCpf,
+    parentBirthDate,
     relationship,
     parentPhone,
     parentEmail,
     isSelfResponsible,
     dueDay,
+    enrollmentDate,
     enrollmentFee,
+    enrollmentDueDate,
     paymentMethod,
     entryPaymentDate,
     workbooksCount,
@@ -327,6 +349,9 @@ export const AddStudentTab: React.FC<Props> = ({
     materialInstallments,
     defaultRep,
     resolvedLogoUrl,
+    alreadySignedContract,
+    manualEnrollmentNumber,
+    nextAutoEnrollmentPreview,
   ]);
 
   // Handle self responsible
@@ -335,12 +360,14 @@ export const AddStudentTab: React.FC<Props> = ({
     if (checked) {
       setParentName(name + ' (Próprio)');
       setParentCpf(cpf);
+      setParentBirthDate(birthDate);
       setRelationship('Próprio');
       setParentPhone(phone);
       setParentEmail(email);
     } else {
       setParentName('');
       setParentCpf('');
+      setParentBirthDate('');
       setRelationship('Mãe');
       setParentPhone('');
       setParentEmail('');
@@ -431,6 +458,7 @@ export const AddStudentTab: React.FC<Props> = ({
     }
 
     const courseInstallments = Math.max(1, Number(currentCourse?.durationMonths || 12));
+    const clampedDueDay = Math.max(1, Math.min(31, Number(dueDay || 10)));
     const effectiveContractNumber = alreadySignedContract
       ? manualContractNumber.trim()
       : contractNumber;
@@ -460,6 +488,7 @@ export const AddStudentTab: React.FC<Props> = ({
         parent: {
           name: parentName || name,
           cpf: (parentCpf || cpf).trim(),
+          birthDate: parentBirthDate || undefined,
           relationship,
           phone: parentPhone || phone,
           email: parentEmail || email,
@@ -469,9 +498,11 @@ export const AddStudentTab: React.FC<Props> = ({
         className: targetClass.name,
         courseId: currentCourse.id,
         courseName: currentCourse.name,
-        enrollmentDate: alreadySignedContract ? entryPaymentDate || contractStartDate : contractStartDate,
+        enrollmentDate: alreadySignedContract ? enrollmentDate || entryPaymentDate || contractStartDate : contractStartDate,
+        enrollmentFee: Number(enrollmentFee || 0),
+        enrollmentDueDate: enrollmentDueDate || enrollmentDate || contractStartDate,
         monthlyFee: currentCourse.monthlyFee,
-        dueDay,
+        dueDay: clampedDueDay,
         status: 'Ativo',
         notes,
         documents: [
@@ -512,9 +543,10 @@ export const AddStudentTab: React.FC<Props> = ({
           schoolRepresentativeName: repName,
           totalAmount: contractTotalAmount,
           enrollmentFee,
+          enrollmentDueDate: enrollmentDueDate || enrollmentDate || contractStartDate,
           installments: courseInstallments,
           installmentValue: currentCourse.monthlyFee,
-          dueDay,
+          dueDay: clampedDueDay,
           studentProfession: profession || 'Estudante',
           paymentMethod,
           entryPaymentDate,
@@ -554,9 +586,10 @@ export const AddStudentTab: React.FC<Props> = ({
           schoolRepresentativeName: repName,
           totalAmount: contractTotalAmount,
           enrollmentFee,
+          enrollmentDueDate: enrollmentDueDate || enrollmentDate || contractStartDate,
           installments: courseInstallments,
           installmentValue: currentCourse.monthlyFee,
-          dueDay,
+          dueDay: clampedDueDay,
           studentProfession: profession || 'Estudante',
           paymentMethod,
           entryPaymentDate,
@@ -1193,15 +1226,27 @@ export const AddStudentTab: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
-                <label className="block font-medium text-slate-700 mb-1">CPF do Responsável</label>
+                <label className="block font-medium text-slate-700 mb-1">CPF / CNPJ do Responsável</label>
                 <input
                   type="text"
-                  placeholder="000.000.000-00"
+                  placeholder={STANDARD_PLACEHOLDERS.cpf}
                   value={parentCpf}
-                  onChange={(e) => setParentCpf(maskCPF(e.target.value))}
+                  onChange={(e) => setParentCpf(maskCpfOrCnpj(e.target.value))}
                   className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Data de Nasc. Responsável
+                </label>
+                <input
+                  type="date"
+                  value={parentBirthDate}
+                  onChange={(e) => setParentBirthDate(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
                 />
               </div>
 
@@ -1293,6 +1338,49 @@ export const AddStudentTab: React.FC<Props> = ({
               </div>
             </div>
 
+            {/* Bloco 1: Matrícula separada das parcelas */}
+            <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2.5">
+              <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wide">
+                Matrícula
+              </h4>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Data da Matrícula</label>
+                  <input
+                    type="date"
+                    value={enrollmentDate}
+                    onChange={(e) => setEnrollmentDate(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Valor da Matrícula (R$)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    value={enrollmentFee}
+                    onChange={(e) => setEnrollmentFee(Number(e.target.value))}
+                    className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono font-bold tabular-nums outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Data de Vencimento
+                  </label>
+                  <input
+                    type="date"
+                    value={enrollmentDueDate}
+                    onChange={(e) => setEnrollmentDueDate(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Bloco 2: Parcelas & Condições */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-indigo-50/60 p-4 rounded-xl border border-indigo-100">
               <div>
                 <span className="text-slate-500 block mb-1">Mensalidade Fixada:</span>
@@ -1300,37 +1388,33 @@ export const AddStudentTab: React.FC<Props> = ({
                   R$ {currentCourse ? currentCourse.monthlyFee.toFixed(2) : '0.00'} / mês
                 </span>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  12 parcelas automáticas geradas no carnê financeiro.
+                  {Math.max(1, Number(currentCourse?.durationMonths || 12))} parcelas no carnê financeiro.
                 </p>
               </div>
 
               <div>
                 <label className="block font-medium text-slate-700 mb-1">
-                  Melhor Dia de Vencimento
-                </label>
-                <select
-                  value={dueDay}
-                  onChange={(e) => setDueDay(Number(e.target.value))}
-                  className="w-full border border-slate-300 rounded-lg p-2 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
-                >
-                  <option value={5}>Dia 05 de cada mês</option>
-                  <option value={10}>Dia 10 de cada mês</option>
-                  <option value={15}>Dia 15 de cada mês</option>
-                  <option value={20}>Dia 20 de cada mês</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Taxa de Matrícula / Entrada (R$)
+                  Dia de Vencimento (Boleto 1 a 31)
                 </label>
                 <input
                   type="number"
-                  min={0}
-                  value={enrollmentFee}
-                  onChange={(e) => setEnrollmentFee(Number(e.target.value))}
-                  className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono font-bold tabular-nums outline-none focus:ring-2 focus:ring-indigo-500"
+                  min={1}
+                  max={31}
+                  value={dueDay}
+                  onChange={(e) =>
+                    setDueDay(Math.max(1, Math.min(31, Number(e.target.value || 1))))
+                  }
+                  className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono font-bold outline-none focus:ring-2 focus:ring-indigo-500"
                 />
+              </div>
+
+              <div>
+                <span className="text-slate-600 font-medium block mb-1">
+                  Previsão Término (Entrada × Parcelas)
+                </span>
+                <div className="w-full border border-indigo-200 bg-white rounded-lg p-2 font-mono font-bold text-indigo-900">
+                  {formatDateBRL(contractEndDate) || '—'} ({Math.max(1, Number(currentCourse?.durationMonths || 12))}x)
+                </div>
               </div>
             </div>
 
@@ -1351,7 +1435,7 @@ export const AddStudentTab: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Data Pgto Entrada</label>
+                <label className="block font-medium text-slate-700 mb-1">Data Entrada (Parcelas)</label>
                 <input
                   type="date"
                   value={entryPaymentDate}

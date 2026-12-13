@@ -25,6 +25,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { getGradeAssessmentEntries } from '../../utils/gradingConfig';
+import { formatSafeDateBRL } from '../../utils/contractEngine';
 
 interface Props {
   student: Student | null;
@@ -313,13 +314,19 @@ export const StudentDetailsModal: React.FC<Props> = ({
                       <p className="font-mono font-bold text-indigo-700">Nº Matrícula: {student.enrollmentNumber}</p>
                     )}
                     <p className="font-medium text-slate-800">
-                      Início:{' '}
-                      {student.enrollmentDate
-                        ? new Date(student.enrollmentDate + 'T00:00:00').toLocaleDateString('pt-BR')
-                        : '—'}
+                      Matrícula:{' '}
+                      {formatSafeDateBRL(student.enrollmentDate)}
                     </p>
+                    {typeof student.enrollmentFee === 'number' && student.enrollmentFee > 0 && (
+                      <p className="text-slate-600">
+                        Taxa Matrícula: R$ {student.enrollmentFee.toFixed(2)}
+                        {student.enrollmentDueDate
+                          ? ` (Venc. ${formatSafeDateBRL(student.enrollmentDueDate)})`
+                          : ''}
+                      </p>
+                    )}
                     <p className="text-slate-600">Mensalidade: R$ {student.monthlyFee.toFixed(2)}</p>
-                    <p className="text-slate-600">Dia de Vencimento: {student.dueDay}</p>
+                    <p className="text-slate-600">Dia de Vencimento (Boleto): {student.dueDay}</p>
                     {(student.customScheduleDays?.length || student.customScheduleTime) && (
                       <p className="text-indigo-700 font-semibold mt-1">
                         Horário Individual:{' '}
@@ -365,23 +372,30 @@ export const StudentDetailsModal: React.FC<Props> = ({
                     {student.parent.relationship}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   <div>
-                    <span className="text-slate-400 block">CPF do Responsável</span>
-                    <p className="font-medium text-slate-800">{student.parent.cpf}</p>
+                    <span className="text-slate-400 block">CPF / CNPJ do Responsável</span>
+                    <p className="font-medium text-slate-800">{student.parent.cpf || '—'}</p>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Data de Nascimento</span>
+                    <p className="font-medium text-slate-800">
+                      {formatSafeDateBRL(student.parent.birthDate)}
+                    </p>
                   </div>
                   <div>
                     <span className="text-slate-400 block">Telefone / WhatsApp</span>
-                    <p className="font-medium text-slate-800">{student.parent.phone}</p>
+                    <p className="font-medium text-slate-800">{student.parent.phone || '—'}</p>
                   </div>
                   <div>
                     <span className="text-slate-400 block">E-mail</span>
-                    <p className="font-medium text-slate-800">{student.parent.email}</p>
+                    <p className="font-medium text-slate-800">{student.parent.email || '—'}</p>
                   </div>
-                  <div>
+                  <div className="col-span-2 sm:col-span-2">
                     <span className="text-slate-400 block">Responsável Financeiro?</span>
                     <p className="font-medium text-emerald-700 flex items-center gap-1">
-                      <CheckCircle className="w-3.5 h-3.5" /> Sim, contratante legal
+                      <CheckCircle className="w-3.5 h-3.5" />{' '}
+                      {student.parent.isFinancialResponsible ? 'Sim, contratante legal' : 'Aluno é o próprio contratante'}
                     </p>
                   </div>
                 </div>
@@ -429,7 +443,7 @@ export const StudentDetailsModal: React.FC<Props> = ({
 
                     {transfers.length === 0 && lifecycle.length === 0 ? (
                       <div className="p-3 bg-white border border-slate-200 rounded-xl text-slate-500 text-[11px]">
-                        Aluno permanece na turma de origem desde a matrícula ({new Date(student.enrollmentDate).toLocaleDateString('pt-BR')}).
+                        Aluno permanece na turma de origem desde a matrícula ({formatSafeDateBRL(student.enrollmentDate)}).
                       </div>
                     ) : (
                       <div className="space-y-2">

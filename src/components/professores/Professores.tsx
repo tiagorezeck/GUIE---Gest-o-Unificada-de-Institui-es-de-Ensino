@@ -1348,7 +1348,9 @@ export const Professores: React.FC<Props> = ({
                                       </span>
                                     )}
                                   </div>
-                                  <p className="text-[10px] text-slate-400">CPF: {st.cpf}</p>
+                                  {st.enrollmentNumber && (
+                                    <p className="text-[10px] text-slate-400 font-mono">Mat. {st.enrollmentNumber}</p>
+                                  )}
                                 </div>
                               </div>
                             </td>
@@ -2322,7 +2324,7 @@ export const Professores: React.FC<Props> = ({
 
                     <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
                       <div className="min-w-0 text-slate-500 font-medium truncate">
-                        <span className="font-mono">CPF: {st.cpf || '-'}</span>
+                        <span className="font-mono">{st.phone || st.email || '—'}</span>
                       </div>
                       <button
                         type="button"
@@ -2345,7 +2347,7 @@ export const Professores: React.FC<Props> = ({
                       <th className="p-3.5">Aluno</th>
                       <th className="p-3.5">Turma</th>
                       <th className="p-3.5">Curso & Módulo</th>
-                      <th className="p-3.5">CPF / Contato</th>
+                      <th className="p-3.5">Contato</th>
                       <th className="p-3.5">Status</th>
                       <th className="p-3.5 text-right">Ação</th>
                     </tr>
@@ -2389,7 +2391,7 @@ export const Professores: React.FC<Props> = ({
                             )}
                           </td>
                           <td className="p-3.5 font-mono text-slate-600 text-[11px]">
-                            {st.cpf || '-'}
+                            {st.phone || st.email || '—'}
                           </td>
                           <td className="p-3.5">
                             <span

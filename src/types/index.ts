@@ -11,6 +11,7 @@ export interface Address {
 export interface ParentInfo {
   name: string;
   cpf: string;
+  birthDate?: string;
   relationship: string;
   phone: string;
   email: string;
@@ -94,6 +95,8 @@ export interface Student {
   courseId: string;
   courseName: string;
   enrollmentDate: string;
+  enrollmentFee?: number;
+  enrollmentDueDate?: string;
   monthlyFee: number;
   dueDay: number;
   status: 'Ativo' | 'Suspenso' | 'Inativo' | 'Trancado' | 'Concluído' | 'Cancelado';
@@ -504,6 +507,7 @@ export interface Contract {
   schoolRepresentativeName?: string;
   totalAmount: number;
   enrollmentFee?: number;
+  enrollmentDueDate?: string;
   installments: number;
   installmentValue: number;
   dueDay?: number;

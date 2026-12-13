@@ -13,15 +13,17 @@ export const CONTRACT_PLACEHOLDERS: PlaceholderInfo[] = [
   { tag: '{{empresa.cnpj}}', label: 'CNPJ da Escola', category: 'empresa', example: '12.345.678/0001-90' },
   { tag: '{{contratante.nome}}', label: 'Nome do Contratante / Responsável', category: 'contratante', example: 'Maria Helena de Oliveira' },
   { tag: '{{contratante.cpf_cnpj}}', label: 'CPF/CNPJ do Contratante', category: 'contratante', example: '211.345.678-90' },
+  { tag: '{{contratante.data_nascimento}}', label: 'Data de Nascimento do Contratante', category: 'contratante', example: '15/05/1980' },
   { tag: '{{aluno.nome}}', label: 'Nome do Aluno', category: 'aluno', example: 'Lucas Gabriel Oliveira' },
   { tag: '{{aluno.matricula}}', label: 'Número da Matrícula do Aluno', category: 'aluno', example: 'MAT-0145' },
   { tag: '{{curso.nome}}', label: 'Nome do Curso', category: 'curso', example: 'Inglês Básico A1/A2' },
   { tag: '{{plano.nome}}', label: 'Nome da Turma / Modalidade', category: 'turma', example: 'ING-A1-NOTURNO' },
   { tag: '{{contrato.valor_total}}', label: 'Valor Total Contratado', category: 'contrato', example: 'R$ 3.360,00' },
-  { tag: '{{contrato.valor_matricula}}', label: 'Taxa de Matrícula', category: 'contrato', example: 'R$ 150,00' },
+  { tag: '{{contrato.valor_matricula}}', label: 'Valor da Matrícula', category: 'contrato', example: 'R$ 99,90' },
+  { tag: '{{contrato.vencimento_matricula}}', label: 'Vencimento da Matrícula', category: 'contrato', example: '10/10/2026' },
   { tag: '{{contrato.quantidade_parcelas}}', label: 'Quantidade de Parcelas', category: 'contrato', example: '12' },
   { tag: '{{contrato.valor_parcela}}', label: 'Valor da Parcela Mensal', category: 'contrato', example: 'R$ 280,00' },
-  { tag: '{{contrato.dia_vencimento}}', label: 'Dia do Vencimento', category: 'contrato', example: '10' },
+  { tag: '{{contrato.dia_vencimento}}', label: 'Dia do Vencimento (Boleto)', category: 'contrato', example: '10' },
   { tag: '{{contrato.data_inicio}}', label: 'Data de Início do Contrato', category: 'contrato', example: '05/02/2026' },
   { tag: '{{contrato.data_termino}}', label: 'Data de Término do Contrato', category: 'contrato', example: '05/02/2027' },
   { tag: '{{turma.dias_semana}}', label: 'Dias das Aulas', category: 'turma', example: 'Segunda e Quarta' },
@@ -63,16 +65,71 @@ export function formatBRL(amount: number): string {
 
 export function formatDateBRL(dateStr?: string): string {
   if (!dateStr) return '';
+  const trimmed = String(dateStr).trim();
+  if (!trimmed) return '';
   try {
-    const cleanDate = dateStr.split('T')[0];
-    const parts = cleanDate.split('-');
-    if (parts.length === 3) {
-      return `${parts[2]}/${parts[1]}/${parts[0]}`;
+    const cleanDate = trimmed.split('T')[0];
+    if (/^\d{2}\/\d{2}\/\d{4}$/.test(cleanDate)) {
+      return cleanDate;
     }
-    return new Date(dateStr).toLocaleDateString('pt-BR');
+    const parts = cleanDate.split('-');
+    if (parts.length === 3 && parts[0].length === 4) {
+      return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
+    }
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) return '';
+    return parsed.toLocaleDateString('pt-BR');
   } catch {
-    return dateStr;
+    return '';
   }
+}
+
+export function formatSafeDateBRL(dateStr?: string, fallback = '—'): string {
+  return formatDateBRL(dateStr) || fallback;
+}
+
+/**
+ * Computes the target contract end date from an entry/start ISO date (`YYYY-MM-DD`),
+ * installment count, and billet due day (1..31), clamping to each month's last day.
+ */
+export function calculateInstallmentEndDate(
+  baseDateIso?: string,
+  installments = 12,
+  dueDay = 10
+): string {
+  if (!baseDateIso) return '';
+  const clean = String(baseDateIso).trim().split('T')[0];
+  let year = 0;
+  let month = 0;
+  let day = 1;
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    const [y, m, d] = clean.split('-').map(Number);
+    year = y;
+    month = m;
+    day = d;
+  } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(clean)) {
+    const [d, m, y] = clean.split('/').map(Number);
+    year = y;
+    month = m;
+    day = d;
+  } else {
+    return '';
+  }
+
+  if (!year || !month) return '';
+  const count = Math.max(1, Math.round(Number(installments) || 1));
+  const clampedDue = Math.max(1, Math.min(31, Math.round(Number(dueDay || day || 10))));
+  const totalMonthsIndex = year * 12 + (month - 1) + count;
+  const targetYear = Math.floor(totalMonthsIndex / 12);
+  const targetMonthZero = totalMonthsIndex % 12;
+  const daysInTargetMonth = new Date(targetYear, targetMonthZero + 1, 0).getDate();
+  const targetDay = Math.min(clampedDue, daysInTargetMonth);
+
+  return `${String(targetYear).padStart(4, '0')}-${String(targetMonthZero + 1).padStart(
+    2,
+    '0'
+  )}-${String(targetDay).padStart(2, '0')}`;
 }
 
 export function escapeHtml(input: string): string {
@@ -106,6 +163,8 @@ export interface ContractDataMap {
   contractNumber: string;
   totalAmount: number;
   enrollmentFee?: number;
+  enrollmentDueDate?: string;
+  enrollmentDate?: string;
   installments: number;
   installmentValue: number;
   dueDay?: number;
@@ -132,6 +191,9 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
   const isParentContract = data.student.parent && data.student.parent.isFinancialResponsible && data.student.parent.name;
   const contratanteName = isParentContract ? data.student.parent.name : data.student.name;
   const contratanteCpf = isParentContract ? data.student.parent.cpf : data.student.cpf;
+  const contratanteBirthDate = isParentContract
+    ? data.student.parent?.birthDate || ''
+    : data.student.birthDate || '';
 
   const effectiveDays =
     data.student.customScheduleDays && data.student.customScheduleDays.length > 0
@@ -161,6 +223,10 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
     : '1 ano';
 
   const punctuality = data.punctualityDiscountPercent ?? 10;
+  const enrollmentFeeVal = data.enrollmentFee ?? data.student.enrollmentFee ?? 0;
+  const enrollmentDueVal =
+    data.enrollmentDueDate || data.student.enrollmentDueDate || data.enrollmentDate || data.student.enrollmentDate || data.startDate;
+  const effectiveDueDay = Math.max(1, Math.min(31, Number(data.dueDay || data.student.dueDay || 10)));
 
   return {
     '{{contrato.numero}}': data.contractNumber,
@@ -168,15 +234,17 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
     '{{empresa.cnpj}}': data.schoolInfo.cnpj,
     '{{contratante.nome}}': contratanteName,
     '{{contratante.cpf_cnpj}}': contratanteCpf || 'Não informado',
+    '{{contratante.data_nascimento}}': formatDateBRL(contratanteBirthDate) || 'Não informada',
     '{{aluno.nome}}': data.student.name,
     '{{aluno.matricula}}': data.student.enrollmentNumber || data.student.id,
     '{{curso.nome}}': data.customCourseName || data.student.courseName || data.course?.name || 'Curso Regular',
     '{{plano.nome}}': data.customClassName || data.student.className || data.classItem?.name || 'Turma Regular',
     '{{contrato.valor_total}}': formatBRL(data.totalAmount),
-    '{{contrato.valor_matricula}}': formatBRL(data.enrollmentFee || 0),
+    '{{contrato.valor_matricula}}': formatBRL(enrollmentFeeVal),
+    '{{contrato.vencimento_matricula}}': formatDateBRL(enrollmentDueVal) || 'Não informado',
     '{{contrato.quantidade_parcelas}}': String(data.installments || 12),
     '{{contrato.valor_parcela}}': formatBRL(data.installmentValue || 0),
-    '{{contrato.dia_vencimento}}': String(data.dueDay || data.student.dueDay || 10),
+    '{{contrato.dia_vencimento}}': String(effectiveDueDay),
     '{{contrato.data_inicio}}': formatDateBRL(data.startDate),
     '{{contrato.data_termino}}': formatDateBRL(data.endDate),
     '{{turma.dias_semana}}': scheduleDays,
@@ -300,6 +368,7 @@ export function renderFichaMatriculaHtml(
     <div class="flex flex-wrap gap-x-6 gap-y-0.5">
       <span><strong>Contratante / Responsável Legal:</strong> ${e('{{contratante.nome}}')}</span>
       <span><strong>CPF/CNPJ do Contratante:</strong> <span class="font-mono tabular-nums">${e('{{contratante.cpf_cnpj}}')}</span></span>
+      <span><strong>Data de Nasc. Contratante:</strong> <span class="font-mono tabular-nums">${e('{{contratante.data_nascimento}}')}</span></span>
     </div>
     <div class="flex flex-wrap gap-x-6 gap-y-0.5">
       <span><strong>Aluno:</strong> ${e('{{aluno.nome}}')}</span>
@@ -330,14 +399,15 @@ export function renderFichaMatriculaHtml(
   <div class="text-center font-extrabold uppercase tracking-wide py-1 px-3 border-b border-slate-400 bg-slate-100">${paymentTitle}</div>
   <div class="p-2.5 space-y-2 leading-relaxed">
     <div class="flex flex-wrap gap-x-5 gap-y-0.5 font-mono tabular-nums">
-      <span><strong>Valor Total do Curso:</strong> ${e('{{contrato.valor_total}}')}</span>
-      <span><strong>Mensalidade / Parcela:</strong> ${e('{{contrato.valor_parcela}}')}</span>
-      <span><strong>Taxa de Matrícula:</strong> ${e('{{contrato.valor_matricula}}')}</span>
-      <span><strong>Data do Pagamento da entrada:</strong> ${e('{{contrato.data_entrada}}')}</span>
+      <span><strong>Valor da Matrícula:</strong> ${e('{{contrato.valor_matricula}}')}</span>
+      <span><strong>Vencimento da Matrícula:</strong> ${e('{{contrato.vencimento_matricula}}')}</span>
     </div>
     <div class="flex flex-wrap gap-x-5 gap-y-0.5 font-mono tabular-nums">
+      <span><strong>Valor Total do Curso:</strong> ${e('{{contrato.valor_total}}')}</span>
+      <span><strong>Mensalidade / Parcela:</strong> ${e('{{contrato.valor_parcela}}')}</span>
       <span><strong>Quantidade de parcelas:</strong> ${e('{{contrato.quantidade_parcelas}}')}</span>
-      <span><strong>Vencimento das parcelas:</strong> Dia ${e('{{contrato.dia_vencimento}}')}</span>
+      <span><strong>Data Entrada (Parcelas):</strong> ${e('{{contrato.data_entrada}}')}</span>
+      <span><strong>Vencimento (Boleto):</strong> Dia ${e('{{contrato.dia_vencimento}}')}</span>
     </div>
     <div class="flex flex-wrap gap-x-6 gap-y-0.5">
       <span><strong>FORMA DE PAGTO:</strong> ${e('{{contrato.forma_pagamento}}')}</span>
