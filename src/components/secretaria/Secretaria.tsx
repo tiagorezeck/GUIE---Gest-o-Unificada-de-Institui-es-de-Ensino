@@ -63,6 +63,8 @@ interface Props {
       skipAutoBillets?: boolean;
       installments?: number;
       enrollmentFee?: number;
+      enrollmentPaymentStatus?: 'Pago' | 'Agendado';
+      entryPaymentDate?: string;
       paymentMethod?: string;
     }
   ) => Student;
@@ -332,6 +334,8 @@ export const Secretaria: React.FC<Props> = ({
           <SecretariaDigitalTab
             documentRequests={documentRequests}
             students={students}
+            billets={billets}
+            contracts={contracts}
             notificationLogs={notificationLogs}
             onUpdateStatus={onUpdateDocStatus}
             onRequestDoc={onRequestDoc}

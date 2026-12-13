@@ -13,6 +13,7 @@ import {
 } from '../../types';
 import {
   buildDataReplacementMap,
+  calculateInstallmentEndDate,
   renderContractFromTemplate,
   checkMissingContractData,
   formatBRL,
@@ -223,17 +224,16 @@ export const GenerateContractModal: React.FC<Props> = ({
   }, [selectedTemplate, customizeTextsHere]);
 
   const endDate = useMemo(() => {
-    if (editingContract?.endDate && editingContract.startDate === startDate) {
+    const baseEntry = entryPaymentDate || startDate;
+    if (
+      editingContract?.endDate &&
+      (editingContract.entryPaymentDate || editingContract.startDate) === baseEntry &&
+      editingContract.installments === installments
+    ) {
       return editingContract.endDate;
     }
-    try {
-      const d = new Date(startDate);
-      d.setFullYear(d.getFullYear() + 1);
-      return d.toISOString().split('T')[0];
-    } catch {
-      return startDate;
-    }
-  }, [startDate, editingContract]);
+    return calculateInstallmentEndDate(baseEntry, installments) || baseEntry || startDate;
+  }, [startDate, entryPaymentDate, installments, editingContract]);
 
   const totalAmount = useMemo(
     () => installments * installmentValue + (enrollmentFee || 0),
@@ -267,6 +267,12 @@ export const GenerateContractModal: React.FC<Props> = ({
       contractNumber,
       totalAmount,
       enrollmentFee,
+      enrollmentDueDate:
+        editingContract?.enrollmentDueDate ||
+        selectedStudent.enrollmentDueDate ||
+        selectedStudent.enrollmentDate ||
+        startDate,
+      enrollmentDate: selectedStudent.enrollmentDate || startDate,
       installments,
       installmentValue,
       dueDay,
@@ -401,6 +407,13 @@ export const GenerateContractModal: React.FC<Props> = ({
       })),
       totalAmount,
       enrollmentFee,
+      enrollmentDueDate:
+        editingContract?.enrollmentDueDate ||
+        selectedStudent.enrollmentDueDate ||
+        selectedStudent.enrollmentDate ||
+        startDate,
+      enrollmentPaymentStatus:
+        editingContract?.enrollmentPaymentStatus ?? selectedStudent.enrollmentPaymentStatus,
       installments,
       installmentValue,
       dueDay,
@@ -804,9 +817,11 @@ export const GenerateContractModal: React.FC<Props> = ({
                 <input
                   type="number"
                   min={1}
-                  max={28}
+                  max={31}
                   value={dueDay}
-                  onChange={(e) => setDueDay(Number(e.target.value))}
+                  onChange={(e) =>
+                    setDueDay(Math.max(1, Math.min(31, Number(e.target.value || 1))))
+                  }
                   className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold tabular-nums outline-none"
                 />
               </div>

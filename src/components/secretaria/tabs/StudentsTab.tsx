@@ -20,10 +20,12 @@ import {
   PauseCircle,
   PlayCircle,
   Ban,
+  AlertTriangle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatShortScheduleDays, sortClassesByWeekday } from '../../../utils/classSorting';
 import { ConfirmDialog } from '../../shared/ConfirmDialog';
+import { formatDateBRL, getEnrollmentFeeStatusInfo } from '../../../utils/contractEngine';
 import {
   detectSequenceFromExisting,
   formatSequentialNumber,
@@ -145,7 +147,18 @@ export const StudentsTab: React.FC<Props> = ({
       student.className.toLowerCase().includes(searchTerm.toLowerCase());
 
     const overdueList = getStudentOverdueBillets(student.id);
-    const isOverdue = overdueList.length > 0;
+    const studentContract = contracts.find((c) => c.studentId === student.id);
+    const studentBillets = billets.filter((b) => b.studentId === student.id);
+    const enrollmentInfo = getEnrollmentFeeStatusInfo({
+      enrollmentPaymentStatus:
+        student.enrollmentPaymentStatus || studentContract?.enrollmentPaymentStatus,
+      enrollmentDueDate:
+        student.enrollmentDueDate || studentContract?.enrollmentDueDate || student.enrollmentDate,
+      enrollmentDate: student.enrollmentDate,
+      studentBillets,
+      referenceDate: today,
+    });
+    const isOverdue = overdueList.length > 0 || enrollmentInfo.isOverdue;
 
     let matchesStatus = true;
     if (statusFilter === 'inadimplente') {
@@ -291,8 +304,20 @@ export const StudentsTab: React.FC<Props> = ({
               ) : (
                 filteredStudents.map((student) => {
                   const overdueList = getStudentOverdueBillets(student.id);
-                  const isOverdue = overdueList.length > 0;
                   const studentContract = contracts.find((c) => c.studentId === student.id);
+                  const studentBillets = billets.filter((b) => b.studentId === student.id);
+                  const enrollmentInfo = getEnrollmentFeeStatusInfo({
+                    enrollmentPaymentStatus:
+                      student.enrollmentPaymentStatus || studentContract?.enrollmentPaymentStatus,
+                    enrollmentDueDate:
+                      student.enrollmentDueDate ||
+                      studentContract?.enrollmentDueDate ||
+                      student.enrollmentDate,
+                    enrollmentDate: student.enrollmentDate,
+                    studentBillets,
+                    referenceDate: today,
+                  });
+                  const isOverdue = overdueList.length > 0;
 
                   return (
                     <tr key={student.id} className="hover:bg-slate-50 transition">
@@ -400,6 +425,20 @@ export const StudentsTab: React.FC<Props> = ({
                               <span>{student.status || 'Ativo'}</span>
                             </button>
                           ) : null}
+
+                          {enrollmentInfo.isOverdue && (
+                            <button
+                              type="button"
+                              onClick={() => onEditStudent(student)}
+                              className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-200 transition shadow-xs flex items-center gap-1 cursor-pointer"
+                              title={`Matrícula agendada para ${formatDateBRL(
+                                enrollmentInfo.dueDate
+                              )} venceu e está pendente! Clique para atualizar.`}
+                            >
+                              <AlertTriangle className="w-3 h-3 text-rose-600" />
+                              <span>Matrícula Pendente</span>
+                            </button>
+                          )}
 
                           {isOverdue && (
                             <button

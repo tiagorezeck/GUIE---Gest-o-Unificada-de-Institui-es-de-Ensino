@@ -1,4 +1,4 @@
-import { ContractTemplate, SchoolInfo, Student, ClassItem, Course, SchoolRepresentative } from '../types';
+import { ContractTemplate, SchoolInfo, Student, ClassItem, Course, SchoolRepresentative, Billet, Contract } from '../types';
 
 export interface PlaceholderInfo {
   tag: string;
@@ -89,13 +89,14 @@ export function formatSafeDateBRL(dateStr?: string, fallback = '—'): string {
 }
 
 /**
- * Computes the target contract end date from an entry/start ISO date (`YYYY-MM-DD`),
- * installment count, and billet due day (1..31), clamping to each month's last day.
+ * Computes the contract end date from an entry/start ISO date (`YYYY-MM-DD`) and
+ * installment count, preserving the entry calendar day (e.g. 02/01/2026 + 24x => 02/01/2028),
+ * clamping only to each target month's last valid day.
  */
 export function calculateInstallmentEndDate(
   baseDateIso?: string,
   installments = 12,
-  dueDay = 10
+  _dueDay?: number
 ): string {
   if (!baseDateIso) return '';
   const clean = String(baseDateIso).trim().split('T')[0];
@@ -119,17 +120,184 @@ export function calculateInstallmentEndDate(
 
   if (!year || !month) return '';
   const count = Math.max(1, Math.round(Number(installments) || 1));
-  const clampedDue = Math.max(1, Math.min(31, Math.round(Number(dueDay || day || 10))));
+  const clampedDay = Math.max(1, Math.min(31, Math.round(Number(day || 1))));
   const totalMonthsIndex = year * 12 + (month - 1) + count;
   const targetYear = Math.floor(totalMonthsIndex / 12);
   const targetMonthZero = totalMonthsIndex % 12;
   const daysInTargetMonth = new Date(targetYear, targetMonthZero + 1, 0).getDate();
-  const targetDay = Math.min(clampedDue, daysInTargetMonth);
+  const targetDay = Math.min(clampedDay, daysInTargetMonth);
 
   return `${String(targetYear).padStart(4, '0')}-${String(targetMonthZero + 1).padStart(
     2,
     '0'
   )}-${String(targetDay).padStart(2, '0')}`;
+}
+
+/**
+ * Computes the first installment due date (following month after entry) and
+ * the last installment due date using the billet due day (1..31).
+ */
+export function calculateInstallmentScheduleDates(
+  entryDateIso?: string,
+  installments = 12,
+  dueDay = 10
+): { firstInstallmentDueDate: string; lastInstallmentDueDate: string } {
+  if (!entryDateIso) {
+    return { firstInstallmentDueDate: '', lastInstallmentDueDate: '' };
+  }
+  const clean = String(entryDateIso).trim().split('T')[0];
+  let year = 0;
+  let month = 0;
+  let day = 1;
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    const [y, m, d] = clean.split('-').map(Number);
+    year = y;
+    month = m;
+    day = d;
+  } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(clean)) {
+    const [d, m, y] = clean.split('/').map(Number);
+    year = y;
+    month = m;
+    day = d;
+  } else {
+    return { firstInstallmentDueDate: '', lastInstallmentDueDate: '' };
+  }
+
+  if (!year || !month) {
+    return { firstInstallmentDueDate: '', lastInstallmentDueDate: '' };
+  }
+
+  const count = Math.max(1, Math.round(Number(installments) || 1));
+  const clampedDue = Math.max(1, Math.min(31, Math.round(Number(dueDay || day || 10))));
+
+  const formatMonthOffset = (offset: number) => {
+    const totalMonthsIndex = year * 12 + (month - 1) + offset;
+    const targetYear = Math.floor(totalMonthsIndex / 12);
+    const targetMonthZero = totalMonthsIndex % 12;
+    const daysInTargetMonth = new Date(targetYear, targetMonthZero + 1, 0).getDate();
+    const targetDay = Math.min(clampedDue, daysInTargetMonth);
+    return `${String(targetYear).padStart(4, '0')}-${String(targetMonthZero + 1).padStart(
+      2,
+      '0'
+    )}-${String(targetDay).padStart(2, '0')}`;
+  };
+
+  return {
+    firstInstallmentDueDate: formatMonthOffset(1),
+    lastInstallmentDueDate: formatMonthOffset(count),
+  };
+}
+
+export interface EnrollmentFeeStatusInfo {
+  rawStatus: 'Pago' | 'Agendado';
+  effectiveStatus: 'Pago' | 'Agendado' | 'Pendente';
+  isOverdue: boolean;
+  dueDate: string;
+}
+
+export function getEnrollmentFeeStatusInfo(params: {
+  enrollmentPaymentStatus?: 'Pago' | 'Agendado';
+  enrollmentDueDate?: string;
+  enrollmentDate?: string;
+  studentBillets?: Billet[];
+  referenceDate?: string;
+}): EnrollmentFeeStatusInfo {
+  const todayStr = params.referenceDate || new Date().toISOString().split('T')[0];
+  const matBillet = (params.studentBillets || []).find(
+    (b) =>
+      b.status !== 'Cancelado' &&
+      (b.id.endsWith('-mat') || (b.referenceMonth || '').toLowerCase().includes('matr'))
+  );
+
+  const rawStatus: 'Pago' | 'Agendado' =
+    params.enrollmentPaymentStatus ||
+    (matBillet?.status === 'Pago' ? 'Pago' : 'Agendado');
+
+  const dueDate = (
+    params.enrollmentDueDate ||
+    matBillet?.dueDate ||
+    params.enrollmentDate ||
+    ''
+  )
+    .trim()
+    .split('T')[0];
+
+  const isOverdue = rawStatus === 'Agendado' && Boolean(dueDate) && dueDate < todayStr;
+  const effectiveStatus: 'Pago' | 'Agendado' | 'Pendente' =
+    rawStatus === 'Pago' ? 'Pago' : isOverdue ? 'Pendente' : 'Agendado';
+
+  return {
+    rawStatus,
+    effectiveStatus,
+    isOverdue,
+    dueDate,
+  };
+}
+
+export interface CertificateReleaseStatus {
+  canRelease: boolean;
+  hasBillets: boolean;
+  totalInstallments: number;
+  paidCount: number;
+  unpaidCount: number;
+  lastInstallmentDueDate?: string;
+  reason?: string;
+}
+
+export function getCertificateReleaseStatus(
+  studentId: string,
+  billets: Billet[],
+  contract?: Contract | null
+): CertificateReleaseStatus {
+  const activeBillets = (billets || []).filter(
+    (b) => b.studentId === studentId && b.status !== 'Cancelado'
+  );
+  const installmentBillets = activeBillets.filter(
+    (b) => !b.id.endsWith('-mat') && !(b.referenceMonth || '').toLowerCase().includes('matr')
+  );
+  const relevantBillets = installmentBillets.length > 0 ? installmentBillets : activeBillets;
+  const paidCount = relevantBillets.filter((b) => b.status === 'Pago').length;
+  const unpaidBillets = relevantBillets.filter((b) => b.status !== 'Pago');
+
+  const sortedByDue = [...relevantBillets].sort((a, b) =>
+    String(a.dueDate || '').localeCompare(String(b.dueDate || ''))
+  );
+  const lastDueFromBillets = sortedByDue[sortedByDue.length - 1]?.dueDate;
+  const lastDueFromContract = contract
+    ? calculateInstallmentScheduleDates(
+        contract.entryPaymentDate || contract.startDate,
+        contract.installments,
+        contract.dueDay
+      ).lastInstallmentDueDate
+    : undefined;
+
+  if (relevantBillets.length === 0) {
+    return {
+      canRelease: true,
+      hasBillets: false,
+      totalInstallments: contract?.installments || 0,
+      paidCount: 0,
+      unpaidCount: 0,
+      lastInstallmentDueDate: lastDueFromContract || contract?.endDate,
+      reason: 'Sem boletos lançados no financeiro; confirme a quitação da última parcela antes de entregar.',
+    };
+  }
+
+  const canRelease = unpaidBillets.length === 0;
+  return {
+    canRelease,
+    hasBillets: true,
+    totalInstallments: relevantBillets.length,
+    paidCount,
+    unpaidCount: unpaidBillets.length,
+    lastInstallmentDueDate: lastDueFromBillets || lastDueFromContract || contract?.endDate,
+    reason: canRelease
+      ? undefined
+      : `Certificado bloqueado: restam ${unpaidBillets.length} parcela(s) em aberto/vencida(s) até ${
+          formatDateBRL(lastDueFromBillets || lastDueFromContract) || 'quitação final'
+        }. Entrega permitida somente após o pagamento da última parcela.`,
+  };
 }
 
 export function escapeHtml(input: string): string {
@@ -406,12 +574,16 @@ export function renderFichaMatriculaHtml(
       <span><strong>Valor Total do Curso:</strong> ${e('{{contrato.valor_total}}')}</span>
       <span><strong>Mensalidade / Parcela:</strong> ${e('{{contrato.valor_parcela}}')}</span>
       <span><strong>Quantidade de parcelas:</strong> ${e('{{contrato.quantidade_parcelas}}')}</span>
-      <span><strong>Data Entrada (Parcelas):</strong> ${e('{{contrato.data_entrada}}')}</span>
+      <span><strong>Data Entrada (Início):</strong> ${e('{{contrato.data_entrada}}')}</span>
+      <span><strong>Data de Término:</strong> ${e('{{contrato.data_termino}}')}</span>
       <span><strong>Vencimento (Boleto):</strong> Dia ${e('{{contrato.dia_vencimento}}')}</span>
     </div>
     <div class="flex flex-wrap gap-x-6 gap-y-0.5">
       <span><strong>FORMA DE PAGTO:</strong> ${e('{{contrato.forma_pagamento}}')}</span>
       <span><strong>TX. ADMINISTRATIVA:</strong> <span class="font-mono tabular-nums">${e('{{contrato.taxa_administrativa}}')}</span> por boleto.</span>
+    </div>
+    <div class="text-[10.5px] font-semibold text-slate-800 bg-slate-100 px-2 py-1 rounded border border-slate-300">
+      Certificado de conclusão: a emissão e entrega do certificado serão realizadas somente após a quitação integral da última parcela prevista neste contrato.
     </div>
     ${paymentNotesHtml ? `<div class="space-y-1.5 text-slate-800 pt-0.5">${paymentNotesHtml}</div>` : ''}
   </div>

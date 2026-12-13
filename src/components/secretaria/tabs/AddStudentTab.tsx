@@ -27,6 +27,8 @@ import {
   formatBRL,
   formatDateBRL,
   calculateInstallmentEndDate,
+  calculateInstallmentScheduleDates,
+  getEnrollmentFeeStatusInfo,
   buildDataReplacementMap,
   renderContractFromTemplate,
 } from '../../../utils/contractEngine';
@@ -54,6 +56,9 @@ import {
   Shuffle,
   Hash,
   FileCheck2,
+  Clock,
+  AlertTriangle,
+  Award,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -75,6 +80,8 @@ interface Props {
       skipAutoBillets?: boolean;
       installments?: number;
       enrollmentFee?: number;
+      enrollmentPaymentStatus?: 'Pago' | 'Agendado';
+      entryPaymentDate?: string;
       paymentMethod?: string;
     }
   ) => Student;
@@ -153,6 +160,7 @@ export const AddStudentTab: React.FC<Props> = ({
   const [enrollmentDate, setEnrollmentDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [enrollmentFee, setEnrollmentFee] = useState(150);
   const [enrollmentDueDate, setEnrollmentDueDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [enrollmentPaymentStatus, setEnrollmentPaymentStatus] = useState<'Pago' | 'Agendado'>('Agendado');
   const [paymentMethod, setPaymentMethod] = useState('PIX');
   const [entryPaymentDate, setEntryPaymentDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [workbooksCount, setWorkbooksCount] = useState(4);
@@ -218,12 +226,29 @@ export const AddStudentTab: React.FC<Props> = ({
     return [w1, w2].filter(Boolean) as DefaultWitness[];
   }, [defaultWitnesses, witness1Id, witness2Id]);
 
+  const enrollmentStatusInfo = useMemo(
+    () =>
+      getEnrollmentFeeStatusInfo({
+        enrollmentPaymentStatus,
+        enrollmentDueDate,
+        enrollmentDate,
+      }),
+    [enrollmentPaymentStatus, enrollmentDueDate, enrollmentDate]
+  );
+
+  const installmentSchedule = useMemo(() => {
+    const startIso = entryPaymentDate || enrollmentDate || new Date().toISOString().split('T')[0];
+    const courseInstallments = Math.max(1, Number(currentCourse?.durationMonths || 12));
+    const clampedDueDay = Math.max(1, Math.min(31, Number(dueDay || 10)));
+    return calculateInstallmentScheduleDates(startIso, courseInstallments, clampedDueDay);
+  }, [entryPaymentDate, enrollmentDate, currentCourse?.durationMonths, dueDay]);
+
   const { renderedContractHtml, contractStartDate, contractEndDate, contractTotalAmount } = useMemo(() => {
-    const startIso = enrollmentDate || new Date().toISOString().split('T')[0];
+    const startIso = entryPaymentDate || enrollmentDate || new Date().toISOString().split('T')[0];
     const courseInstallments = Math.max(1, Number(currentCourse?.durationMonths || 12));
     const clampedDueDay = Math.max(1, Math.min(31, Number(dueDay || 10)));
     const endIso =
-      calculateInstallmentEndDate(entryPaymentDate || startIso, courseInstallments, clampedDueDay) ||
+      calculateInstallmentEndDate(startIso, courseInstallments) ||
       new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().split('T')[0];
     const monthly = currentCourse?.monthlyFee || 0;
     const totalAmt = monthly * courseInstallments + (enrollmentFee || 0);
@@ -264,9 +289,10 @@ export const AddStudentTab: React.FC<Props> = ({
       className: targetClass?.name || 'Turma Regular',
       courseId: currentCourse?.id || '',
       courseName: currentCourse?.name || 'Curso Regular',
-      enrollmentDate: startIso,
+      enrollmentDate: enrollmentDate || startIso,
       enrollmentFee: Number(enrollmentFee || 0),
-      enrollmentDueDate: enrollmentDueDate || startIso,
+      enrollmentDueDate: enrollmentDueDate || enrollmentDate || startIso,
+      enrollmentPaymentStatus,
       monthlyFee: monthly,
       dueDay: clampedDueDay,
       status: 'Ativo',
@@ -498,9 +524,14 @@ export const AddStudentTab: React.FC<Props> = ({
         className: targetClass.name,
         courseId: currentCourse.id,
         courseName: currentCourse.name,
-        enrollmentDate: alreadySignedContract ? enrollmentDate || entryPaymentDate || contractStartDate : contractStartDate,
+        enrollmentDate: enrollmentDate || contractStartDate,
         enrollmentFee: Number(enrollmentFee || 0),
         enrollmentDueDate: enrollmentDueDate || enrollmentDate || contractStartDate,
+        enrollmentPaymentStatus,
+        enrollmentPaidDate:
+          enrollmentPaymentStatus === 'Pago'
+            ? new Date().toISOString().split('T')[0]
+            : undefined,
         monthlyFee: currentCourse.monthlyFee,
         dueDay: clampedDueDay,
         status: 'Ativo',
@@ -522,6 +553,8 @@ export const AddStudentTab: React.FC<Props> = ({
         skipAutoBillets: alreadySignedContract ? !generateBilletsForLegacy : false,
         installments: courseInstallments,
         enrollmentFee: Number(enrollmentFee || 0),
+        enrollmentPaymentStatus,
+        entryPaymentDate: entryPaymentDate || contractStartDate,
         paymentMethod,
       }
     );
@@ -544,6 +577,7 @@ export const AddStudentTab: React.FC<Props> = ({
           totalAmount: contractTotalAmount,
           enrollmentFee,
           enrollmentDueDate: enrollmentDueDate || enrollmentDate || contractStartDate,
+          enrollmentPaymentStatus,
           installments: courseInstallments,
           installmentValue: currentCourse.monthlyFee,
           dueDay: clampedDueDay,
@@ -587,6 +621,7 @@ export const AddStudentTab: React.FC<Props> = ({
           totalAmount: contractTotalAmount,
           enrollmentFee,
           enrollmentDueDate: enrollmentDueDate || enrollmentDate || contractStartDate,
+          enrollmentPaymentStatus,
           installments: courseInstallments,
           installmentValue: currentCourse.monthlyFee,
           dueDay: clampedDueDay,
@@ -1339,11 +1374,35 @@ export const AddStudentTab: React.FC<Props> = ({
             </div>
 
             {/* Bloco 1: Matrícula separada das parcelas */}
-            <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2.5">
-              <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wide">
-                Matrícula
-              </h4>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div
+              className={`p-4 rounded-xl border space-y-2.5 ${
+                enrollmentStatusInfo.isOverdue
+                  ? 'bg-rose-50/70 border-rose-300'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wide">
+                  Matrícula
+                </h4>
+                {enrollmentStatusInfo.effectiveStatus === 'Pago' ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                    <CheckCircle className="w-3.5 h-3.5" />
+                    <span>Matrícula Paga</span>
+                  </span>
+                ) : enrollmentStatusInfo.isOverdue ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <span>Pendente (Prazo Agendado Vencido)</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Agendada para {formatDateBRL(enrollmentDueDate) || '—'}</span>
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">Data da Matrícula</label>
                   <input
@@ -1377,44 +1436,99 @@ export const AddStudentTab: React.FC<Props> = ({
                     className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Situação da Matrícula
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 bg-white border border-slate-300 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setEnrollmentPaymentStatus('Pago')}
+                      className={`py-1.5 px-2 rounded-md text-xs font-bold flex items-center justify-center gap-1 transition ${
+                        enrollmentPaymentStatus === 'Pago'
+                          ? 'bg-emerald-600 text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <CheckCircle className="w-3.5 h-3.5" />
+                      <span>Pago</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEnrollmentPaymentStatus('Agendado')}
+                      className={`py-1.5 px-2 rounded-md text-xs font-bold flex items-center justify-center gap-1 transition ${
+                        enrollmentPaymentStatus === 'Agendado'
+                          ? enrollmentStatusInfo.isOverdue
+                            ? 'bg-rose-600 text-white shadow-2xs'
+                            : 'bg-amber-500 text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>Agendado</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
             {/* Bloco 2: Parcelas & Condições */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-indigo-50/60 p-4 rounded-xl border border-indigo-100">
-              <div>
-                <span className="text-slate-500 block mb-1">Mensalidade Fixada:</span>
-                <span className="text-xl font-bold text-indigo-900 tabular-nums">
-                  R$ {currentCourse ? currentCourse.monthlyFee.toFixed(2) : '0.00'} / mês
-                </span>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  {Math.max(1, Number(currentCourse?.durationMonths || 12))} parcelas no carnê financeiro.
-                </p>
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Dia de Vencimento (Boleto 1 a 31)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={31}
-                  value={dueDay}
-                  onChange={(e) =>
-                    setDueDay(Math.max(1, Math.min(31, Number(e.target.value || 1))))
-                  }
-                  className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono font-bold outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-
-              <div>
-                <span className="text-slate-600 font-medium block mb-1">
-                  Previsão Término (Entrada × Parcelas)
-                </span>
-                <div className="w-full border border-indigo-200 bg-white rounded-lg p-2 font-mono font-bold text-indigo-900">
-                  {formatDateBRL(contractEndDate) || '—'} ({Math.max(1, Number(currentCourse?.durationMonths || 12))}x)
+            <div className="bg-indigo-50/60 p-4 rounded-xl border border-indigo-100 space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <span className="text-slate-500 block mb-1">Mensalidade Fixada:</span>
+                  <span className="text-xl font-bold text-indigo-900 tabular-nums">
+                    R$ {currentCourse ? currentCourse.monthlyFee.toFixed(2) : '0.00'} / mês
+                  </span>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {Math.max(1, Number(currentCourse?.durationMonths || 12))} parcelas no carnê financeiro.
+                  </p>
                 </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Dia de Vencimento (Boleto 1 a 31)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={31}
+                    value={dueDay}
+                    onChange={(e) =>
+                      setDueDay(Math.max(1, Math.min(31, Number(e.target.value || 1))))
+                    }
+                    className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono font-bold outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <span className="text-slate-600 font-medium block mb-1">
+                    Data de Término do Contrato ({Math.max(1, Number(currentCourse?.durationMonths || 12))}x)
+                  </span>
+                  <div className="w-full border border-indigo-200 bg-white rounded-lg p-2 font-mono font-bold text-indigo-900">
+                    {formatDateBRL(contractEndDate) || '—'}
+                  </div>
+                </div>
+              </div>
+              <div className="pt-2 border-t border-indigo-200/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-indigo-950">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span>
+                    <strong>1ª Parcela (mês seguinte):</strong>{' '}
+                    <span className="font-mono font-bold">
+                      {formatDateBRL(installmentSchedule.firstInstallmentDueDate) || '—'}
+                    </span>
+                  </span>
+                  <span>
+                    <strong>Última Parcela:</strong>{' '}
+                    <span className="font-mono font-bold">
+                      {formatDateBRL(installmentSchedule.lastInstallmentDueDate) || '—'}
+                    </span>
+                  </span>
+                </div>
+                <span className="flex items-center gap-1 text-slate-700 font-semibold">
+                  <Award className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Certificado liberado somente após o pagamento da última parcela.</span>
+                </span>
               </div>
             </div>
 

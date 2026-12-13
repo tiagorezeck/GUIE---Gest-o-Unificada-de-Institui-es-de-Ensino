@@ -25,7 +25,11 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { getGradeAssessmentEntries } from '../../utils/gradingConfig';
-import { formatSafeDateBRL } from '../../utils/contractEngine';
+import {
+  formatSafeDateBRL,
+  getCertificateReleaseStatus,
+  getEnrollmentFeeStatusInfo,
+} from '../../utils/contractEngine';
 
 interface Props {
   student: Student | null;
@@ -60,6 +64,13 @@ export const StudentDetailsModal: React.FC<Props> = ({
 
   const studentBillets = billets.filter((b) => b.studentId === student.id);
   const studentGrades = grades.filter((g) => g.studentId === student.id);
+  const enrollmentStatusInfo = getEnrollmentFeeStatusInfo({
+    enrollmentPaymentStatus: student.enrollmentPaymentStatus,
+    enrollmentDueDate: student.enrollmentDueDate || student.enrollmentDate,
+    enrollmentDate: student.enrollmentDate,
+    studentBillets,
+  });
+  const certReleaseStatus = getCertificateReleaseStatus(student.id, billets);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
@@ -318,14 +329,27 @@ export const StudentDetailsModal: React.FC<Props> = ({
                       {formatSafeDateBRL(student.enrollmentDate)}
                     </p>
                     {typeof student.enrollmentFee === 'number' && student.enrollmentFee > 0 && (
-                      <p className="text-slate-600">
-                        Taxa Matrícula: R$ {student.enrollmentFee.toFixed(2)}
-                        {student.enrollmentDueDate
-                          ? ` (Venc. ${formatSafeDateBRL(student.enrollmentDueDate)})`
-                          : ''}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                        <span className="text-slate-600">
+                          Taxa Matrícula: R$ {student.enrollmentFee.toFixed(2)}
+                          {student.enrollmentDueDate
+                            ? ` (Venc. ${formatSafeDateBRL(student.enrollmentDueDate)})`
+                            : ''}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                            enrollmentStatusInfo.effectiveStatus === 'Pago'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : enrollmentStatusInfo.effectiveStatus === 'Pendente'
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {enrollmentStatusInfo.effectiveStatus}
+                        </span>
+                      </div>
                     )}
-                    <p className="text-slate-600">Mensalidade: R$ {student.monthlyFee.toFixed(2)}</p>
+                    <p className="text-slate-600 mt-0.5">Mensalidade: R$ {student.monthlyFee.toFixed(2)}</p>
                     <p className="text-slate-600">Dia de Vencimento (Boleto): {student.dueDay}</p>
                     {(student.customScheduleDays?.length || student.customScheduleTime) && (
                       <p className="text-indigo-700 font-semibold mt-1">
@@ -724,8 +748,24 @@ export const StudentDetailsModal: React.FC<Props> = ({
           {/* TAB 4: BOLETOS */}
           {activeTab === 'billets' && (
             <div className="space-y-4 text-xs text-slate-700">
-              <div className="flex justify-between items-center">
+              <div className="flex flex-wrap justify-between items-center gap-2">
                 <p className="text-slate-500">Carnê de mensalidades vinculado a este cadastro:</p>
+                <span
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1.5 ${
+                    certReleaseStatus.canRelease && certReleaseStatus.hasBillets
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-amber-50 text-amber-900 border-amber-200'
+                  }`}
+                >
+                  <Award className="w-3.5 h-3.5" />
+                  <span>
+                    {certReleaseStatus.hasBillets
+                      ? certReleaseStatus.canRelease
+                        ? `Última parcela quitada (${certReleaseStatus.paidCount}/${certReleaseStatus.totalInstallments}) • Certificado liberado`
+                        : `Certificado retido até pagamento da última parcela (${certReleaseStatus.paidCount}/${certReleaseStatus.totalInstallments} pagas)`
+                      : 'Certificado liberado somente após o pagamento da última parcela'}
+                  </span>
+                </span>
               </div>
 
               <div className="border border-slate-200 rounded-lg overflow-hidden">

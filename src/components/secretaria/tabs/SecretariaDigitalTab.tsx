@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { DocumentRequest, Student, NotificationLog } from '../../../types';
+import { DocumentRequest, Student, NotificationLog, Billet, Contract } from '../../../types';
 import {
   FileText,
   CheckCircle,
@@ -13,11 +13,17 @@ import {
   ShieldCheck,
   Check,
   Filter,
+  AlertTriangle,
+  Lock,
 } from 'lucide-react';
+import { toast } from 'sonner';
+import { formatDateBRL, getCertificateReleaseStatus } from '../../../utils/contractEngine';
 
 interface Props {
   documentRequests: DocumentRequest[];
   students: Student[];
+  billets?: Billet[];
+  contracts?: Contract[];
   notificationLogs?: NotificationLog[];
   onUpdateStatus: (id: string, status: DocumentRequest['status'], pickupNotes?: string) => void;
   onRequestDoc: (studentId: string, studentName: string, docType: string, pickupNotes?: string) => void;
@@ -27,6 +33,8 @@ interface Props {
 export const SecretariaDigitalTab: React.FC<Props> = ({
   documentRequests,
   students,
+  billets = [],
+  contracts = [],
   notificationLogs = [],
   onUpdateStatus,
   onRequestDoc,
@@ -62,6 +70,30 @@ export const SecretariaDigitalTab: React.FC<Props> = ({
   const countProcessing = documentRequests.filter((d) => d.status === 'Processando').length;
   const countAvailable = documentRequests.filter((d) => d.status === 'Disponível').length;
   const countDelivered = documentRequests.filter((d) => d.status === 'Entregue').length;
+
+  const isCertificateDocType = (typeStr?: string) =>
+    String(typeStr || '').toLowerCase().includes('certificado');
+
+  const handleAdvanceStatus = (
+    req: DocumentRequest,
+    nextStatus: DocumentRequest['status']
+  ) => {
+    if (
+      isCertificateDocType(req.docType) &&
+      (nextStatus === 'Disponível' || nextStatus === 'Entregue')
+    ) {
+      const studentContract = contracts.find((c) => c.studentId === req.studentId);
+      const certStatus = getCertificateReleaseStatus(req.studentId, billets, studentContract);
+      if (!certStatus.canRelease) {
+        toast.error(
+          certStatus.reason ||
+            'O certificado só pode ser liberado/entregue após o pagamento da última parcela!'
+        );
+        return;
+      }
+    }
+    onUpdateStatus(req.id, nextStatus);
+  };
 
   const handleNotifyStudentWhatsApp = (req: DocumentRequest) => {
     const student = students.find((s) => s.id === req.studentId);
@@ -210,86 +242,144 @@ export const SecretariaDigitalTab: React.FC<Props> = ({
                     </td>
                   </tr>
                 ) : (
-                  filteredRequests.map((req) => (
-                    <tr key={req.id} className="hover:bg-slate-50 transition">
-                      <td className="p-3.5">
-                        <span className="font-bold text-slate-900 block">{req.studentName}</span>
-                        <span className="text-[10px] text-slate-400">ID: {req.studentId}</span>
-                      </td>
-                      <td className="p-3.5 font-semibold text-slate-800">{req.docType}</td>
-                      <td className="p-3.5 text-slate-500 whitespace-nowrap">
-                        {new Date(req.requestDate).toLocaleDateString('pt-BR')}
-                      </td>
-                      <td className="p-3.5 text-slate-600 max-w-xs truncate" title={req.pickupNotes}>
-                        {req.pickupNotes || 'Solicitação online padrão'}
-                      </td>
-                      <td className="p-3.5">
-                        <span
-                          className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                            req.status === 'Disponível' || req.status === 'Entregue'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : req.status === 'Processando'
-                              ? 'bg-blue-100 text-blue-800'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {req.status}
-                        </span>
-                      </td>
-                      <td className="p-3.5 text-right">
-                        <div className="flex items-center justify-end space-x-1.5">
-                          {/* Notify via WhatsApp button */}
-                          <button
-                            onClick={() => handleNotifyStudentWhatsApp(req)}
-                            className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-lg transition"
-                            title="Notificar Aluno via WhatsApp"
-                          >
-                            <MessageCircle className="w-4 h-4" />
-                          </button>
+                  filteredRequests.map((req) => {
+                    const isCert = isCertificateDocType(req.docType);
+                    const stContract = contracts.find((c) => c.studentId === req.studentId);
+                    const certStatus = isCert
+                      ? getCertificateReleaseStatus(req.studentId, billets, stContract)
+                      : null;
 
-                          {/* Preview / Digital stamp */}
-                          <button
-                            onClick={() => setPreviewDoc(req)}
-                            className="p-1.5 text-slate-700 hover:bg-slate-100 rounded-lg transition"
-                            title="Visualizar / Imprimir Documento"
-                          >
-                            <Printer className="w-4 h-4" />
-                          </button>
-
-                          {/* Status progression buttons */}
-                          {req.status === 'Pendente' && (
-                            <button
-                              onClick={() => onUpdateStatus(req.id, 'Processando')}
-                              className="px-2.5 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded font-medium"
+                    return (
+                      <tr key={req.id} className="hover:bg-slate-50 transition">
+                        <td className="p-3.5">
+                          <span className="font-bold text-slate-900 block">{req.studentName}</span>
+                          <span className="text-[10px] text-slate-400">ID: {req.studentId}</span>
+                        </td>
+                        <td className="p-3.5">
+                          <span className="font-semibold text-slate-800 block">{req.docType}</span>
+                          {certStatus && (
+                            <span
+                              className={`inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded text-[10px] font-bold ${
+                                !certStatus.canRelease
+                                  ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                  : certStatus.hasBillets
+                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                  : 'bg-amber-100 text-amber-800 border border-amber-200'
+                              }`}
+                              title={
+                                certStatus.reason ||
+                                'Todas as parcelas quitadas — entrega do certificado liberada.'
+                              }
                             >
-                              Processar
-                            </button>
-                          )}
-                          {req.status === 'Processando' && (
-                            <button
-                              onClick={() => onUpdateStatus(req.id, 'Disponível')}
-                              className="px-2.5 py-1 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded font-medium"
-                            >
-                              Disponibilizar
-                            </button>
-                          )}
-                          {req.status === 'Disponível' && (
-                            <button
-                              onClick={() => onUpdateStatus(req.id, 'Entregue')}
-                              className="px-2.5 py-1 bg-slate-800 text-white hover:bg-slate-700 rounded font-medium"
-                            >
-                              Concluir Entrega
-                            </button>
-                          )}
-                          {req.status === 'Entregue' && (
-                            <span className="text-emerald-700 font-medium text-[11px] flex items-center gap-1 justify-end">
-                              <Check className="w-3.5 h-3.5" /> Entregue
+                              {!certStatus.canRelease ? (
+                                <>
+                                  <Lock className="w-3 h-3" />
+                                  <span>
+                                    Retido • Faltam {certStatus.unpaidCount} parcela(s)
+                                  </span>
+                                </>
+                              ) : certStatus.hasBillets ? (
+                                <span>
+                                  Última parcela quitada ({certStatus.paidCount}/{certStatus.totalInstallments})
+                                </span>
+                              ) : (
+                                <span>Conferir quitação da última parcela</span>
+                              )}
                             </span>
                           )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                        <td className="p-3.5 text-slate-500 whitespace-nowrap">
+                          {new Date(req.requestDate).toLocaleDateString('pt-BR')}
+                        </td>
+                        <td className="p-3.5 text-slate-600 max-w-xs truncate" title={req.pickupNotes}>
+                          {req.pickupNotes || 'Solicitação online padrão'}
+                        </td>
+                        <td className="p-3.5">
+                          <span
+                            className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              req.status === 'Disponível' || req.status === 'Entregue'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : req.status === 'Processando'
+                                ? 'bg-blue-100 text-blue-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {req.status}
+                          </span>
+                        </td>
+                        <td className="p-3.5 text-right">
+                          <div className="flex items-center justify-end space-x-1.5">
+                            {/* Notify via WhatsApp button */}
+                            <button
+                              onClick={() => handleNotifyStudentWhatsApp(req)}
+                              className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-lg transition"
+                              title="Notificar Aluno via WhatsApp"
+                            >
+                              <MessageCircle className="w-4 h-4" />
+                            </button>
+
+                            {/* Preview / Digital stamp */}
+                            <button
+                              onClick={() => setPreviewDoc(req)}
+                              className="p-1.5 text-slate-700 hover:bg-slate-100 rounded-lg transition"
+                              title="Visualizar / Imprimir Documento"
+                            >
+                              <Printer className="w-4 h-4" />
+                            </button>
+
+                            {/* Status progression buttons */}
+                            {req.status === 'Pendente' && (
+                              <button
+                                onClick={() => handleAdvanceStatus(req, 'Processando')}
+                                className="px-2.5 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded font-medium"
+                              >
+                                Processar
+                              </button>
+                            )}
+                            {req.status === 'Processando' && (
+                              <button
+                                onClick={() => handleAdvanceStatus(req, 'Disponível')}
+                                className={`px-2.5 py-1 rounded font-medium ${
+                                  certStatus && !certStatus.canRelease
+                                    ? 'bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200'
+                                    : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                }`}
+                                title={
+                                  certStatus && !certStatus.canRelease
+                                    ? certStatus.reason
+                                    : 'Disponibilizar documento'
+                                }
+                              >
+                                Disponibilizar
+                              </button>
+                            )}
+                            {req.status === 'Disponível' && (
+                              <button
+                                onClick={() => handleAdvanceStatus(req, 'Entregue')}
+                                className={`px-2.5 py-1 rounded font-medium ${
+                                  certStatus && !certStatus.canRelease
+                                    ? 'bg-rose-600 text-white hover:bg-rose-700'
+                                    : 'bg-slate-800 text-white hover:bg-slate-700'
+                                }`}
+                                title={
+                                  certStatus && !certStatus.canRelease
+                                    ? certStatus.reason
+                                    : 'Concluir Entrega'
+                                }
+                              >
+                                Concluir Entrega
+                              </button>
+                            )}
+                            {req.status === 'Entregue' && (
+                              <span className="text-emerald-700 font-medium text-[11px] flex items-center gap-1 justify-end">
+                                <Check className="w-3.5 h-3.5" /> Entregue
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -410,6 +500,26 @@ export const SecretariaDigitalTab: React.FC<Props> = ({
                 </select>
               </div>
 
+              {isCertificateDocType(docType) &&
+                selectedStudentId &&
+                (() => {
+                  const stContract = contracts.find((c) => c.studentId === selectedStudentId);
+                  const certStatus = getCertificateReleaseStatus(
+                    selectedStudentId,
+                    billets,
+                    stContract
+                  );
+                  if (certStatus.canRelease) return null;
+                  return (
+                    <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-900 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Aviso Financeiro:</strong> {certStatus.reason}
+                      </span>
+                    </div>
+                  );
+                })()}
+
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Observações ou Motivo da Solicitação</label>
                 <textarea
@@ -442,71 +552,105 @@ export const SecretariaDigitalTab: React.FC<Props> = ({
       )}
 
       {/* Preview Digital Document Modal */}
-      {previewDoc && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full overflow-hidden animate-in fade-in zoom-in-95">
-            <div className="p-4 bg-slate-900 text-white flex justify-between items-center">
-              <h3 className="font-bold text-sm flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                Visualização do Documento Digital Autenticado
-              </h3>
-              <button onClick={() => setPreviewDoc(null)} className="text-slate-400 hover:text-white">✕</button>
-            </div>
+      {previewDoc && (() => {
+        const isCert = isCertificateDocType(previewDoc.docType);
+        const stContract = contracts.find((c) => c.studentId === previewDoc.studentId);
+        const certStatus = isCert
+          ? getCertificateReleaseStatus(previewDoc.studentId, billets, stContract)
+          : null;
+        const isBlocked = Boolean(certStatus && !certStatus.canRelease);
 
-            <div className="p-8 space-y-6 text-slate-800 bg-slate-50/50">
-              <div className="text-center border-b pb-4">
-                <h2 className="text-lg font-bold text-slate-900 uppercase tracking-wide">
-                  Secretaria Escolar — GUIE
-                </h2>
-                <p className="text-xs text-slate-500">Secretaria Escolar Geral • Documento Digital Autenticado</p>
-                <div className="mt-4 inline-block px-3 py-1 bg-indigo-100 text-indigo-900 font-bold rounded-lg text-xs">
-                  {previewDoc.docType}
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+            <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full overflow-hidden animate-in fade-in zoom-in-95">
+              <div className="p-4 bg-slate-900 text-white flex justify-between items-center">
+                <h3 className="font-bold text-sm flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  Visualização do Documento Digital Autenticado
+                </h3>
+                <button onClick={() => setPreviewDoc(null)} className="text-slate-400 hover:text-white">✕</button>
+              </div>
+
+              <div className="p-8 space-y-6 text-slate-800 bg-slate-50/50">
+                {isBlocked && certStatus && (
+                  <div className="p-3.5 bg-rose-50 border border-rose-300 rounded-xl text-xs text-rose-900 flex items-start gap-2">
+                    <Lock className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-bold">Entrega do Certificado Bloqueada por Parcelas em Aberto</p>
+                      <p className="text-[11px] mt-0.5">
+                        {certStatus.reason}
+                        {certStatus.lastInstallmentDueDate
+                          ? ` (Vencimento previsto da última parcela: ${formatDateBRL(certStatus.lastInstallmentDueDate)})`
+                          : ''}
+                      </p>
+                    </div>
+                  </div>
+                )}
+                <div className="text-center border-b pb-4">
+                  <h2 className="text-lg font-bold text-slate-900 uppercase tracking-wide">
+                    Secretaria Escolar — GUIE
+                  </h2>
+                  <p className="text-xs text-slate-500">Secretaria Escolar Geral • Documento Digital Autenticado</p>
+                  <div className="mt-4 inline-block px-3 py-1 bg-indigo-100 text-indigo-900 font-bold rounded-lg text-xs">
+                    {previewDoc.docType}
+                  </div>
+                </div>
+
+                <div className="text-xs space-y-3 leading-relaxed">
+                  <p>
+                    Certificamos para os devidos fins que o(a) aluno(a){' '}
+                    <strong className="text-slate-900 font-bold underline">{previewDoc.studentName}</strong> encontra-se
+                    devidamente registrado(a) nesta instituição de ensino.
+                  </p>
+                  <p>
+                    A presente certidão é emitida com status <strong>{previewDoc.status}</strong> em{' '}
+                    {new Date(previewDoc.requestDate).toLocaleDateString('pt-BR')}, sob o protocolo{' '}
+                    <code className="bg-slate-200 px-1.5 py-0.5 rounded font-mono text-slate-800">{previewDoc.id}</code>.
+                  </p>
+                  <p className="text-slate-500 italic">
+                    Observações complementares: {previewDoc.pickupNotes || 'Documento autenticado eletronicamente.'}
+                  </p>
+                </div>
+
+                <div className="border-t pt-4 flex items-center justify-between text-[11px] text-slate-500">
+                  <div className="flex items-center gap-2 text-emerald-700 font-semibold">
+                    <ShieldCheck className="w-4 h-4" />
+                    Assinatura Digital Válida
+                  </div>
+                  <span>Código de Verificação: {previewDoc.id.toUpperCase()}-VERIFIED</span>
                 </div>
               </div>
 
-              <div className="text-xs space-y-3 leading-relaxed">
-                <p>
-                  Certificamos para os devidos fins que o(a) aluno(a){' '}
-                  <strong className="text-slate-900 font-bold underline">{previewDoc.studentName}</strong> encontra-se
-                  devidamente registrado(a) nesta instituição de ensino.
-                </p>
-                <p>
-                  A presente certidão é emitida com status <strong>{previewDoc.status}</strong> em{' '}
-                  {new Date(previewDoc.requestDate).toLocaleDateString('pt-BR')}, sob o protocolo{' '}
-                  <code className="bg-slate-200 px-1.5 py-0.5 rounded font-mono text-slate-800">{previewDoc.id}</code>.
-                </p>
-                <p className="text-slate-500 italic">
-                  Observações complementares: {previewDoc.pickupNotes || 'Documento autenticado eletronicamente.'}
-                </p>
+              <div className="p-4 bg-slate-100 flex justify-end gap-2 border-t border-slate-200">
+                <button
+                  onClick={() => setPreviewDoc(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-semibold"
+                >
+                  Fechar
+                </button>
+                <button
+                  disabled={isBlocked}
+                  onClick={() => {
+                    if (isBlocked) {
+                      toast.error(certStatus?.reason || 'Aguarde o pagamento da última parcela.');
+                      return;
+                    }
+                    window.print();
+                  }}
+                  className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-xs ${
+                    isBlocked
+                      ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                      : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                  }`}
+                >
+                  {isBlocked ? <Lock className="w-3.5 h-3.5" /> : <Printer className="w-3.5 h-3.5" />}
+                  <span>{isBlocked ? 'Aguardando Quitação' : 'Imprimir Documento'}</span>
+                </button>
               </div>
-
-              <div className="border-t pt-4 flex items-center justify-between text-[11px] text-slate-500">
-                <div className="flex items-center gap-2 text-emerald-700 font-semibold">
-                  <ShieldCheck className="w-4 h-4" />
-                  Assinatura Digital Válida
-                </div>
-                <span>Código de Verificação: {previewDoc.id.toUpperCase()}-VERIFIED</span>
-              </div>
-            </div>
-
-            <div className="p-4 bg-slate-100 flex justify-end gap-2 border-t border-slate-200">
-              <button
-                onClick={() => setPreviewDoc(null)}
-                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-semibold"
-              >
-                Fechar
-              </button>
-              <button
-                onClick={() => window.print()}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-xs"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                Imprimir Documento
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

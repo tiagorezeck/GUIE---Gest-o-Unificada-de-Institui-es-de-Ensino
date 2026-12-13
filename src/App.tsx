@@ -1246,6 +1246,7 @@ export default function App() {
           classes={store.classes}
           courses={store.courses}
           contracts={store.contracts}
+          billets={store.billets}
           schoolInfo={store.schoolInfo}
           onClose={() => setSelectedStudentForEdit(null)}
           onSave={(id, updates) => store.updateStudent(id, updates)}

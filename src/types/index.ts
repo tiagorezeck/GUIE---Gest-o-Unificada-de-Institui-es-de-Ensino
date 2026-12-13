@@ -97,6 +97,8 @@ export interface Student {
   enrollmentDate: string;
   enrollmentFee?: number;
   enrollmentDueDate?: string;
+  enrollmentPaymentStatus?: 'Pago' | 'Agendado';
+  enrollmentPaidDate?: string;
   monthlyFee: number;
   dueDay: number;
   status: 'Ativo' | 'Suspenso' | 'Inativo' | 'Trancado' | 'Concluído' | 'Cancelado';
@@ -508,6 +510,7 @@ export interface Contract {
   totalAmount: number;
   enrollmentFee?: number;
   enrollmentDueDate?: string;
+  enrollmentPaymentStatus?: 'Pago' | 'Agendado';
   installments: number;
   installmentValue: number;
   dueDay?: number;

@@ -127,7 +127,11 @@ import {
   scheduleDatabaseSnapshotMirror,
   writeDatabaseSnapshotToLocal,
 } from './offlineStorage';
-import { buildDataReplacementMap, renderContractFromTemplate } from '../utils/contractEngine';
+import {
+  buildDataReplacementMap,
+  calculateInstallmentEndDate,
+  renderContractFromTemplate,
+} from '../utils/contractEngine';
 import { generateRandomWitnesses } from '../utils/witnessUtils';
 import { formatRoomList, parseRoomList, sortClassesByWeekday, sortScheduleDays } from '../utils/classSorting';
 import {
@@ -2867,6 +2871,8 @@ export const SchoolStore = {
     opts?: {
       installments?: number;
       enrollmentFee?: number;
+      enrollmentPaymentStatus?: 'Pago' | 'Agendado';
+      entryPaymentDate?: string;
       paymentMethod?: string;
       sellerName?: string;
       saleSplits?: SaleParticipantSplit[];
@@ -2903,12 +2909,15 @@ export const SchoolStore = {
     const totalAmount = hasOverrideTotal
       ? Number(opts!.totalAmountOverride!.toFixed(2))
       : installmentValue * installments + enrollmentFee;
-    const startDate = student.enrollmentDate || new Date().toISOString().split('T')[0];
+    const effectiveEntry =
+      (opts?.entryPaymentDate || student.enrollmentDate || new Date().toISOString().split('T')[0]).split('T')[0];
+    const startDate = effectiveEntry;
     const clampedDueDay = Math.max(1, Math.min(31, Number(student.dueDay || 10)));
-    const enrollmentDueDate = student.enrollmentDueDate || startDate;
-    const endDateObj = new Date(startDate + 'T12:00:00');
-    endDateObj.setMonth(endDateObj.getMonth() + installments);
-    const endDate = endDateObj.toISOString().split('T')[0];
+    const enrollmentDueDate = student.enrollmentDueDate || student.enrollmentDate || startDate;
+    const enrollmentPaymentStatus =
+      opts?.enrollmentPaymentStatus ?? student.enrollmentPaymentStatus;
+    const endDate =
+      calculateInstallmentEndDate(effectiveEntry, installments) || effectiveEntry;
     const contractNum =
       opts?.contractNumber?.trim() || this.allocateNextContractNumber();
     const splitsList = opts?.saleSplits && opts.saleSplits.length > 0 ? opts.saleSplits : undefined;
@@ -2927,7 +2936,7 @@ export const SchoolStore = {
       totalAmount,
       enrollmentFee,
       enrollmentDueDate,
-      enrollmentDate: startDate,
+      enrollmentDate: student.enrollmentDate || startDate,
       installments,
       installmentValue,
       dueDay: clampedDueDay,
@@ -2937,7 +2946,7 @@ export const SchoolStore = {
       representative: defaultRep,
       studentProfession: student.profession || 'Estudante',
       paymentMethod: opts?.paymentMethod || 'PIX / Boleto',
-      entryPaymentDate: startDate,
+      entryPaymentDate: effectiveEntry,
       administrativeFee: 0,
       punctualityDiscountPercent: 10,
       workbooksCount: 0,
@@ -2963,6 +2972,7 @@ export const SchoolStore = {
       totalAmount,
       enrollmentFee,
       enrollmentDueDate,
+      enrollmentPaymentStatus,
       installments,
       installmentValue,
       dueDay: clampedDueDay,
@@ -2975,7 +2985,7 @@ export const SchoolStore = {
       templateVersion: isManualSigned ? undefined : template?.version || 2,
       documentVersion: 1,
       paymentMethod: opts?.paymentMethod || 'PIX / Boleto',
-      entryPaymentDate: startDate,
+      entryPaymentDate: effectiveEntry,
       sellerName,
       saleSplits: splitsList,
       leadId: opts?.leadId,
@@ -3012,6 +3022,8 @@ export const SchoolStore = {
       skipAutoBillets?: boolean;
       installments?: number;
       enrollmentFee?: number;
+      enrollmentPaymentStatus?: 'Pago' | 'Agendado';
+      entryPaymentDate?: string;
       paymentMethod?: string;
       sellerName?: string;
       saleSplits?: SaleParticipantSplit[];
@@ -3029,8 +3041,11 @@ export const SchoolStore = {
       { ...studentData, id, academicHistory: [] } as Student,
       state.classes
     );
+    const enrollmentPaymentStatus =
+      options?.enrollmentPaymentStatus ?? studentData.enrollmentPaymentStatus;
     const newStudent: Student = {
       ...studentData,
+      enrollmentPaymentStatus,
       classId: resolvedClass?.id || studentData.classId,
       className: resolvedClass?.name || studentData.className,
       enrollmentNumber,
@@ -3064,12 +3079,14 @@ export const SchoolStore = {
       1,
       Math.min(48, Number(options?.installments || course?.durationMonths || 12))
     );
-    const enrollmentFee = Math.max(0, Number(options?.enrollmentFee ?? 0));
+    const enrollmentFee = Math.max(0, Number(options?.enrollmentFee ?? newStudent.enrollmentFee ?? 0));
 
     if (!options?.skipAutoContract) {
       this.createOfficialContractForStudent(newStudent, {
         installments: totalInstallments,
         enrollmentFee,
+        enrollmentPaymentStatus,
+        entryPaymentDate: options?.entryPaymentDate || newStudent.enrollmentDate,
         paymentMethod: options?.paymentMethod,
         sellerName: options?.sellerName,
         saleSplits: options?.saleSplits,
@@ -3087,7 +3104,12 @@ export const SchoolStore = {
 
       if (enrollmentFee > 0) {
         const feeCents = String(Math.round(enrollmentFee * 100)).padStart(14, '0');
-        const matDue = newStudent.enrollmentDueDate || newStudent.enrollmentDate || todayStr;
+        const matDue = (newStudent.enrollmentDueDate || newStudent.enrollmentDate || todayStr).split('T')[0];
+        const isMatPaid = newStudent.enrollmentPaymentStatus === 'Pago';
+        const matRefDate = matDue ? new Date(matDue + 'T12:00:00') : today;
+        const matRefMonth = !Number.isNaN(matRefDate.getTime())
+          ? `${String(matRefDate.getMonth() + 1).padStart(2, '0')}/${matRefDate.getFullYear()}`
+          : `${String(today.getMonth() + 1).padStart(2, '0')}/${today.getFullYear()}`;
         createdBillets.push({
           id: `billet-${baseId}-mat`,
           billetNumber: `23793.${Math.floor(10000 + Math.random() * 90000)} ${Math.floor(10000 + Math.random() * 90000)}.${Math.floor(100000 + Math.random() * 900000)} ${Math.floor(10000 + Math.random() * 90000)}.${Math.floor(100000 + Math.random() * 900000)} 1 ${feeCents}`,
@@ -3098,17 +3120,27 @@ export const SchoolStore = {
           className: newStudent.className,
           amount: enrollmentFee,
           dueDate: matDue,
-          status: matDue < todayStr ? 'Vencido' : 'Aberto',
+          status: isMatPaid ? 'Pago' : matDue < todayStr ? 'Vencido' : 'Aberto',
+          paidDate: isMatPaid ? newStudent.enrollmentPaidDate || todayStr : undefined,
+          paymentDate: isMatPaid ? newStudent.enrollmentPaidDate || todayStr : undefined,
+          paidAmount: isMatPaid ? enrollmentFee : undefined,
+          paymentMethod: isMatPaid ? 'Pix' : undefined,
           barcode: `23791${Math.floor(1000000000 + Math.random() * 9000000000)}${Math.floor(1000000000 + Math.random() * 9000000000)}`,
-          referenceMonth: `Matrícula (${String(today.getMonth() + 1).padStart(2, '0')}/${today.getFullYear()})`,
+          referenceMonth: `Matrícula (${matRefMonth})`,
         });
       }
 
       if (newStudent.monthlyFee > 0) {
         const dueDay = Math.max(1, Math.min(31, Number(newStudent.dueDay || 10)));
         const amountCents = String(Math.round(newStudent.monthlyFee * 100)).padStart(14, '0');
-        for (let i = 0; i < totalInstallments; i++) {
-          const totalMonthsIndex = today.getFullYear() * 12 + today.getMonth() + i;
+        const entryBase = (options?.entryPaymentDate || newStudent.enrollmentDate || todayStr).split('T')[0];
+        const parsedMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(entryBase);
+        const baseYear = parsedMatch ? Number(parsedMatch[1]) : today.getFullYear();
+        const baseMonthZero = parsedMatch ? Number(parsedMatch[2]) - 1 : today.getMonth();
+
+        // A 1ª parcela inicia sempre no mês seguinte à Data de Entrada (i = 1..totalInstallments)
+        for (let i = 1; i <= totalInstallments; i++) {
+          const totalMonthsIndex = baseYear * 12 + baseMonthZero + i;
           const targetYear = Math.floor(totalMonthsIndex / 12);
           const targetMonthZero = totalMonthsIndex % 12;
           const daysInMonth = new Date(targetYear, targetMonthZero + 1, 0).getDate();
@@ -3116,7 +3148,7 @@ export const SchoolStore = {
           const dueDateStr = `${String(targetYear).padStart(4, '0')}-${String(targetMonthZero + 1).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
           const refMonth = `${String(targetMonthZero + 1).padStart(2, '0')}/${targetYear}`;
           createdBillets.push({
-            id: `billet-${baseId}-${i + 1}`,
+            id: `billet-${baseId}-${i}`,
             billetNumber: `23793.${Math.floor(10000 + Math.random() * 90000)} ${Math.floor(10000 + Math.random() * 90000)}.${Math.floor(100000 + Math.random() * 900000)} ${Math.floor(10000 + Math.random() * 90000)}.${Math.floor(100000 + Math.random() * 900000)} 1 ${amountCents}`,
             studentId: id,
             studentName: newStudent.name,
@@ -3209,24 +3241,82 @@ export const SchoolStore = {
           ? updatedStudent.parent.cpf
           : updatedStudent.cpf;
 
+      const todayStr = new Date().toISOString().split('T')[0];
       let billetsChanged = false;
       state.billets = state.billets.map((b) => {
         if (b.studentId === id && b.status !== 'Cancelado') {
           const nextClass = updatedStudent.className || b.className;
           const nextCourse = updatedStudent.individualCourseName || updatedStudent.courseName || b.courseName;
+          const isMatBillet =
+            b.id.endsWith('-mat') || (b.referenceMonth || '').toLowerCase().includes('matr');
+
+          let nextBillet = b;
+          let changedThis = false;
+
+          if (
+            isMatBillet &&
+            (updates.enrollmentPaymentStatus !== undefined ||
+              updates.enrollmentDueDate !== undefined ||
+              updates.enrollmentFee !== undefined)
+          ) {
+            const nextDue = (
+              updatedStudent.enrollmentDueDate ||
+              updatedStudent.enrollmentDate ||
+              b.dueDate
+            ).split('T')[0];
+            const effectiveStatus = updatedStudent.enrollmentPaymentStatus || (b.status === 'Pago' ? 'Pago' : 'Agendado');
+            if (effectiveStatus === 'Pago') {
+              const paidAmt =
+                typeof updatedStudent.enrollmentFee === 'number' && updatedStudent.enrollmentFee > 0
+                  ? updatedStudent.enrollmentFee
+                  : b.amount;
+              nextBillet = {
+                ...nextBillet,
+                dueDate: nextDue,
+                amount: paidAmt,
+                status: 'Pago',
+                paidDate: b.paidDate || updatedStudent.enrollmentPaidDate || todayStr,
+                paymentDate: b.paymentDate || updatedStudent.enrollmentPaidDate || todayStr,
+                paidAmount: b.paidAmount ?? paidAmt,
+                paymentMethod: b.paymentMethod || 'Pix',
+              };
+              changedThis = true;
+            } else {
+              const nextStatus = nextDue < todayStr ? 'Vencido' : 'Aberto';
+              nextBillet = {
+                ...nextBillet,
+                dueDate: nextDue,
+                amount:
+                  typeof updatedStudent.enrollmentFee === 'number' && updatedStudent.enrollmentFee > 0
+                    ? updatedStudent.enrollmentFee
+                    : b.amount,
+                status: nextStatus,
+                paidDate: undefined,
+                paymentDate: undefined,
+                paidAmount: undefined,
+              };
+              changedThis = true;
+            }
+          }
+
           if (
             b.studentName !== updatedStudent.name ||
             b.studentCpf !== updatedStudent.cpf ||
-            (b.status !== 'Pago' && (b.className !== nextClass || b.courseName !== nextCourse))
+            (nextBillet.status !== 'Pago' && (b.className !== nextClass || b.courseName !== nextCourse))
           ) {
-            billetsChanged = true;
-            return {
-              ...b,
+            nextBillet = {
+              ...nextBillet,
               studentName: updatedStudent.name,
               studentCpf: updatedStudent.cpf,
-              className: b.status === 'Pago' ? b.className : nextClass,
-              courseName: b.status === 'Pago' ? b.courseName : nextCourse,
+              className: nextBillet.status === 'Pago' ? nextBillet.className : nextClass,
+              courseName: nextBillet.status === 'Pago' ? nextBillet.courseName : nextCourse,
             };
+            changedThis = true;
+          }
+
+          if (changedThis) {
+            billetsChanged = true;
+            return nextBillet;
           }
         }
         return b;
@@ -3247,6 +3337,10 @@ export const SchoolStore = {
             courseName: updatedStudent.individualCourseName || updatedStudent.courseName || c.courseName,
             studentProfession: updatedStudent.profession ?? c.studentProfession,
             dueDay: updatedStudent.dueDay ?? c.dueDay,
+            enrollmentFee: updatedStudent.enrollmentFee ?? c.enrollmentFee,
+            enrollmentDueDate: updatedStudent.enrollmentDueDate ?? c.enrollmentDueDate,
+            enrollmentPaymentStatus:
+              updatedStudent.enrollmentPaymentStatus ?? c.enrollmentPaymentStatus,
           };
         }
         return c;
@@ -3849,6 +3943,24 @@ export const SchoolStore = {
         : b
     );
     setStored('billets', state.billets);
+
+    const isMatBillet =
+      billet.id.endsWith('-mat') || (billet.referenceMonth || '').toLowerCase().includes('matr');
+    if (isMatBillet && billet.studentId) {
+      state.students = state.students.map((st) =>
+        st.id === billet.studentId
+          ? { ...st, enrollmentPaymentStatus: 'Pago', enrollmentPaidDate: paidDate }
+          : st
+      );
+      setStored('students', state.students);
+
+      state.contracts = state.contracts.map((ct) =>
+        ct.studentId === billet.studentId && (!ct.isLockedSigned || ct.manualSigned)
+          ? { ...ct, enrollmentPaymentStatus: 'Pago' }
+          : ct
+      );
+      setStored('contracts', state.contracts);
+    }
 
     const tx: Transaction = {
       id: 'tx-' + Date.now(),
@@ -6620,6 +6732,8 @@ export function useSchoolStore() {
         skipAutoBillets?: boolean;
         installments?: number;
         enrollmentFee?: number;
+        enrollmentPaymentStatus?: 'Pago' | 'Agendado';
+        entryPaymentDate?: string;
         paymentMethod?: string;
         sellerName?: string;
         saleSplits?: SaleParticipantSplit[];
@@ -6632,6 +6746,8 @@ export function useSchoolStore() {
       opts?: {
         installments?: number;
         enrollmentFee?: number;
+        enrollmentPaymentStatus?: 'Pago' | 'Agendado';
+        entryPaymentDate?: string;
         paymentMethod?: string;
         sellerName?: string;
         saleSplits?: SaleParticipantSplit[];

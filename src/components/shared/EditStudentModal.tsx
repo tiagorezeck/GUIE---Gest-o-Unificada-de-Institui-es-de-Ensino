@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Student, ClassItem, Course, Contract, SchoolInfo } from '../../types';
+import { Student, ClassItem, Course, Contract, SchoolInfo, Billet } from '../../types';
 import {
   X,
   Save,
@@ -24,6 +24,9 @@ import {
   RotateCcw,
   Calculator,
   Sparkles,
+  AlertTriangle,
+  Clock,
+  Award,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { StudentPhotoModal } from '../estudante/StudentPhotoModal';
@@ -41,7 +44,13 @@ import {
   STANDARD_PLACEHOLDERS,
 } from '../../utils/masks';
 import { fetchAddressByCep } from '../../utils/cep';
-import { calculateInstallmentEndDate, formatDateBRL } from '../../utils/contractEngine';
+import {
+  calculateInstallmentEndDate,
+  calculateInstallmentScheduleDates,
+  formatDateBRL,
+  getCertificateReleaseStatus,
+  getEnrollmentFeeStatusInfo,
+} from '../../utils/contractEngine';
 
 const WEEKDAYS_OPTIONS = [
   'Segunda',
@@ -58,6 +67,7 @@ interface Props {
   classes: ClassItem[];
   courses?: Course[];
   contracts?: Contract[];
+  billets?: Billet[];
   schoolInfo?: SchoolInfo;
   onClose: () => void;
   onSave: (id: string, updates: Partial<Student>) => void;
@@ -78,6 +88,7 @@ export const EditStudentModal: React.FC<Props> = ({
   classes,
   courses = [],
   contracts = [],
+  billets = [],
   onClose,
   onSave,
   onUpdateClass,
@@ -191,6 +202,11 @@ export const EditStudentModal: React.FC<Props> = ({
   );
 
   // --- Dados da Matrícula (separados das parcelas mensais) ---
+  const studentBillets = useMemo(
+    () => billets.filter((b) => b.studentId === student.id),
+    [billets, student.id]
+  );
+
   const [enrollmentDate, setEnrollmentDate] = useState(
     (student.enrollmentDate || '').split('T')[0] || new Date().toISOString().split('T')[0]
   );
@@ -200,11 +216,32 @@ export const EditStudentModal: React.FC<Props> = ({
   const [enrollmentDueDate, setEnrollmentDueDate] = useState(
     (student.enrollmentDueDate || selectedContract?.enrollmentDueDate || student.enrollmentDate || '').split('T')[0] || ''
   );
+  const [enrollmentPaymentStatus, setEnrollmentPaymentStatus] = useState<'Pago' | 'Agendado'>(() =>
+    getEnrollmentFeeStatusInfo({
+      enrollmentPaymentStatus:
+        student.enrollmentPaymentStatus || selectedContract?.enrollmentPaymentStatus,
+      enrollmentDueDate:
+        student.enrollmentDueDate || selectedContract?.enrollmentDueDate || student.enrollmentDate,
+      enrollmentDate: student.enrollmentDate,
+      studentBillets,
+    }).rawStatus
+  );
   const [monthlyFee, setMonthlyFee] = useState<number>(
     Number(student.monthlyFee || selectedContract?.installmentValue || 0)
   );
   const [dueDay, setDueDay] = useState<number>(
     Math.max(1, Math.min(31, Number(selectedContract?.dueDay || student.dueDay || 10)))
+  );
+
+  const enrollmentStatusInfo = useMemo(
+    () =>
+      getEnrollmentFeeStatusInfo({
+        enrollmentPaymentStatus,
+        enrollmentDueDate,
+        enrollmentDate,
+        studentBillets,
+      }),
+    [enrollmentPaymentStatus, enrollmentDueDate, enrollmentDate, studentBillets]
   );
 
   const [ctrNumber, setCtrNumber] = useState(selectedContract?.contractNumber || '');
@@ -218,7 +255,7 @@ export const EditStudentModal: React.FC<Props> = ({
     maskCpfOrCnpj(selectedContract?.responsibleCpf || '')
   );
   const [ctrStartDate, setCtrStartDate] = useState(
-    (selectedContract?.startDate || '').split('T')[0] || ''
+    (selectedContract?.entryPaymentDate || selectedContract?.startDate || '').split('T')[0] || ''
   );
   const [ctrInstallments, setCtrInstallments] = useState<number>(
     Number(selectedContract?.installments || 12)
@@ -236,18 +273,14 @@ export const EditStudentModal: React.FC<Props> = ({
     selectedContract?.paymentMethod || 'PIX'
   );
   const [ctrEntryPaymentDate, setCtrEntryPaymentDate] = useState(
-    (selectedContract?.entryPaymentDate || '').split('T')[0] || ''
+    (selectedContract?.entryPaymentDate || selectedContract?.startDate || '').split('T')[0] || ''
   );
   const [ctrEndDate, setCtrEndDate] = useState(() => {
     const existingEnd = (selectedContract?.endDate || '').split('T')[0] || '';
     if (existingEnd) return existingEnd;
     const baseDate =
       (selectedContract?.entryPaymentDate || selectedContract?.startDate || '').split('T')[0] || '';
-    return calculateInstallmentEndDate(
-      baseDate,
-      Number(selectedContract?.installments || 12),
-      Number(selectedContract?.dueDay || student.dueDay || 10)
-    );
+    return calculateInstallmentEndDate(baseDate, Number(selectedContract?.installments || 12));
   });
   const [ctrAdminFee, setCtrAdminFee] = useState<number>(
     Number(selectedContract?.administrativeFee || 0)
@@ -274,10 +307,24 @@ export const EditStudentModal: React.FC<Props> = ({
     () =>
       calculateInstallmentEndDate(
         ctrEntryPaymentDate || ctrStartDate,
+        ctrInstallments
+      ),
+    [ctrEntryPaymentDate, ctrStartDate, ctrInstallments]
+  );
+
+  const installmentSchedule = useMemo(
+    () =>
+      calculateInstallmentScheduleDates(
+        ctrEntryPaymentDate || ctrStartDate || enrollmentDate,
         ctrInstallments,
         ctrDueDay
       ),
-    [ctrEntryPaymentDate, ctrStartDate, ctrInstallments, ctrDueDay]
+    [ctrEntryPaymentDate, ctrStartDate, enrollmentDate, ctrInstallments, ctrDueDay]
+  );
+
+  const certificateRelease = useMemo(
+    () => getCertificateReleaseStatus(student.id, billets, selectedContract),
+    [student.id, billets, selectedContract]
   );
 
   // Sincroniza campos quando o usuário troca de contrato no seletor
@@ -285,11 +332,11 @@ export const EditStudentModal: React.FC<Props> = ({
     if (!selectedContract) return;
     const nextDue = Math.max(1, Math.min(31, Number(selectedContract.dueDay || dueDay || 10)));
     const nextInst = Number(selectedContract.installments || 12);
-    const nextStart = (selectedContract.startDate || '').split('T')[0] || '';
-    const nextEntry = (selectedContract.entryPaymentDate || '').split('T')[0] || '';
+    const nextStart = (selectedContract.entryPaymentDate || selectedContract.startDate || '').split('T')[0] || '';
+    const nextEntry = (selectedContract.entryPaymentDate || selectedContract.startDate || '').split('T')[0] || '';
     const nextEnd =
       (selectedContract.endDate || '').split('T')[0] ||
-      calculateInstallmentEndDate(nextEntry || nextStart, nextInst, nextDue);
+      calculateInstallmentEndDate(nextEntry || nextStart, nextInst);
 
     setCtrNumber(selectedContract.contractNumber || '');
     setCtrStatus(selectedContract.status || 'Pendente');
@@ -300,6 +347,9 @@ export const EditStudentModal: React.FC<Props> = ({
     setEnrollmentFee(Number(selectedContract.enrollmentFee ?? student.enrollmentFee ?? 0));
     if (selectedContract.enrollmentDueDate) {
       setEnrollmentDueDate(selectedContract.enrollmentDueDate.split('T')[0]);
+    }
+    if (selectedContract.enrollmentPaymentStatus) {
+      setEnrollmentPaymentStatus(selectedContract.enrollmentPaymentStatus);
     }
     setCtrInstallments(nextInst);
     setCtrInstallmentValue(Number(selectedContract.installmentValue || 0));
@@ -530,13 +580,11 @@ export const EditStudentModal: React.FC<Props> = ({
   const syncEndDateFromInputs = (
     nextEntry: string,
     nextStart: string,
-    nextInstallments: number,
-    nextDueDay: number
+    nextInstallments: number
   ) => {
     const computed = calculateInstallmentEndDate(
       nextEntry || nextStart,
-      nextInstallments,
-      nextDueDay
+      nextInstallments
     );
     if (computed) {
       setCtrEndDate(computed);
@@ -566,6 +614,11 @@ export const EditStudentModal: React.FC<Props> = ({
       enrollmentDate,
       enrollmentFee: Math.max(0, Number(enrollmentFee || 0)),
       enrollmentDueDate: enrollmentDueDate || undefined,
+      enrollmentPaymentStatus,
+      enrollmentPaidDate:
+        enrollmentPaymentStatus === 'Pago'
+          ? student.enrollmentPaidDate || new Date().toISOString().split('T')[0]
+          : undefined,
       monthlyFee: Number(monthlyFee || 0),
       dueDay: effectiveDue,
       address: {
@@ -628,6 +681,11 @@ export const EditStudentModal: React.FC<Props> = ({
       enrollmentDate,
       enrollmentFee: effectiveEnrollmentFee,
       enrollmentDueDate: enrollmentDueDate || undefined,
+      enrollmentPaymentStatus,
+      enrollmentPaidDate:
+        enrollmentPaymentStatus === 'Pago'
+          ? student.enrollmentPaidDate || new Date().toISOString().split('T')[0]
+          : undefined,
       monthlyFee: effectiveMonthlyFee,
       dueDay: effectiveDueDay,
       classId,
@@ -674,6 +732,8 @@ export const EditStudentModal: React.FC<Props> = ({
 
     if (selectedContract && !isContractImmutable && onUpdateContract) {
       try {
+        const effectiveEntryDate = ctrEntryPaymentDate || ctrStartDate || selectedContract.startDate;
+        const effectiveEndDate = ctrEndDate || calculatedCtrEndDate || selectedContract.endDate;
         onUpdateContract(selectedContract.id, {
           contractNumber: ctrNumber.trim() || selectedContract.contractNumber,
           status: ctrStatus,
@@ -688,16 +748,17 @@ export const EditStudentModal: React.FC<Props> = ({
             (isFinancialResponsible && !isSelfResponsible ? parentCpf.trim() : maskCPF(cpf)),
           courseName: chosenCourseName,
           className: selectedClass ? selectedClass.name : selectedContract.className,
-          startDate: ctrStartDate || selectedContract.startDate,
-          endDate: ctrEndDate || calculatedCtrEndDate || selectedContract.endDate,
+          startDate: effectiveEntryDate,
+          endDate: effectiveEndDate,
           enrollmentFee: effectiveEnrollmentFee,
           enrollmentDueDate: enrollmentDueDate || undefined,
+          enrollmentPaymentStatus,
           installments: Math.max(1, Number(ctrInstallments || 1)),
           installmentValue: Math.max(0, Number(ctrInstallmentValue || 0)),
           totalAmount: Math.max(0, Number(ctrTotalAmount || 0)),
           dueDay: effectiveDueDay,
           paymentMethod: ctrPaymentMethod.trim() || 'PIX',
-          entryPaymentDate: ctrEntryPaymentDate || undefined,
+          entryPaymentDate: effectiveEntryDate || undefined,
           administrativeFee: Math.max(0, Number(ctrAdminFee || 0)),
           punctualityDiscountPercent: Math.max(0, Number(ctrPunctualityDiscount ?? 10)),
           workbooksCount: Math.max(0, Number(ctrWorkbooksCount ?? 0)),
@@ -1563,11 +1624,36 @@ export const EditStudentModal: React.FC<Props> = ({
               {activeTab === 'contratual' && (
                 <div className="space-y-4 animate-in fade-in">
                   {/* Bloco 1: Matrícula (separada das parcelas mensais) */}
-                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
-                    <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wide">
-                      Matrícula
-                    </h4>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div
+                    className={`p-4 border rounded-xl space-y-3 ${
+                      enrollmentStatusInfo.isOverdue
+                        ? 'bg-rose-50/70 border-rose-300'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wide">
+                        Matrícula
+                      </h4>
+                      {enrollmentStatusInfo.effectiveStatus === 'Pago' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                          <CheckCircle className="w-3.5 h-3.5" />
+                          <span>Matrícula Paga</span>
+                        </span>
+                      ) : enrollmentStatusInfo.isOverdue ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          <span>Pendente (Prazo Agendado Vencido)</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>Agendada para {formatDateBRL(enrollmentDueDate) || '—'}</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5 items-end">
                       <div>
                         <label className="block font-semibold text-slate-700 mb-1">
                           Data da Matrícula
@@ -1603,7 +1689,49 @@ export const EditStudentModal: React.FC<Props> = ({
                           className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
                         />
                       </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          Situação da Matrícula
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5 p-1 bg-white border border-slate-300 rounded-lg">
+                          <button
+                            type="button"
+                            onClick={() => setEnrollmentPaymentStatus('Pago')}
+                            className={`py-1.5 px-2 rounded-md text-xs font-bold flex items-center justify-center gap-1 transition ${
+                              enrollmentPaymentStatus === 'Pago'
+                                ? 'bg-emerald-600 text-white shadow-2xs'
+                                : 'text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>Pago</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEnrollmentPaymentStatus('Agendado')}
+                            className={`py-1.5 px-2 rounded-md text-xs font-bold flex items-center justify-center gap-1 transition ${
+                              enrollmentPaymentStatus === 'Agendado'
+                                ? enrollmentStatusInfo.isOverdue
+                                  ? 'bg-rose-600 text-white shadow-2xs'
+                                  : 'bg-amber-500 text-white shadow-2xs'
+                                : 'text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>Agendado</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
+
+                    {enrollmentStatusInfo.isOverdue && (
+                      <p className="text-[11px] font-semibold text-rose-800 bg-rose-100/80 border border-rose-200 px-3 py-1.5 rounded-lg flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          O vencimento agendado ({formatDateBRL(enrollmentDueDate)}) já passou — o sistema aponta esta matrícula automaticamente como <strong>Pendente</strong>.
+                        </span>
+                      </p>
+                    )}
                   </div>
 
                   {/* Contrato Vinculado */}
@@ -1727,7 +1855,7 @@ export const EditStudentModal: React.FC<Props> = ({
                       )}
 
                       <fieldset disabled={isContractImmutable} className="space-y-3.5 disabled:opacity-70">
-                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">
                               Nº do Contrato
@@ -1762,14 +1890,10 @@ export const EditStudentModal: React.FC<Props> = ({
                               onChange={(e) => {
                                 const nextStart = e.target.value;
                                 setCtrStartDate(nextStart);
-                                syncEndDateFromInputs(
-                                  ctrEntryPaymentDate,
-                                  nextStart,
-                                  ctrInstallments,
-                                  ctrDueDay
-                                );
+                                setCtrEntryPaymentDate(nextStart);
+                                syncEndDateFromInputs(nextStart, nextStart, ctrInstallments);
                               }}
-                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-mono"
                             />
                           </div>
                           <div>
@@ -1778,9 +1902,10 @@ export const EditStudentModal: React.FC<Props> = ({
                             </label>
                             <input
                               type="date"
-                              value={ctrEndDate}
+                              value={ctrEndDate || calculatedCtrEndDate}
                               onChange={(e) => setCtrEndDate(e.target.value)}
-                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                              title="Calculado automaticamente com base na data de entrada/início e quantidade de parcelas (ex.: 02/01/2026 + 24x = 02/01/2028)"
+                              className="w-full border border-indigo-200 bg-indigo-50/60 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono font-bold text-indigo-900"
                             />
                           </div>
                         </div>
@@ -1825,12 +1950,6 @@ export const EditStudentModal: React.FC<Props> = ({
                                 const val = Math.max(1, Math.min(31, Number(e.target.value || 1)));
                                 setCtrDueDay(val);
                                 setDueDay(val);
-                                syncEndDateFromInputs(
-                                  ctrEntryPaymentDate,
-                                  ctrStartDate,
-                                  ctrInstallments,
-                                  val
-                                );
                               }}
                               className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                             />
@@ -1850,8 +1969,7 @@ export const EditStudentModal: React.FC<Props> = ({
                                 syncEndDateFromInputs(
                                   ctrEntryPaymentDate,
                                   ctrStartDate,
-                                  val,
-                                  ctrDueDay
+                                  val
                                 );
                               }}
                               className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
@@ -1918,39 +2036,35 @@ export const EditStudentModal: React.FC<Props> = ({
                           </div>
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">
-                              Data Entrada
+                              Data de Entrada
                             </label>
                             <input
                               type="date"
-                              value={ctrEntryPaymentDate}
+                              value={ctrEntryPaymentDate || ctrStartDate}
                               onChange={(e) => {
                                 const nextEntry = e.target.value;
                                 setCtrEntryPaymentDate(nextEntry);
+                                setCtrStartDate(nextEntry);
                                 syncEndDateFromInputs(
                                   nextEntry,
-                                  ctrStartDate,
-                                  ctrInstallments,
-                                  ctrDueDay
+                                  nextEntry,
+                                  ctrInstallments
                                 );
                               }}
-                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-mono"
                             />
                           </div>
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">
-                              Término (Entrada × Parcelas)
+                              Término das Parcelas ({ctrInstallments}ª)
                             </label>
-                            <div
-                              className="w-full border border-indigo-200 bg-indigo-50/60 rounded-lg p-2 font-mono font-bold text-indigo-900 flex items-center justify-between gap-1"
-                              title="Calculado automaticamente pela Data Entrada × quantidade de parcelas e Dia de Vencimento"
-                            >
-                              <span>
-                                {calculatedCtrEndDate ? formatDateBRL(calculatedCtrEndDate) : '—'}
-                              </span>
-                              <span className="text-[10px] font-sans font-semibold text-indigo-600">
-                                {ctrInstallments}x
-                              </span>
-                            </div>
+                            <input
+                              type="date"
+                              readOnly
+                              value={installmentSchedule.lastInstallmentDueDate || ctrEndDate || calculatedCtrEndDate}
+                              title="Data de vencimento da última parcela (1ª parcela no mês seguinte à entrada; boletos podem fechar no mês de término do contrato)"
+                              className="w-full border border-slate-300 bg-slate-50 rounded-lg p-2 outline-none font-mono font-semibold text-slate-800"
+                            />
                           </div>
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">
@@ -1964,6 +2078,52 @@ export const EditStudentModal: React.FC<Props> = ({
                               onChange={(e) => setCtrPunctualityDiscount(Number(e.target.value))}
                               className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                             />
+                          </div>
+                        </div>
+
+                        <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-2 text-[11px]">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-indigo-950">
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                              <span>
+                                <strong>1ª Parcela (mês seguinte):</strong>{' '}
+                                <span className="font-mono font-bold">
+                                  {formatDateBRL(installmentSchedule.firstInstallmentDueDate) || '—'}
+                                </span>
+                              </span>
+                              <span>
+                                <strong>Última Parcela ({ctrInstallments}ª • dia {ctrDueDay}):</strong>{' '}
+                                <span className="font-mono font-bold">
+                                  {formatDateBRL(installmentSchedule.lastInstallmentDueDate) || '—'}
+                                </span>
+                              </span>
+                              <span>
+                                <strong>Fim do Contrato:</strong>{' '}
+                                <span className="font-mono font-bold">
+                                  {formatDateBRL(ctrEndDate || calculatedCtrEndDate) || '—'}
+                                </span>
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-indigo-200/70">
+                            <span className="flex items-center gap-1.5 font-semibold text-slate-700">
+                              <Award className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                              <span>
+                                Entrega do certificado liberada somente após o pagamento da última parcela.
+                              </span>
+                            </span>
+                            {certificateRelease.hasBillets && (
+                              <span
+                                className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
+                                  certificateRelease.canRelease
+                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                    : 'bg-amber-100 text-amber-900 border border-amber-200'
+                                }`}
+                              >
+                                {certificateRelease.canRelease
+                                  ? `Parcelas quitadas (${certificateRelease.paidCount}/${certificateRelease.totalInstallments}) • Certificado Liberado`
+                                  : `Aguardando quitação (${certificateRelease.paidCount}/${certificateRelease.totalInstallments} pagas)`}
+                              </span>
+                            )}
                           </div>
                         </div>
 
