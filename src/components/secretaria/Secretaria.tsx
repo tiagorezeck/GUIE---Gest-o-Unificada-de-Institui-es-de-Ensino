@@ -9,6 +9,7 @@ import {
   Settings,
   FileText,
   Calendar,
+  ClipboardList,
 } from 'lucide-react';
 import {
   Student,
@@ -37,6 +38,7 @@ import { PreEnrollmentsTab } from './tabs/PreEnrollmentsTab';
 import { SchoolSettingsTab } from './tabs/SchoolSettingsTab';
 import { SecretariaDigitalTab } from './tabs/SecretariaDigitalTab';
 import { HorariosCalendarioView } from '../calendar/HorariosCalendarioView';
+import { ManualAttendanceTab } from './tabs/ManualAttendanceTab';
 
 interface Props {
   students: Student[];
@@ -167,11 +169,12 @@ export const Secretaria: React.FC<Props> = ({
     },
     { label: 'Horários & Calendário', icon: Calendar },
     { label: 'Conf. da Escola', icon: Settings },
+    { label: 'Chamada Manual', icon: ClipboardList },
   ];
 
   return (
     <div className="space-y-6">
-      <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl shadow-sm border border-slate-200 overflow-x-auto subtle-scrollbar md:overflow-visible">
+      <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl shadow-sm border border-slate-200 overflow-x-auto subtle-scrollbar md:overflow-visible print:hidden">
         <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap">
           {tabs.map((tab, idx) => {
             const Icon = tab.icon;
@@ -349,6 +352,15 @@ export const Secretaria: React.FC<Props> = ({
             onUpdateRoom={onUpdateRoom || (() => {})}
             onDeleteRoom={onDeleteRoom}
             onUpdateSchoolInfo={onUpdateSchoolInfo}
+          />
+        )}
+
+        {activeTab === 9 && (
+          <ManualAttendanceTab
+            classes={classes}
+            students={students}
+            schoolInfo={schoolInfo}
+            onOpenStudentDetails={onOpenStudentDetails}
           />
         )}
       </div>
