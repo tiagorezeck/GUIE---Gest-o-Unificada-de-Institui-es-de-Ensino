@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ClassItem, Student, Course, Teacher, Room, Colaborador } from '../../../types';
+import { ClassItem, Student, Course, Teacher, Room, Colaborador, SchoolInfo } from '../../../types';
 import {
   BookOpen,
   Calendar,
@@ -17,9 +17,11 @@ import {
   LayoutGrid,
   List,
   ArrowRightLeft,
+  ClipboardList,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ConfirmDialog } from '../../shared/ConfirmDialog';
+import { ManualAttendanceTab } from './ManualAttendanceTab';
 import { formatSafeDateBRL } from '../../../utils/contractEngine';
 import {
   WEEKDAY_CANONICAL_NAMES,
@@ -42,6 +44,7 @@ interface Props {
   teachers?: Teacher[];
   colaboradores?: Colaborador[];
   rooms?: Room[];
+  schoolInfo: SchoolInfo;
   onAddNewClass: () => void;
   onOpenStudentDetails: (student: Student) => void;
   onTransferStudent?: (student: Student) => void;
@@ -58,6 +61,7 @@ export const ClassesTab: React.FC<Props> = ({
   teachers = [],
   colaboradores = [],
   rooms = [],
+  schoolInfo,
   onAddNewClass,
   onOpenStudentDetails,
   onTransferStudent,
@@ -65,6 +69,8 @@ export const ClassesTab: React.FC<Props> = ({
   onUpdateClass,
 }) => {
   const sortedClasses = useMemo(() => sortClassesByWeekday(classes), [classes]);
+  const [subTab, setSubTab] = useState<'turmas' | 'chamada'>('turmas');
+  const [attendanceClassFilter, setAttendanceClassFilter] = useState<string>('all');
   const [selectedClassId, setSelectedClassId] = useState<string>(sortedClasses[0]?.id || '');
   const [weekdayFilter, setWeekdayFilter] = useState<number | 'all'>('all');
   const [searchTerm, setSearchTerm] = useState('');
@@ -262,8 +268,52 @@ export const ClassesTab: React.FC<Props> = ({
     }
   };
 
+  const subTabSwitcher = (
+    <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/80 text-xs">
+      <button
+        type="button"
+        onClick={() => setSubTab('turmas')}
+        className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition ${
+          subTab === 'turmas'
+            ? 'bg-white text-indigo-700 shadow-2xs'
+            : 'text-slate-600 hover:text-slate-900'
+        }`}
+      >
+        <BookOpen className="w-3.5 h-3.5" />
+        <span>Turmas e Horários</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setAttendanceClassFilter('all');
+          setSubTab('chamada');
+        }}
+        className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition ${
+          subTab === 'chamada'
+            ? 'bg-white text-indigo-700 shadow-2xs'
+            : 'text-slate-600 hover:text-slate-900'
+        }`}
+      >
+        <ClipboardList className="w-3.5 h-3.5" />
+        <span>Lista de chamada</span>
+      </button>
+    </div>
+  );
+
   return (
     <div className="space-y-6">
+      {subTab === 'chamada' ? (
+        <ManualAttendanceTab
+          key={`attendance-${attendanceClassFilter}`}
+          classes={classes}
+          students={students}
+          schoolInfo={schoolInfo}
+          onOpenStudentDetails={onOpenStudentDetails}
+          initialClassFilter={attendanceClassFilter}
+          headerAction={subTabSwitcher}
+        />
+      ) : (
+      <>
       {/* Top Banner + Weekday Filter */}
       <div className="bg-white p-5 rounded-2xl shadow-xs border border-slate-200 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -278,6 +328,8 @@ export const ClassesTab: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {subTabSwitcher}
+
             {/* Toggle Cards / Lista */}
             <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/80 text-xs">
               <button
@@ -623,7 +675,18 @@ export const ClassesTab: React.FC<Props> = ({
               </p>
             </div>
 
-            <div className="flex items-center space-x-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAttendanceClassFilter(selectedClass.id);
+                  setSubTab('chamada');
+                }}
+                className="px-3.5 py-1.5 text-xs text-slate-700 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 border border-slate-200 rounded-lg flex items-center space-x-1.5 font-semibold transition"
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>Lista de chamada</span>
+              </button>
               <button
                 onClick={() => handleOpenEdit(selectedClass)}
                 className="px-3.5 py-1.5 text-xs text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg flex items-center space-x-1.5 font-semibold transition"
@@ -727,6 +790,8 @@ export const ClassesTab: React.FC<Props> = ({
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
 
       {/* Edit Class Modal */}

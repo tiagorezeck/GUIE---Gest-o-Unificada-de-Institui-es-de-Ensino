@@ -359,7 +359,7 @@ export default function App() {
   }, [sessionUser, store.currentUser.role, store.currentUser.secondaryRoles, store.rbacConfig, currentRoute]);
 
   const handleOpenNewStudentFromHome = () => {
-    setSecretariaInitialTab(3);
+    setSecretariaInitialTab(4);
     navigate('/secretaria');
   };
 

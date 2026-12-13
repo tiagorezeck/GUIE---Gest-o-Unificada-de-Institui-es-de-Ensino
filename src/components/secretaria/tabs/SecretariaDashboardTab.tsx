@@ -113,7 +113,7 @@ export const SecretariaDashboardTab: React.FC<Props> = ({
             <span className="text-xs text-amber-600 font-semibold ml-2">aguardando contato</span>
           </div>
           <button
-            onClick={() => onGoToTab(5)}
+            onClick={() => onGoToTab(3)}
             className="mt-2 text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline block"
           >
             Abrir fila de pré-matrículas →
@@ -212,7 +212,7 @@ export const SecretariaDashboardTab: React.FC<Props> = ({
           </p>
         </div>
         <button
-          onClick={() => onGoToTab(7)}
+          onClick={() => onGoToTab(6)}
           className="px-5 py-2.5 bg-indigo-500 hover:bg-indigo-400 text-white font-bold rounded-xl text-xs flex items-center gap-2 shadow-sm transition whitespace-nowrap"
         >
           <span>Abrir Calendário Completo</span>

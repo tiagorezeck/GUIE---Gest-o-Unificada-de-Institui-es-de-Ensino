@@ -9,7 +9,6 @@ import {
   Settings,
   FileText,
   Calendar,
-  ClipboardList,
 } from 'lucide-react';
 import {
   Student,
@@ -38,7 +37,6 @@ import { PreEnrollmentsTab } from './tabs/PreEnrollmentsTab';
 import { SchoolSettingsTab } from './tabs/SchoolSettingsTab';
 import { SecretariaDigitalTab } from './tabs/SecretariaDigitalTab';
 import { HorariosCalendarioView } from '../calendar/HorariosCalendarioView';
-import { ManualAttendanceTab } from './tabs/ManualAttendanceTab';
 
 interface Props {
   students: Student[];
@@ -153,47 +151,47 @@ export const Secretaria: React.FC<Props> = ({
     { label: 'Dashboard', icon: Home },
     { label: 'Alunos', icon: Users, badge: students.length },
     { label: 'Turmas', icon: BookOpen, badge: classes.length },
-    { label: 'Novo Aluno', icon: UserPlus },
-    { label: 'Nova Turma', icon: PlusCircle },
     {
       label: 'Pré-Matrículas',
       icon: Clock,
       badge: preEnrollments.filter((p) => p.status === 'Pendente').length,
       badgeColor: 'bg-amber-500 text-white',
     },
+    { label: 'Novo Aluno', icon: UserPlus },
+    { label: 'Nova Turma', icon: PlusCircle },
+    { label: 'Horários e Calendário', icon: Calendar },
     {
       label: 'Secretaria Digital',
       icon: FileText,
       badge: documentRequests.filter((d) => d.status === 'Pendente').length,
       badgeColor: 'bg-blue-500 text-white',
     },
-    { label: 'Horários & Calendário', icon: Calendar },
     { label: 'Conf. da Escola', icon: Settings },
-    { label: 'Chamada Manual', icon: ClipboardList },
   ];
 
   return (
     <div className="space-y-6">
-      <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl shadow-sm border border-slate-200 overflow-x-auto subtle-scrollbar md:overflow-visible print:hidden">
-        <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap">
+      <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl shadow-sm border border-slate-200 overflow-x-auto subtle-scrollbar print:hidden">
+        <div className="flex flex-nowrap items-stretch border-b border-slate-200 w-full min-w-max xl:min-w-0">
           {tabs.map((tab, idx) => {
             const Icon = tab.icon;
             const isActive = activeTab === idx;
             return (
               <button
                 key={tab.label}
+                type="button"
                 onClick={() => setActiveTab(idx)}
-                className={`py-3 px-3.5 lg:px-4 flex items-center space-x-2 text-xs font-semibold border-b-2 transition relative whitespace-nowrap shrink-0 ${
+                className={`py-2.5 px-2.5 xl:px-2 2xl:px-3 xl:flex-auto flex items-center justify-center gap-1.5 text-[11px] 2xl:text-xs font-semibold border-b-2 transition relative whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'border-indigo-600 text-indigo-600 bg-indigo-50/40'
                     : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                 }`}
               >
-                <Icon className={`w-4 h-4 ${isActive ? 'text-indigo-600' : 'text-slate-500'}`} />
+                <Icon className={`w-3.5 h-3.5 2xl:w-4 2xl:h-4 shrink-0 ${isActive ? 'text-indigo-600' : 'text-slate-500'}`} />
                 <span>{tab.label}</span>
                 {tab.badge !== undefined && tab.badge > 0 && (
                   <span
-                    className={`ml-1.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none font-bold shrink-0 ${
                       tab.badgeColor || 'bg-slate-200 text-slate-700'
                     }`}
                   >
@@ -235,7 +233,7 @@ export const Secretaria: React.FC<Props> = ({
             onDeleteStudent={onDeleteStudent}
             onAddNewStudent={() => {
               setPreEnrollmentForEnrollment(null);
-              setActiveTab(3);
+              setActiveTab(4);
             }}
             onOpenStudentContract={onOpenStudentContract}
             onUpdateStudent={onUpdateStudent}
@@ -251,7 +249,8 @@ export const Secretaria: React.FC<Props> = ({
             teachers={teachers}
             colaboradores={colaboradores}
             rooms={rooms}
-            onAddNewClass={() => setActiveTab(4)}
+            schoolInfo={schoolInfo}
+            onAddNewClass={() => setActiveTab(5)}
             onOpenStudentDetails={onOpenStudentDetails}
             onTransferStudent={onTransferStudent}
             onDeleteClass={onDeleteClass}
@@ -260,6 +259,24 @@ export const Secretaria: React.FC<Props> = ({
         )}
 
         {activeTab === 3 && (
+          <PreEnrollmentsTab
+            preEnrollments={preEnrollments}
+            classes={classes}
+            onConvert={(preId, classId) => {
+              const res = onConvertPreEnrollment(preId, classId);
+              if (res) onOpenStudentDetails(res);
+              return res;
+            }}
+            onUpdateStatus={onUpdatePreStatus}
+            onNavigateToExternalForm={onNavigateToExternalForm}
+            onStartEnrollment={(item) => {
+              setPreEnrollmentForEnrollment(item);
+              setActiveTab(4);
+            }}
+          />
+        )}
+
+        {activeTab === 4 && (
           <AddStudentTab
             courses={courses}
             classes={classes}
@@ -282,7 +299,7 @@ export const Secretaria: React.FC<Props> = ({
           />
         )}
 
-        {activeTab === 4 && (
+        {activeTab === 5 && (
           <AddClassTab
             courses={courses}
             teachers={teachers}
@@ -293,36 +310,7 @@ export const Secretaria: React.FC<Props> = ({
           />
         )}
 
-        {activeTab === 5 && (
-          <PreEnrollmentsTab
-            preEnrollments={preEnrollments}
-            classes={classes}
-            onConvert={(preId, classId) => {
-              const res = onConvertPreEnrollment(preId, classId);
-              if (res) onOpenStudentDetails(res);
-              return res;
-            }}
-            onUpdateStatus={onUpdatePreStatus}
-            onNavigateToExternalForm={onNavigateToExternalForm}
-            onStartEnrollment={(item) => {
-              setPreEnrollmentForEnrollment(item);
-              setActiveTab(3);
-            }}
-          />
-        )}
-
         {activeTab === 6 && (
-          <SecretariaDigitalTab
-            documentRequests={documentRequests}
-            students={students}
-            notificationLogs={notificationLogs}
-            onUpdateStatus={onUpdateDocStatus}
-            onRequestDoc={onRequestDoc}
-            onOpenWhatsApp={onOpenWhatsApp}
-          />
-        )}
-
-        {activeTab === 7 && (
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-indigo-50/60 p-4 rounded-2xl border border-indigo-200/70">
               <div>
@@ -340,6 +328,17 @@ export const Secretaria: React.FC<Props> = ({
           </div>
         )}
 
+        {activeTab === 7 && (
+          <SecretariaDigitalTab
+            documentRequests={documentRequests}
+            students={students}
+            notificationLogs={notificationLogs}
+            onUpdateStatus={onUpdateDocStatus}
+            onRequestDoc={onRequestDoc}
+            onOpenWhatsApp={onOpenWhatsApp}
+          />
+        )}
+
         {activeTab === 8 && (
           <SchoolSettingsTab
             courses={courses}
@@ -352,15 +351,6 @@ export const Secretaria: React.FC<Props> = ({
             onUpdateRoom={onUpdateRoom || (() => {})}
             onDeleteRoom={onDeleteRoom}
             onUpdateSchoolInfo={onUpdateSchoolInfo}
-          />
-        )}
-
-        {activeTab === 9 && (
-          <ManualAttendanceTab
-            classes={classes}
-            students={students}
-            schoolInfo={schoolInfo}
-            onOpenStudentDetails={onOpenStudentDetails}
           />
         )}
       </div>

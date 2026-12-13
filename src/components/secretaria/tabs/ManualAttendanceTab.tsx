@@ -34,6 +34,8 @@ interface Props {
   students: Student[];
   schoolInfo: SchoolInfo;
   onOpenStudentDetails: (student: Student) => void;
+  initialClassFilter?: string;
+  headerAction?: React.ReactNode;
 }
 
 const STORAGE_KEY_PREFIX = 'gui_escola_manual_attendance_dates_v1_';
@@ -62,9 +64,11 @@ export const ManualAttendanceTab: React.FC<Props> = ({
   students,
   schoolInfo,
   onOpenStudentDetails,
+  initialClassFilter = 'all',
+  headerAction,
 }) => {
   const [monthRef, setMonthRef] = useState<string>(() => new Date().toISOString().slice(0, 7));
-  const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
+  const [selectedClassFilter, setSelectedClassFilter] = useState<string>(initialClassFilter);
   const [selectedWeekdayFilter, setSelectedWeekdayFilter] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [minRows, setMinRows] = useState<number>(20);
@@ -197,22 +201,24 @@ export const ManualAttendanceTab: React.FC<Props> = ({
       {/* Barra de Controle e Filtros (Oculta na impressão) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4 print:hidden">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
-              <ClipboardList className="w-5 h-5 text-indigo-600" />
-              <span>Chamada Manual das Turmas (Para Impressão)</span>
+              <ClipboardList className="w-5 h-5 text-indigo-600 shrink-0" />
+              <span>Lista de Chamada das Turmas (Para Impressão)</span>
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Datas preenchidas automaticamente conforme o mês vigente e os dias de aula de cada turma. Clique no nome de qualquer aluno para abrir sua ficha completa.
+            <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+              Datas preenchidas automaticamente conforme o mês vigente e os dias de aula de cada turma.
+              <br className="hidden sm:inline" /> Clique no nome de qualquer aluno para abrir sua ficha completa.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
+            {headerAction}
             {Object.keys(customDatesByClass).length > 0 && (
               <button
                 type="button"
                 onClick={handleResetAllMonthDates}
-                className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition"
+                className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
                 title="Restaurar todas as datas editadas neste mês"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -222,7 +228,7 @@ export const ManualAttendanceTab: React.FC<Props> = ({
             <button
               type="button"
               onClick={handleBrowserPrint}
-              className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 rounded-xl text-xs font-bold flex items-center gap-1.5 transition shadow-2xs"
+              className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 rounded-xl text-xs font-bold flex items-center gap-1.5 transition shadow-2xs whitespace-nowrap shrink-0"
             >
               <Printer className="w-4 h-4 text-slate-600" />
               <span>Imprimir Direto</span>
@@ -230,7 +236,7 @@ export const ManualAttendanceTab: React.FC<Props> = ({
             <button
               type="button"
               onClick={handleDownloadAllPdf}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition shadow-sm"
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition shadow-sm whitespace-nowrap shrink-0"
             >
               <Download className="w-4 h-4" />
               <span>
@@ -546,7 +552,7 @@ export const ManualAttendanceTab: React.FC<Props> = ({
                         <th className="min-w-[230px] px-2 py-1 text-left border-b border-slate-800">
                           {studentColumnLabel}
                         </th>
-                        <th className="w-36 px-2 py-1 text-center border-b border-slate-800">
+                        <th className="w-[118px] px-1.5 py-1 text-center border-b border-slate-800">
                           Contato
                         </th>
                         {dates.length > 0 ? (
@@ -566,11 +572,11 @@ export const ManualAttendanceTab: React.FC<Props> = ({
                       {Array.from({ length: rowCount }).map((_, rowIdx) => {
                         const st = clsStudents[rowIdx];
                         return (
-                          <tr key={rowIdx} className="text-[11px] leading-snug hover:bg-indigo-50/30 print:hover:bg-transparent">
-                            <td className="border border-slate-800 px-1.5 py-1 text-center font-medium tabular-nums">
+                          <tr key={rowIdx} className="text-[12.5px] leading-snug hover:bg-indigo-50/30 print:hover:bg-transparent">
+                            <td className="border border-slate-800 px-2 py-2 print:py-2.5 text-center font-medium tabular-nums text-[13px]">
                               {rowIdx + 1}
                             </td>
-                            <td className="border border-slate-800 px-2 py-1 text-left">
+                            <td className="border border-slate-800 px-2.5 py-2 print:py-2.5 text-left text-[13px]">
                               {st ? (
                                 <div className="flex items-center justify-between gap-2">
                                   <button
@@ -588,21 +594,21 @@ export const ManualAttendanceTab: React.FC<Props> = ({
                                   )}
                                 </div>
                               ) : (
-                                <span className="inline-block h-3.5" />
+                                <span className="inline-block h-4" />
                               )}
                             </td>
-                            <td className="border border-slate-800 px-2 py-1 text-center font-mono whitespace-nowrap">
+                            <td className="border border-slate-800 px-2 py-2 print:py-2.5 text-center font-mono whitespace-nowrap text-[12px]">
                               {st?.phone ? maskPhone(st.phone) : ''}
                             </td>
                             {dates.length > 0 ? (
                               dates.map((_, dIdx) => (
                                 <td
                                   key={`cell-${rowIdx}-${dIdx}`}
-                                  className="border border-slate-800 px-2 py-1"
+                                  className="border border-slate-800 px-2 py-2 print:py-2.5"
                                 />
                               ))
                             ) : (
-                              <td className="border border-slate-800 px-2 py-1" />
+                              <td className="border border-slate-800 px-2 py-2 print:py-2.5" />
                             )}
                           </tr>
                         );
