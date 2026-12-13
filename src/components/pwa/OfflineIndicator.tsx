@@ -1,19 +1,21 @@
 import React from 'react';
-import { CloudUpload, FolderKey, RefreshCw, WifiOff } from 'lucide-react';
+import { CloudUpload, DownloadCloud, FolderKey, RefreshCw, WifiOff } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   flushOfflineQueue,
   reauthorizeDesktopFolder,
   useOfflineStorageStatus,
 } from '../../services/offlineStorage';
+import { applyAppUpdate, usePwaUpdate } from '../../utils/pwaUpdate';
 
 export const OfflineIndicator: React.FC = () => {
   const status = useOfflineStorageStatus();
+  const pwaUpdate = usePwaUpdate();
 
   const needsReauth = status.desktopFolderName && status.desktopPermissionState === 'prompt';
   const hasPending = status.pendingUploadsCount > 0 || status.pendingDatabaseSync;
 
-  if (status.isOnline && !hasPending && !needsReauth && !status.isFlushing) {
+  if (status.isOnline && !hasPending && !needsReauth && !status.isFlushing && !pwaUpdate.hasUpdate) {
     return null;
   }
 
@@ -41,6 +43,13 @@ export const OfflineIndicator: React.FC = () => {
     <div className="no-print bg-slate-900 border-b border-slate-800 text-slate-100 px-3 sm:px-5 lg:px-6 py-2 text-xs">
       <div className="w-full flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3">
+          {pwaUpdate.hasUpdate && (
+            <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-300">
+              <DownloadCloud className="w-3.5 h-3.5 shrink-0" />
+              <span>Nova atualização do sistema pronta para uso.</span>
+            </span>
+          )}
+
           {!status.isOnline && (
             <span className="inline-flex items-center gap-1.5 font-semibold text-amber-300">
               <WifiOff className="w-3.5 h-3.5 shrink-0" />
@@ -74,6 +83,18 @@ export const OfflineIndicator: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {pwaUpdate.hasUpdate && (
+            <button
+              type="button"
+              disabled={pwaUpdate.isUpdating}
+              onClick={() => void applyAppUpdate()}
+              className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-bold flex items-center gap-1.5 whitespace-nowrap shadow-xs transition"
+            >
+              <RefreshCw className={`w-3 h-3 ${pwaUpdate.isUpdating ? 'animate-spin' : ''}`} />
+              <span>{pwaUpdate.isUpdating ? 'Atualizando...' : 'Atualizar App Agora'}</span>
+            </button>
+          )}
+
           {needsReauth && (
             <button
               type="button"

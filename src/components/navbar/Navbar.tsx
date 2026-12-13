@@ -18,8 +18,14 @@ import {
   UserCheck,
   Clock,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { UserProfile, NotificationItem } from '../../types';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
+import {
+  applyAppUpdate,
+  checkForAppUpdate,
+  usePwaUpdate,
+} from '../../utils/pwaUpdate';
 import {
   UserAvatar,
   ROLE_DISPLAY_LABELS,
@@ -151,6 +157,22 @@ export const Navbar: React.FC<Props> = ({
     freelancer: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
     aluno: 'bg-blue-500/20 text-blue-300 border-blue-500/40',
     familia: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/40',
+  };
+
+  const pwaUpdate = usePwaUpdate();
+
+  const handleManualPwaUpdateCheck = async () => {
+    const status = await checkForAppUpdate({ force: true });
+    if (status === 'offline') {
+      toast.warning('Sem conexão com a internet para buscar atualizações.');
+      return;
+    }
+    if (status === 'update-found') {
+      toast.info('Nova versão encontrada! Atualizando aplicativo...');
+      await applyAppUpdate();
+      return;
+    }
+    toast.success('O aplicativo já está na versão mais recente.');
   };
 
   const canManage = isSchoolManagerRole(sessionRole);
@@ -435,6 +457,40 @@ export const Navbar: React.FC<Props> = ({
                   )}
 
                   <div className="p-2 space-y-1 text-xs">
+                    <button
+                      type="button"
+                      disabled={pwaUpdate.isChecking || pwaUpdate.isUpdating}
+                      onClick={() => {
+                        setShowUserMenu(false);
+                        if (pwaUpdate.hasUpdate) {
+                          void applyAppUpdate();
+                        } else {
+                          void handleManualPwaUpdateCheck();
+                        }
+                      }}
+                      className={`w-full text-left px-3 py-2 rounded-lg flex items-center justify-between transition ${
+                        pwaUpdate.hasUpdate
+                          ? 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold'
+                          : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="flex items-center space-x-2">
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${
+                            pwaUpdate.isChecking || pwaUpdate.isUpdating ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>
+                          {pwaUpdate.hasUpdate
+                            ? 'Instalar Atualização Agora'
+                            : 'Verificar Atualização do App'}
+                        </span>
+                      </span>
+                      {pwaUpdate.hasUpdate && (
+                        <span className="w-2 h-2 rounded-full bg-indigo-600" />
+                      )}
+                    </button>
+
                     {sessionRole === 'master' && (
                       <button
                         onClick={() => {
