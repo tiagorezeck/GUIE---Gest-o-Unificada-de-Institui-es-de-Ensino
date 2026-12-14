@@ -9,6 +9,8 @@ import {
   Billet,
   Transaction,
   Contract,
+  ContractAddendum,
+  ContractAddendumReason,
   AttendanceRecord,
   GradeRecord,
   LessonLog,
@@ -54,6 +56,7 @@ import {
   TeacherDiaryClosingDocument,
   EmployeeDocumentRecord,
   StudentCourseEnrollment,
+  CoursePackage,
 } from '../types';
 import {
   getActiveClassEnrollments,
@@ -141,6 +144,7 @@ import {
 import {
   buildDataReplacementMap,
   calculateInstallmentEndDate,
+  renderContractAddendumHtml,
   renderContractFromTemplate,
 } from '../utils/contractEngine';
 import { generateRandomWitnesses } from '../utils/witnessUtils';
@@ -161,6 +165,7 @@ const PREFIX = 'sistema_escolar_v2_';
 const PERSISTED_COLLECTIONS = [
   'schoolInfo',
   'courses',
+  'coursePackages',
   'teachers',
   'rooms',
   'classes',
@@ -620,6 +625,12 @@ function buildContractHtmlFromDeps(
     customScheduleTime: c.classScheduleOverride,
     customNotes: c.notes,
     resolvedLogoUrl: deps.resolvedLogoUrl,
+    packageId: c.packageId || student.packageId,
+    packageName: c.packageName || student.packageName,
+    originalInstallmentValue: c.originalInstallmentValue ?? student.baseMonthlyFee,
+    discountPercent: c.discountPercent ?? student.discountPercent,
+    discountAmount: c.discountAmount,
+    discountReason: c.discountReason || student.discountReason,
   };
   const repMap = buildDataReplacementMap(dataMap);
   return renderContractFromTemplate(officialTemplate, repMap, dataMap);
@@ -953,6 +964,7 @@ function buildEmptyDatabaseState(options?: {
   return {
     schoolInfo: options?.keepSchoolInfo ? { ...options.keepSchoolInfo } : { ...EMPTY_SCHOOL_INFO },
     courses: [] as Course[],
+    coursePackages: [] as CoursePackage[],
     teachers: [] as Teacher[],
     rooms: [] as Room[],
     classes: [] as ClassItem[],
@@ -1021,6 +1033,7 @@ const initialContractsCompaction = compactContractsForStorage(getStored<Contract
 let state = {
   schoolInfo: initialSchoolInfo,
   courses: initialCourses,
+  coursePackages: getStored<CoursePackage[]>('coursePackages', []),
   teachers: getStored<Teacher[]>('teachers', []),
   rooms: getStored<Room[]>('rooms', []),
   classes: initialClasses,
@@ -1542,6 +1555,7 @@ export const SchoolStore = {
     const demoData = {
       schoolInfo: clone(INITIAL_SCHOOL_INFO),
       courses: clone(INITIAL_COURSES),
+      coursePackages: [] as CoursePackage[],
       teachers: clone(INITIAL_TEACHERS),
       rooms: clone(INITIAL_ROOMS),
       classes: clone(INITIAL_CLASSES),
@@ -3063,6 +3077,13 @@ export const SchoolStore = {
     student: Student,
     opts?: {
       installments?: number;
+      installmentValueOverride?: number;
+      originalInstallmentValue?: number;
+      discountPercent?: number;
+      discountAmount?: number;
+      discountReason?: string;
+      packageId?: string;
+      packageName?: string;
       enrollmentFee?: number;
       enrollmentPaymentStatus?: 'Pago' | 'Agendado';
       entryPaymentDate?: string;
@@ -3115,10 +3136,13 @@ export const SchoolStore = {
     const courseSummary =
       effectiveCourses.length > 0 ? summarizeContractedCourses(effectiveCourses) : null;
 
+    const resolvedPackageId = opts?.packageId || student.packageId;
+    const resolvedPackageName = (opts?.packageName || student.packageName || '').trim() || undefined;
     const installments = Math.max(
       1,
       Number(
         opts?.installments ||
+          student.packageDurationMonths ||
           (effectiveCourses.length > 1 && courseSummary
             ? courseSummary.totalDurationMonths
             : course?.durationMonths || 12)
@@ -3127,18 +3151,48 @@ export const SchoolStore = {
     const enrollmentFee = Math.max(0, Number(opts?.enrollmentFee ?? student.enrollmentFee ?? 0));
     const hasOverrideTotal =
       typeof opts?.totalAmountOverride === 'number' && opts.totalAmountOverride > 0;
+    const hasOverrideInstallment =
+      typeof opts?.installmentValueOverride === 'number' && opts.installmentValueOverride > 0;
     const isMulti = effectiveCourses.length > 1 && Boolean(courseSummary);
 
-    const installmentValue = hasOverrideTotal
+    const installmentValue = hasOverrideInstallment
+      ? Number(opts!.installmentValueOverride!.toFixed(2))
+      : hasOverrideTotal
       ? Number((Math.max(0, opts!.totalAmountOverride! - enrollmentFee) / installments).toFixed(2))
+      : resolvedPackageId || resolvedPackageName
+      ? Number(student.monthlyFee || course?.monthlyFee || 0)
       : isMulti && courseSummary
       ? Number((courseSummary.totalTuitionAmount / installments).toFixed(2))
       : Number(student.monthlyFee || course?.monthlyFee || 0);
     const totalAmount = hasOverrideTotal
       ? Number(opts!.totalAmountOverride!.toFixed(2))
+      : hasOverrideInstallment || resolvedPackageId || resolvedPackageName
+      ? Number((installmentValue * installments + enrollmentFee).toFixed(2))
       : isMulti && courseSummary
       ? Number((courseSummary.totalTuitionAmount + enrollmentFee).toFixed(2))
       : Number((installmentValue * installments + enrollmentFee).toFixed(2));
+
+    const originalInstallmentValue =
+      typeof opts?.originalInstallmentValue === 'number' && opts.originalInstallmentValue > 0
+        ? Number(opts.originalInstallmentValue.toFixed(2))
+        : typeof student.baseMonthlyFee === 'number' && student.baseMonthlyFee > 0
+        ? Number(student.baseMonthlyFee.toFixed(2))
+        : undefined;
+    const computedDiscountAmount =
+      typeof opts?.discountAmount === 'number'
+        ? Number(Math.max(0, opts.discountAmount).toFixed(2))
+        : originalInstallmentValue && originalInstallmentValue > installmentValue
+        ? Number((originalInstallmentValue - installmentValue).toFixed(2))
+        : 0;
+    const computedDiscountPercent =
+      typeof opts?.discountPercent === 'number'
+        ? Number(Math.max(0, opts.discountPercent).toFixed(2))
+        : typeof student.discountPercent === 'number'
+        ? Number(Math.max(0, student.discountPercent).toFixed(2))
+        : originalInstallmentValue && originalInstallmentValue > installmentValue
+        ? Number((((originalInstallmentValue - installmentValue) / originalInstallmentValue) * 100).toFixed(2))
+        : 0;
+    const resolvedDiscountReason = (opts?.discountReason ?? student.discountReason ?? '').trim() || undefined;
 
     const effectiveEntry =
       (opts?.entryPaymentDate || student.enrollmentDate || new Date().toISOString().split('T')[0]).split('T')[0];
@@ -3202,6 +3256,12 @@ export const SchoolStore = {
       materialInstallments: 0,
       customCourseName: combinedCourseName,
       customClassName: combinedClassName,
+      packageId: resolvedPackageId,
+      packageName: resolvedPackageName,
+      originalInstallmentValue,
+      discountPercent: computedDiscountPercent > 0 ? computedDiscountPercent : undefined,
+      discountAmount: computedDiscountAmount > 0 ? computedDiscountAmount : undefined,
+      discountReason: resolvedDiscountReason,
     };
     const isManualSigned = Boolean(opts?.manualSigned);
     const repMap = buildDataReplacementMap(dataMap);
@@ -3219,9 +3279,15 @@ export const SchoolStore = {
       responsibleCpf: contratante.cpf || student.cpf,
       courseName: combinedCourseName,
       className: combinedClassName,
+      packageId: resolvedPackageId,
+      packageName: resolvedPackageName,
       contractedCourses: effectiveCourses.length > 0 ? effectiveCourses : undefined,
       courseDeliveryMode: courseSummary?.deliveryMode,
       totalAmount,
+      originalInstallmentValue,
+      discountPercent: computedDiscountPercent > 0 ? computedDiscountPercent : undefined,
+      discountAmount: computedDiscountAmount > 0 ? computedDiscountAmount : undefined,
+      discountReason: resolvedDiscountReason,
       enrollmentFee,
       enrollmentDueDate,
       enrollmentPaymentStatus,
@@ -3273,6 +3339,13 @@ export const SchoolStore = {
       skipAutoContract?: boolean;
       skipAutoBillets?: boolean;
       installments?: number;
+      installmentValueOverride?: number;
+      originalInstallmentValue?: number;
+      discountPercent?: number;
+      discountAmount?: number;
+      discountReason?: string;
+      packageId?: string;
+      packageName?: string;
       enrollmentFee?: number;
       enrollmentPaymentStatus?: 'Pago' | 'Agendado';
       entryPaymentDate?: string;
@@ -3335,6 +3408,12 @@ export const SchoolStore = {
       ...seededStudent,
       enrolledCourses: normalizedEnrolledCourses,
       enrollmentPaymentStatus,
+      packageId: options?.packageId ?? studentData.packageId,
+      packageName: options?.packageName ?? studentData.packageName,
+      packageDurationMonths: options?.installments ?? studentData.packageDurationMonths,
+      baseMonthlyFee: options?.originalInstallmentValue ?? studentData.baseMonthlyFee,
+      discountPercent: options?.discountPercent ?? studentData.discountPercent,
+      discountReason: options?.discountReason ?? studentData.discountReason,
       classId: resolvedClass?.id || seededStudent.classId,
       className: resolvedClass?.name || seededStudent.className,
       enrollmentNumber,
@@ -3370,6 +3449,7 @@ export const SchoolStore = {
         72,
         Number(
           options?.installments ||
+            newStudent.packageDurationMonths ||
             (normalizedEnrolledCourses && normalizedEnrolledCourses.length > 1 && courseSummary
               ? courseSummary.totalDurationMonths
               : course?.durationMonths || 12)
@@ -3381,6 +3461,13 @@ export const SchoolStore = {
     if (!options?.skipAutoContract) {
       this.createOfficialContractForStudent(newStudent, {
         installments: totalInstallments,
+        installmentValueOverride: options?.installmentValueOverride,
+        originalInstallmentValue: options?.originalInstallmentValue,
+        discountPercent: options?.discountPercent,
+        discountAmount: options?.discountAmount,
+        discountReason: options?.discountReason,
+        packageId: newStudent.packageId,
+        packageName: newStudent.packageName,
         enrollmentFee,
         enrollmentPaymentStatus,
         entryPaymentDate: options?.entryPaymentDate || newStudent.enrollmentDate,
@@ -3430,8 +3517,12 @@ export const SchoolStore = {
       }
 
       const installmentBilletAmount =
-        typeof options?.totalAmountOverride === 'number' && options.totalAmountOverride > 0
+        typeof options?.installmentValueOverride === 'number' && options.installmentValueOverride > 0
+          ? Number(options.installmentValueOverride.toFixed(2))
+          : typeof options?.totalAmountOverride === 'number' && options.totalAmountOverride > 0
           ? Number((Math.max(0, options.totalAmountOverride - enrollmentFee) / totalInstallments).toFixed(2))
+          : newStudent.packageId || newStudent.packageName
+          ? Number(newStudent.monthlyFee || 0)
           : normalizedEnrolledCourses && normalizedEnrolledCourses.length > 1 && courseSummary
           ? Number((courseSummary.totalTuitionAmount / totalInstallments).toFixed(2))
           : Number(newStudent.monthlyFee || 0);
@@ -4411,6 +4502,37 @@ export const SchoolStore = {
     }
     state.courses = state.courses.map((c) => (c.id === id ? { ...c, ...normalizedUpdates } : c));
     setStored('courses', state.courses);
+    notify();
+  },
+
+  addCoursePackage(pkgData: Omit<CoursePackage, 'id' | 'createdAt' | 'updatedAt'>): CoursePackage {
+    const nowIso = new Date().toISOString();
+    const newPkg: CoursePackage = {
+      ...pkgData,
+      id: `pkg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      active: pkgData.active !== false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    state.coursePackages = [newPkg, ...(state.coursePackages || [])];
+    setStored('coursePackages', state.coursePackages);
+    notify();
+    return newPkg;
+  },
+
+  updateCoursePackage(id: string, updates: Partial<CoursePackage>) {
+    const nowIso = new Date().toISOString();
+    state.coursePackages = (state.coursePackages || []).map((p) =>
+      p.id === id ? { ...p, ...updates, updatedAt: nowIso } : p
+    );
+    setStored('coursePackages', state.coursePackages);
+    notify();
+  },
+
+  deleteCoursePackage(id: string) {
+    trackDeletedId('coursePackages', id);
+    state.coursePackages = (state.coursePackages || []).filter((p) => p.id !== id);
+    setStored('coursePackages', state.coursePackages);
     notify();
   },
 
@@ -5981,6 +6103,245 @@ export const SchoolStore = {
     }
   },
 
+  addContractAddendum(
+    contractId: string,
+    input: {
+      title?: string;
+      reason: ContractAddendumReason;
+      effectiveDate: string;
+      newEndDate?: string;
+      additionalMonths?: number;
+      newTotalAmount?: number;
+      additionalInstallments?: number;
+      newInstallmentValue?: number;
+      newPaymentMethod?: string;
+      newDueDay?: number;
+      addedOrAdjustedServices?: string;
+      newCourses?: StudentCourseEnrollment[];
+      newRulesAndClauses: string;
+      notes?: string;
+    },
+    options?: {
+      generateExtraBillets?: boolean;
+      extraStartBaseDate?: string;
+      updateStudentTerms?: boolean;
+    }
+  ): ContractAddendum | undefined {
+    const existing = [...(state.contracts || [])];
+    const idx = existing.findIndex((c) => c.id === contractId);
+    if (idx < 0) return undefined;
+
+    const current = existing[idx];
+    const currentAddendums = Array.isArray(current.addendums) ? current.addendums : [];
+    const sequence = currentAddendums.length + 1;
+    const baseNum = current.contractNumber.replace(/-V\d+$/i, '');
+    const addendumNumber = `AD-${String(sequence).padStart(2, '0')} / ${baseNum}`;
+
+    const baseDraft: Omit<ContractAddendum, 'renderedHtml'> = {
+      id: `add-${Date.now()}-${sequence}`,
+      contractId: current.id,
+      addendumNumber,
+      sequence,
+      title:
+        (input.title || '').trim() ||
+        `Termo Aditivo nº ${String(sequence).padStart(2, '0')} (${input.reason})`,
+      reason: input.reason,
+      effectiveDate: input.effectiveDate || new Date().toISOString().split('T')[0],
+      previousEndDate: current.endDate,
+      newEndDate: input.newEndDate || current.endDate,
+      additionalMonths: input.additionalMonths,
+      previousTotalAmount: current.totalAmount,
+      newTotalAmount: input.newTotalAmount,
+      additionalInstallments: input.additionalInstallments,
+      newInstallmentValue: input.newInstallmentValue,
+      previousPaymentMethod: current.paymentMethod,
+      newPaymentMethod: input.newPaymentMethod,
+      previousDueDay: current.dueDay,
+      newDueDay: input.newDueDay,
+      addedOrAdjustedServices: input.addedOrAdjustedServices,
+      newCourses: input.newCourses && input.newCourses.length > 0 ? input.newCourses : undefined,
+      newRulesAndClauses: input.newRulesAndClauses || '',
+      notes: input.notes,
+      status: 'Pendente',
+      createdAt: new Date().toISOString(),
+      createdBy: state.currentUser?.name || 'Administração',
+    };
+
+    const renderedHtml = renderContractAddendumHtml({
+      contract: current,
+      addendum: baseDraft,
+      schoolInfo: state.schoolInfo,
+    });
+
+    const newAddendum: ContractAddendum = {
+      ...baseDraft,
+      renderedHtml,
+    };
+
+    // Preserva integralmente o contrato original, texto congelado e assinaturas originais!
+    existing[idx] = {
+      ...current,
+      addendums: [...currentAddendums, newAddendum],
+    };
+    state.contracts = existing;
+    setStored('contracts', existing);
+
+    const extraCount = Math.max(0, Math.round(Number(input.additionalInstallments || 0)));
+    const extraValue = Number(input.newInstallmentValue || current.installmentValue || 0);
+    const targetStudent = (state.students || []).find((s) => s.id === current.studentId);
+
+    if (options?.generateExtraBillets && extraCount > 0 && extraValue > 0 && targetStudent) {
+      const today = new Date();
+      const todayStr = today.toISOString().split('T')[0];
+      const dueDay = Math.max(1, Math.min(31, Number(input.newDueDay || current.dueDay || targetStudent.dueDay || 10)));
+      const studentBillets = (state.billets || [])
+        .filter((b) => b.studentId === targetStudent.id && b.status !== 'Cancelado')
+        .sort((a, b) => String(a.dueDate || '').localeCompare(String(b.dueDate || '')));
+      const lastExistingDue = studentBillets[studentBillets.length - 1]?.dueDate;
+      const anchorDateStr =
+        (options.extraStartBaseDate || lastExistingDue || current.endDate || input.effectiveDate || todayStr)
+          .split('T')[0];
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(anchorDateStr);
+      const baseYear = match ? Number(match[1]) : today.getFullYear();
+      const baseMonthZero = match ? Number(match[2]) - 1 : today.getMonth();
+      const amountCents = String(Math.round(extraValue * 100)).padStart(14, '0');
+      const baseId = Date.now();
+      const extraBillets: Billet[] = [];
+
+      for (let i = 1; i <= extraCount; i++) {
+        const totalMonthsIndex = baseYear * 12 + baseMonthZero + i;
+        const targetYear = Math.floor(totalMonthsIndex / 12);
+        const targetMonthZero = totalMonthsIndex % 12;
+        const daysInMonth = new Date(targetYear, targetMonthZero + 1, 0).getDate();
+        const targetDay = Math.min(dueDay, daysInMonth);
+        const dueDateStr = `${String(targetYear).padStart(4, '0')}-${String(targetMonthZero + 1).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+        const refMonth = `${String(targetMonthZero + 1).padStart(2, '0')}/${targetYear}`;
+        extraBillets.push({
+          id: `billet-${baseId}-ad${sequence}-${i}`,
+          billetNumber: `23793.${Math.floor(10000 + Math.random() * 90000)} ${Math.floor(10000 + Math.random() * 90000)}.${Math.floor(100000 + Math.random() * 900000)} ${Math.floor(10000 + Math.random() * 90000)}.${Math.floor(100000 + Math.random() * 900000)} 1 ${amountCents}`,
+          studentId: targetStudent.id,
+          studentName: targetStudent.name,
+          studentCpf: targetStudent.cpf,
+          courseName:
+            (input.newCourses && input.newCourses.length > 0
+              ? input.newCourses.map((c) => c.courseName).join(' + ')
+              : current.courseName) || targetStudent.courseName,
+          className:
+            (input.newCourses && input.newCourses.length > 0
+              ? input.newCourses.map((c) => c.className || c.courseName).join(' + ')
+              : current.className) || targetStudent.className,
+          amount: extraValue,
+          dueDate: dueDateStr,
+          status: dueDateStr < todayStr ? 'Vencido' : 'Aberto',
+          barcode: `23791${Math.floor(1000000000 + Math.random() * 9000000000)}${Math.floor(1000000000 + Math.random() * 9000000000)}`,
+          referenceMonth: `Aditivo ${String(sequence).padStart(2, '0')} (${refMonth})`,
+        });
+      }
+
+      if (extraBillets.length > 0) {
+        state.billets = [...state.billets, ...extraBillets];
+        setStored('billets', state.billets);
+      }
+    }
+
+    if (options?.updateStudentTerms && targetStudent) {
+      const studentUpdates: Partial<Student> = {};
+      if (input.newDueDay) studentUpdates.dueDay = input.newDueDay;
+      if (input.newInstallmentValue && input.newInstallmentValue > 0) {
+        studentUpdates.monthlyFee = input.newInstallmentValue;
+      }
+      if (input.newCourses && input.newCourses.length > 0) {
+        const currentCourses = Array.isArray(targetStudent.enrolledCourses)
+          ? [...targetStudent.enrolledCourses]
+          : [];
+        const merged = normalizeCourseEnrollmentStatuses([
+          ...currentCourses,
+          ...input.newCourses.map((nc, i) => ({
+            ...nc,
+            sequenceOrder: currentCourses.length + i + 1,
+          })),
+        ]);
+        studentUpdates.enrolledCourses = merged;
+      }
+      if (Object.keys(studentUpdates).length > 0) {
+        this.updateStudent(targetStudent.id, studentUpdates);
+      }
+    }
+
+    this.addNotification({
+      title: `Aditivo Contratual ${addendumNumber}`,
+      message: `Novo termo aditivo criado para ${current.studentName} preservando o contrato original.`,
+      type: 'info',
+      link: '/adm',
+    });
+    notify();
+    return newAddendum;
+  },
+
+  signContractAddendum(
+    contractId: string,
+    addendumId: string,
+    target: 'client' | 'school',
+    signatureDataUrl: string,
+    signerName: string
+  ): ContractAddendum | undefined {
+    const existing = [...(state.contracts || [])];
+    const idx = existing.findIndex((c) => c.id === contractId);
+    if (idx < 0) return undefined;
+
+    const current = existing[idx];
+    const nowIso = new Date().toISOString();
+    let updatedAddendum: ContractAddendum | undefined;
+
+    const nextAddendums = (current.addendums || []).map((ad) => {
+      if (ad.id !== addendumId) return ad;
+      const next: ContractAddendum =
+        target === 'client'
+          ? {
+              ...ad,
+              clientSignatureDataUrl: signatureDataUrl,
+              clientSignedAt: nowIso,
+              clientSignedByName: signerName,
+            }
+          : {
+              ...ad,
+              schoolSignatureDataUrl: signatureDataUrl,
+              schoolSignedAt: nowIso,
+              schoolSignedByName: signerName,
+            };
+      const hasClient = Boolean(next.clientSignatureDataUrl);
+      const hasSchool = Boolean(next.schoolSignatureDataUrl);
+      next.status = hasClient && hasSchool ? 'Assinado' : ad.status === 'Cancelado' ? 'Cancelado' : 'Pendente';
+      updatedAddendum = next;
+      return next;
+    });
+
+    if (!updatedAddendum) return undefined;
+    existing[idx] = {
+      ...current,
+      addendums: nextAddendums,
+    };
+    state.contracts = existing;
+    setStored('contracts', existing);
+    notify();
+    return updatedAddendum;
+  },
+
+  cancelContractAddendum(contractId: string, addendumId: string) {
+    const existing = [...(state.contracts || [])];
+    const idx = existing.findIndex((c) => c.id === contractId);
+    if (idx < 0) return;
+    existing[idx] = {
+      ...existing[idx],
+      addendums: (existing[idx].addendums || []).map((ad) =>
+        ad.id === addendumId ? { ...ad, status: 'Cancelado' } : ad
+      ),
+    };
+    state.contracts = existing;
+    setStored('contracts', existing);
+    notify();
+  },
+
   addEvent(event: Omit<SchoolCalendarEvent, 'id'>): SchoolCalendarEvent {
     const newEvent: SchoolCalendarEvent = {
       ...event,
@@ -7084,34 +7445,11 @@ export function useSchoolStore() {
     updateSchoolInfo: (i: Partial<SchoolInfo>) => SchoolStore.updateSchoolInfo(i),
     addStudent: (
       s: Omit<Student, 'id' | 'academicHistory'>,
-      options?: {
-        skipAutoContract?: boolean;
-        skipAutoBillets?: boolean;
-        installments?: number;
-        enrollmentFee?: number;
-        enrollmentPaymentStatus?: 'Pago' | 'Agendado';
-        entryPaymentDate?: string;
-        paymentMethod?: string;
-        sellerName?: string;
-        saleSplits?: SaleParticipantSplit[];
-        leadId?: string;
-        totalAmountOverride?: number;
-      }
+      options?: Parameters<typeof SchoolStore.addStudent>[1]
     ) => SchoolStore.addStudent(s, options),
     createOfficialContractForStudent: (
       student: Student,
-      opts?: {
-        installments?: number;
-        enrollmentFee?: number;
-        enrollmentPaymentStatus?: 'Pago' | 'Agendado';
-        entryPaymentDate?: string;
-        paymentMethod?: string;
-        sellerName?: string;
-        saleSplits?: SaleParticipantSplit[];
-        leadId?: string;
-        totalAmountOverride?: number;
-        persist?: boolean;
-      }
+      opts?: Parameters<typeof SchoolStore.createOfficialContractForStudent>[1]
     ) => SchoolStore.createOfficialContractForStudent(student, opts),
     updateStudent: (id: string, s: Partial<Student>) => SchoolStore.updateStudent(id, s),
     transferStudentClass: (params: {
@@ -7153,6 +7491,11 @@ export function useSchoolStore() {
     addCourseModule: (courseIdOrName: string, moduleName: string) =>
       SchoolStore.addCourseModule(courseIdOrName, moduleName),
     deleteCourse: (id: string) => SchoolStore.deleteCourse(id),
+    addCoursePackage: (pkg: Omit<CoursePackage, 'id' | 'createdAt' | 'updatedAt'>) =>
+      SchoolStore.addCoursePackage(pkg),
+    updateCoursePackage: (id: string, u: Partial<CoursePackage>) =>
+      SchoolStore.updateCoursePackage(id, u),
+    deleteCoursePackage: (id: string) => SchoolStore.deleteCoursePackage(id),
     addRoom: (r: Omit<Room, 'id'>) => SchoolStore.addRoom(r),
     updateRoom: (id: string, r: Partial<Room>) => SchoolStore.updateRoom(id, r),
     deleteRoom: (id: string) => SchoolStore.deleteRoom(id),
@@ -7266,6 +7609,20 @@ export function useSchoolStore() {
     signContractSchool: (contractId: string, sig: string, name: string) => SchoolStore.signContractSchool(contractId, sig, name),
     cancelContract: (contractId: string, options?: { allowRescindSigned?: boolean; reason?: string }) =>
       SchoolStore.cancelContract(contractId, options),
+    addContractAddendum: (
+      contractId: string,
+      input: Parameters<typeof SchoolStore.addContractAddendum>[1],
+      options?: Parameters<typeof SchoolStore.addContractAddendum>[2]
+    ) => SchoolStore.addContractAddendum(contractId, input, options),
+    signContractAddendum: (
+      contractId: string,
+      addendumId: string,
+      target: 'client' | 'school',
+      signatureDataUrl: string,
+      signerName: string
+    ) => SchoolStore.signContractAddendum(contractId, addendumId, target, signatureDataUrl, signerName),
+    cancelContractAddendum: (contractId: string, addendumId: string) =>
+      SchoolStore.cancelContractAddendum(contractId, addendumId),
     saveMetaFinanceira: (meta: MetaFinanceira) => SchoolStore.saveMetaFinanceira(meta),
     addEvent: (e: Omit<SchoolCalendarEvent, 'id'>) => SchoolStore.addEvent(e),
     updateEvent: (id: string, u: Partial<SchoolCalendarEvent>) => SchoolStore.updateEvent(id, u),

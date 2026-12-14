@@ -17,6 +17,7 @@ import {
   LogOut,
   UserCheck,
   Clock,
+  Sparkles,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { UserProfile, NotificationItem } from '../../types';
@@ -62,6 +63,8 @@ interface Props {
   onMarkNotificationRead: (id: string) => void;
   onClearNotifications: () => void;
   onNavigate: (route: string) => void;
+  onOpenAiAgent?: () => void;
+  diagnosticsCount?: number;
 }
 
 export const Navbar: React.FC<Props> = ({
@@ -78,6 +81,8 @@ export const Navbar: React.FC<Props> = ({
   onMarkNotificationRead,
   onClearNotifications,
   onNavigate,
+  onOpenAiAgent,
+  diagnosticsCount = 0,
 }) => {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -245,10 +250,28 @@ export const Navbar: React.FC<Props> = ({
               </div>
             )}
 
+            {/* Global AI Agent Trigger (Staff only) */}
+            {STAFF_ROLES.includes(currentUser.role) && onOpenAiAgent && (
+              <button
+                type="button"
+                onClick={onOpenAiAgent}
+                className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition whitespace-nowrap shrink-0"
+                title="Abrir Agente de IA do Sistema"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Agente IA</span>
+                {diagnosticsCount > 0 && (
+                  <span className="font-mono tabular-nums text-[10px] px-1.5 py-0.2 bg-indigo-900/70 text-indigo-100 rounded">
+                    {diagnosticsCount}
+                  </span>
+                )}
+              </button>
+            )}
+
             {/* Direct Link to External Enrollment */}
             <button
               onClick={() => onNavigate('/estudante/matricula')}
-              className="hidden md:flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium text-indigo-300 hover:text-white bg-indigo-950/60 hover:bg-indigo-900/60 border border-indigo-700/40 rounded-lg transition"
+              className="hidden md:flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium text-indigo-300 hover:text-white bg-indigo-950/60 hover:bg-indigo-900/60 border border-indigo-700/40 rounded-lg transition whitespace-nowrap shrink-0"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>Matrícula Externa</span>

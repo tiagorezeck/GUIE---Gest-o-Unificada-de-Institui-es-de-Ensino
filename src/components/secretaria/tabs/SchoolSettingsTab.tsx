@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Course, Room, SchoolInfo } from '../../../types';
+import { Course, CoursePackage, CoursePackageItem, CourseStudyMode, PackageDurationMode, Room, SchoolInfo } from '../../../types';
 import {
   BookOpen,
   MapPin,
@@ -16,8 +16,11 @@ import {
   Layers,
   Plus,
   Check,
+  Package,
+  Clock,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { resolvePackageSummary, roundCurrency } from '../../../utils/pricingHelpers';
 import { saveMediaOfflineFirst } from '../../../services/offlineStorage';
 import { formatSequentialNumber } from '../../../services/store';
 import { ResolvedImage } from '../../shared/ResolvedImage';
@@ -31,11 +34,15 @@ import {
 
 interface Props {
   courses: Course[];
+  coursePackages?: CoursePackage[];
   rooms: Room[];
   schoolInfo: SchoolInfo;
   onAddCourse: (course: Omit<Course, 'id'>) => void;
   onUpdateCourse: (id: string, updates: Partial<Course>) => void;
   onDeleteCourse: (id: string) => void;
+  onAddCoursePackage?: (pkg: Omit<CoursePackage, 'id' | 'createdAt' | 'updatedAt'>) => void;
+  onUpdateCoursePackage?: (id: string, updates: Partial<CoursePackage>) => void;
+  onDeleteCoursePackage?: (id: string) => void;
   onAddRoom: (room: Omit<Room, 'id'>) => void;
   onUpdateRoom: (id: string, updates: Partial<Room>) => void;
   onDeleteRoom: (id: string) => void;
@@ -44,11 +51,15 @@ interface Props {
 
 export const SchoolSettingsTab: React.FC<Props> = ({
   courses,
+  coursePackages = [],
   rooms,
   schoolInfo,
   onAddCourse,
   onUpdateCourse,
   onDeleteCourse,
+  onAddCoursePackage,
+  onUpdateCoursePackage,
+  onDeleteCoursePackage,
   onAddRoom,
   onUpdateRoom,
   onDeleteRoom,
@@ -75,6 +86,18 @@ export const SchoolSettingsTab: React.FC<Props> = ({
   // Edit Course modal state
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
   const [editCourseModuleDraft, setEditCourseModuleDraft] = useState('');
+
+  // Course Package modal state (Criar / Editar Pacote)
+  const [showPackageModal, setShowPackageModal] = useState(false);
+  const [editingPackageId, setEditingPackageId] = useState<string | null>(null);
+  const [pkgName, setPkgName] = useState('');
+  const [pkgDescription, setPkgDescription] = useState('');
+  const [pkgItems, setPkgItems] = useState<CoursePackageItem[]>([]);
+  const [pkgSelectedCourseId, setPkgSelectedCourseId] = useState('');
+  const [pkgDeliveryMode, setPkgDeliveryMode] = useState<CourseStudyMode>('simultaneo');
+  const [pkgDurationMode, setPkgDurationMode] = useState<PackageDurationMode>('custom');
+  const [pkgCustomDurationMonths, setPkgCustomDurationMonths] = useState<number>(24);
+  const [pkgMonthlyFee, setPkgMonthlyFee] = useState<number>(159.9);
 
   // Add Room form state
   const [showRoomModal, setShowRoomModal] = useState(false);
@@ -248,6 +271,91 @@ export const SchoolSettingsTab: React.FC<Props> = ({
     setEditingCourse(null);
     setEditCourseModuleDraft('');
     toast.success('Curso atualizado com sucesso!');
+  };
+
+  const openCreatePackageModal = () => {
+    setEditingPackageId(null);
+    setPkgName('');
+    setPkgDescription('');
+    setPkgItems([]);
+    setPkgSelectedCourseId(courses[0]?.id || '');
+    setPkgDeliveryMode('simultaneo');
+    setPkgDurationMode('custom');
+    setPkgCustomDurationMonths(24);
+    setPkgMonthlyFee(courses[0]?.monthlyFee ? roundCurrency(courses[0].monthlyFee) : 159.9);
+    setShowPackageModal(true);
+  };
+
+  const openEditPackageModal = (pkg: CoursePackage) => {
+    setEditingPackageId(pkg.id);
+    setPkgName(pkg.name);
+    setPkgDescription(pkg.description || '');
+    setPkgItems([...(pkg.items || [])]);
+    setPkgSelectedCourseId(courses[0]?.id || '');
+    setPkgDeliveryMode(pkg.deliveryMode || 'simultaneo');
+    setPkgDurationMode(pkg.durationMode || 'sum');
+    setPkgCustomDurationMonths(pkg.customDurationMonths || 24);
+    setPkgMonthlyFee(Number(pkg.monthlyFee || 0));
+    setShowPackageModal(true);
+  };
+
+  const handleAddCourseToPackageDraft = () => {
+    const target = courses.find((c) => c.id === pkgSelectedCourseId);
+    if (!target) {
+      toast.warning('Selecione um curso cadastrado para incluir no pacote.');
+      return;
+    }
+    if (pkgItems.some((it) => it.courseId === target.id)) {
+      toast.info(`O curso "${target.name}" já faz parte deste pacote.`);
+      return;
+    }
+    const nextItems: CoursePackageItem[] = [
+      ...pkgItems,
+      {
+        courseId: target.id,
+        courseName: target.name,
+        durationMonths: Math.max(1, Number(target.durationMonths || 12)),
+        monthlyFee: Math.max(0, Number(target.monthlyFee || 0)),
+      },
+    ];
+    setPkgItems(nextItems);
+    if (!editingPackageId && nextItems.length === 1 && target.monthlyFee > 0) {
+      setPkgMonthlyFee(roundCurrency(target.monthlyFee));
+    }
+  };
+
+  const handleSavePackageSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = pkgName.trim();
+    if (!cleanName) {
+      toast.warning('Informe o nome do pacote (ex: Aluno Nota 10).');
+      return;
+    }
+    if (pkgItems.length === 0) {
+      toast.warning('Adicione pelo menos 1 curso ao pacote.');
+      return;
+    }
+    const payload: Omit<CoursePackage, 'id' | 'createdAt' | 'updatedAt'> = {
+      name: cleanName,
+      description: pkgDescription.trim() || undefined,
+      items: pkgItems,
+      deliveryMode: pkgDeliveryMode,
+      durationMode: pkgDurationMode,
+      customDurationMonths:
+        pkgDurationMode === 'custom'
+          ? Math.max(1, Math.min(72, Math.round(Number(pkgCustomDurationMonths || 12))))
+          : undefined,
+      monthlyFee: Math.max(0, roundCurrency(Number(pkgMonthlyFee || 0))),
+      active: true,
+    };
+    if (editingPackageId) {
+      onUpdateCoursePackage?.(editingPackageId, payload);
+      toast.success(`Pacote "${cleanName}" atualizado com sucesso!`);
+    } else {
+      onAddCoursePackage?.(payload);
+      toast.success(`Pacote "${cleanName}" criado com sucesso!`);
+    }
+    setShowPackageModal(false);
   };
 
   const handleCreateRoom = (e: React.FormEvent) => {
@@ -679,6 +787,137 @@ export const SchoolSettingsTab: React.FC<Props> = ({
               </div>
             </div>
           ))}
+        </div>
+
+        {/* Subseção: Pacotes de Cursos & Combos */}
+        <div className="mt-8 pt-6 border-t border-slate-200">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Package className="w-4 h-4 text-emerald-600" />
+                Pacotes de Cursos &amp; Combos Promocionais
+              </h3>
+              <p className="text-xs text-slate-500">
+                Junte vários cursos com um nome comercial (ex: &quot;Aluno Nota 10&quot;), defina a soma dos meses ou a duração fechada do projeto (ex: 24 meses) e aplique direto no contrato.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={openCreatePackageModal}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition shadow-xs shrink-0"
+            >
+              <PlusCircle className="w-4 h-4" />
+              <span>Criar Pacote</span>
+            </button>
+          </div>
+
+          {coursePackages.length === 0 ? (
+            <div className="p-5 rounded-xl border border-dashed border-slate-300 bg-slate-50 text-center text-xs text-slate-500">
+              Nenhum pacote cadastrado ainda. Clique em <strong>Criar Pacote</strong> para combinar cursos (ex: Informática + ADM com vigência de 24 meses).
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+              {coursePackages.map((pkg) => {
+                const summary = resolvePackageSummary(pkg, courses);
+                const savingsPerMonth =
+                  summary.regularMonthlySum > summary.effectiveMonthlyFee
+                    ? roundCurrency(summary.regularMonthlySum - summary.effectiveMonthlyFee)
+                    : 0;
+                return (
+                  <div
+                    key={pkg.id}
+                    className="p-4 rounded-xl border border-emerald-200/80 bg-emerald-50/30 hover:bg-white hover:border-emerald-300 transition-all flex flex-col justify-between space-y-3"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold uppercase tracking-wide mb-1">
+                            <Package className="w-3 h-3" />
+                            Pacote {pkg.deliveryMode === 'sequencial' ? '• Sequencial' : '• Simultâneo'}
+                          </span>
+                          <h4 className="font-bold text-sm text-slate-900">{pkg.name}</h4>
+                        </div>
+                        <div className="flex items-center space-x-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditPackageModal(pkg)}
+                            className="text-slate-400 hover:text-indigo-600 p-1.5 rounded-lg hover:bg-indigo-50 transition"
+                            title="Editar Pacote"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmState({
+                                open: true,
+                                title: 'Excluir pacote',
+                                message: `Deseja excluir o pacote "${pkg.name}"?`,
+                                onConfirm: () => {
+                                  onDeleteCoursePackage?.(pkg.id);
+                                  setConfirmState((prev) => ({ ...prev, open: false }));
+                                  toast.success(`Pacote "${pkg.name}" excluído.`);
+                                },
+                              });
+                            }}
+                            className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition"
+                            title="Excluir Pacote"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {pkg.description && (
+                        <p className="text-slate-600 mt-1 text-[11px] leading-relaxed line-clamp-2">
+                          {pkg.description}
+                        </p>
+                      )}
+
+                      <div className="mt-2.5 flex flex-wrap gap-1">
+                        {pkg.items.map((item) => (
+                          <span
+                            key={`${pkg.id}-${item.courseId}`}
+                            className="px-2 py-0.5 bg-white border border-emerald-200 text-slate-800 rounded-md text-[10px] font-semibold"
+                          >
+                            {item.courseName} ({item.durationMonths}m)
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-emerald-200/70 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[10px] text-slate-500 block">Parcela do Pacote</span>
+                        <span className="font-extrabold text-emerald-900 text-sm">
+                          R$ {summary.effectiveMonthlyFee.toFixed(2)}/mês
+                        </span>
+                        {savingsPerMonth > 0 && (
+                          <span className="block text-[10px] text-emerald-700 font-semibold">
+                            Economia de R$ {savingsPerMonth.toFixed(2)}/mês vs avulso
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-right">
+                        <span className="text-[10px] text-slate-500 block">
+                          {pkg.durationMode === 'custom' ? 'Tempo do Projeto' : 'Soma dos Cursos'}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-slate-800 font-bold text-[11px]">
+                          <Clock className="w-3 h-3 text-emerald-600" />
+                          {summary.effectiveMonths} meses
+                        </span>
+                        {pkg.durationMode === 'custom' && summary.totalCourseMonths !== summary.effectiveMonths && (
+                          <span className="block text-[10px] text-slate-400">
+                            (Soma original: {summary.totalCourseMonths}m)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -1284,6 +1523,251 @@ export const SchoolSettingsTab: React.FC<Props> = ({
           </div>
         </div>
       )}
+      {/* Create / Edit Course Package Modal */}
+      {showPackageModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-xl w-full overflow-hidden animate-in fade-in zoom-in-95 my-8">
+            <div className="p-4 bg-emerald-900 text-white flex justify-between items-center">
+              <div className="flex items-center space-x-2">
+                <Package className="w-4 h-4 text-emerald-300" />
+                <h3 className="font-bold text-sm">
+                  {editingPackageId ? 'Editar Pacote de Cursos' : 'Novo Pacote / Combo de Cursos'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPackageModal(false)}
+                className="text-emerald-200 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSavePackageSubmit} className="p-6 space-y-4 text-xs max-h-[82vh] overflow-y-auto">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Nome do Pacote *
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ex: Aluno Nota 10"
+                    value={pkgName}
+                    onChange={(e) => setPkgName(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Regime dos Cursos
+                  </label>
+                  <select
+                    value={pkgDeliveryMode}
+                    onChange={(e) => setPkgDeliveryMode(e.target.value as CourseStudyMode)}
+                    className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-emerald-500 bg-white font-semibold"
+                  >
+                    <option value="simultaneo">Simultâneo (Faz ao mesmo tempo)</option>
+                    <option value="sequencial">Sequencial (Um após o outro)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Descrição / Campanha Comercial
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: Combo Informática + ADM com duração fechada de 2 anos"
+                  value={pkgDescription}
+                  onChange={(e) => setPkgDescription(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              {/* Seleção dos cursos do pacote */}
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+                <label className="block font-bold text-slate-800">
+                  Cursos Incluídos no Pacote ({pkgItems.length})
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <select
+                    value={pkgSelectedCourseId}
+                    onChange={(e) => setPkgSelectedCourseId(e.target.value)}
+                    className="flex-1 border border-slate-300 bg-white rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    <option value="">Selecione um curso...</option>
+                    {courses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.durationMonths} meses • R$ {c.monthlyFee.toFixed(2)})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleAddCourseToPackageDraft}
+                    className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold flex items-center justify-center gap-1 shrink-0 transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Incluir Curso</span>
+                  </button>
+                </div>
+
+                {pkgItems.length > 0 ? (
+                  <div className="space-y-1.5 pt-1">
+                    {pkgItems.map((it) => (
+                      <div
+                        key={it.courseId}
+                        className="flex items-center justify-between gap-2 px-3 py-2 bg-white border border-slate-200 rounded-lg"
+                      >
+                        <div>
+                          <span className="font-bold text-slate-900">{it.courseName}</span>
+                          <span className="text-[11px] text-slate-500 ml-2">
+                            {it.durationMonths} meses • R$ {Number(it.monthlyFee || 0).toFixed(2)}/mês
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPkgItems((prev) => prev.filter((x) => x.courseId !== it.courseId))
+                          }
+                          className="text-slate-400 hover:text-rose-600 p-1 rounded"
+                          title="Remover curso do pacote"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    Adicione os cursos que formam este pacote (ex: Informática 12m + ADM 14m).
+                  </p>
+                )}
+              </div>
+
+              {/* Tempo do Projeto: Somar ou Definir tempo */}
+              <div className="p-3.5 bg-indigo-50/60 border border-indigo-200 rounded-xl space-y-2.5">
+                <label className="block font-bold text-indigo-950">
+                  Duração do Projeto no Contrato
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPkgDurationMode('sum')}
+                    className={`p-2.5 rounded-xl border text-left transition ${
+                      pkgDurationMode === 'sum'
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-indigo-300'
+                    }`}
+                  >
+                    <div className="font-bold">Somar meses dos cursos</div>
+                    <div className={`text-[10px] ${pkgDurationMode === 'sum' ? 'text-indigo-100' : 'text-slate-500'}`}>
+                      Total automático:{' '}
+                      {Math.max(
+                        1,
+                        pkgItems.reduce((acc, i) => acc + (i.durationMonths || 0), 0)
+                      )}{' '}
+                      meses
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPkgDurationMode('custom')}
+                    className={`p-2.5 rounded-xl border text-left transition ${
+                      pkgDurationMode === 'custom'
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-indigo-300'
+                    }`}
+                  >
+                    <div className="font-bold">Definir tempo do projeto</div>
+                    <div className={`text-[10px] ${pkgDurationMode === 'custom' ? 'text-indigo-100' : 'text-slate-500'}`}>
+                      Ex: 24 meses (2 anos) para o combo
+                    </div>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  {pkgDurationMode === 'custom' && (
+                    <div>
+                      <label className="block font-semibold text-indigo-950 mb-1">
+                        Duração Definida (Meses) *
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={72}
+                        value={pkgCustomDurationMonths}
+                        onChange={(e) => setPkgCustomDurationMonths(Number(e.target.value))}
+                        className="w-full border border-indigo-300 bg-white rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-bold"
+                        required
+                      />
+                    </div>
+                  )}
+                  <div className={pkgDurationMode === 'sum' ? 'sm:col-span-2' : ''}>
+                    <label className="block font-semibold text-indigo-950 mb-1">
+                      Mensalidade do Pacote (R$) *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={pkgMonthlyFee}
+                      onChange={(e) => setPkgMonthlyFee(Number(e.target.value))}
+                      className="w-full border border-indigo-300 bg-white rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-bold"
+                      required
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {pkgItems.length > 0 && (() => {
+                const effMonths =
+                  pkgDurationMode === 'custom'
+                    ? Math.max(1, Math.round(Number(pkgCustomDurationMonths || 12)))
+                    : Math.max(1, pkgItems.reduce((acc, i) => acc + (i.durationMonths || 0), 0));
+                const totalContractVal = roundCurrency(effMonths * Number(pkgMonthlyFee || 0));
+                return (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold block">{pkgName || 'Resumo do Pacote'}</span>
+                      <span className="text-[11px] text-emerald-800">
+                        {pkgItems.map((i) => i.courseName).join(' + ')} • {effMonths} meses
+                      </span>
+                    </div>
+                    <div className="text-right font-mono">
+                      <span className="font-extrabold text-sm block">
+                        {effMonths}x R$ {Number(pkgMonthlyFee || 0).toFixed(2)}
+                      </span>
+                      <span className="text-[10px] text-emerald-700">
+                        Total contrato: R$ {totalContractVal.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowPackageModal(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl hover:bg-slate-50 transition"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold shadow-xs transition"
+                >
+                  {editingPackageId ? 'Salvar Alterações' : 'Criar Pacote'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       <ConfirmDialog
         open={confirmState.open}
         title={confirmState.title}

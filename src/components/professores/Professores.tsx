@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Home,
   Users,
@@ -124,6 +124,8 @@ interface Props {
     expectedEndTime: string
   ) => void;
   onFinalizarPontoTurma?: (pontoId: string, realEndTime: string) => void;
+  initialTab?: number;
+  tabSyncNonce?: number;
 }
 
 export const Professores: React.FC<Props> = ({
@@ -167,6 +169,8 @@ export const Professores: React.FC<Props> = ({
   onUpdateSchoolInfo,
   onIniciarPontoTurma,
   onFinalizarPontoTurma,
+  initialTab = 1,
+  tabSyncNonce = 0,
 }) => {
   const normalizedUserEmail = (currentUser.email || '').trim().toLowerCase();
   const normalizedUserName = (currentUser.name || '').trim().toLowerCase();
@@ -223,7 +227,11 @@ export const Professores: React.FC<Props> = ({
   const visibleClasses = isProfessorRole && !showAllClasses ? teacherAssignedClasses : classes;
 
   // Tabs: 0: Dashboard, 1: Turmas & Diário, 2: Exercícios & Tarefas, 3: Central de Correções, 4: Meus Alunos, 5: Ocorrências
-  const [activeTab, setActiveTab] = useState<number>(1);
+  const [activeTab, setActiveTab] = useState<number>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab, tabSyncNonce]);
   const [selectedClassId, setSelectedClassId] = useState<string>(visibleClasses[0]?.id || classes[0]?.id || '');
   const [diarySubTab, setDiarySubTab] = useState<
     'chamada' | 'notas' | 'aulas' | 'materias' | 'periodos' | 'fechamento'

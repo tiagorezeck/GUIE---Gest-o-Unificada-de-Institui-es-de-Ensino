@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useSchoolStore } from './services/store';
 import { Navbar } from './components/navbar/Navbar';
 import { Drawer } from './components/navbar/Drawer';
@@ -14,12 +14,17 @@ import { PortalFamilia } from './components/portais/PortalFamilia';
 import { BilletModal } from './components/shared/BilletModal';
 import { ContractModal } from './components/shared/ContractModal';
 import { ContractViewModal } from './components/contratos/ContractViewModal';
+import { ContractAddendumModal } from './components/contratos/ContractAddendumModal';
 import { GuieSignModal } from './components/contratos/GuieSignModal';
 import { MobileSignPage } from './components/contratos/MobileSignPage';
 import { VerifySignaturePage } from './components/contratos/VerifySignaturePage';
 import { StudentDetailsModal } from './components/shared/StudentDetailsModal';
 import { StudentDeclarationModal } from './components/shared/StudentDeclarationModal';
 import { EditStudentModal } from './components/shared/EditStudentModal';
+import {
+  GlobalAiAgentDrawer,
+  AiAgentProposedAction,
+} from './components/shared/GlobalAiAgentDrawer';
 import {
   StudentLifecycleModal,
   StudentLifecycleModalMode,
@@ -59,6 +64,11 @@ import {
   PortalAppKey,
   resolvePortalAppFromLocation,
 } from './utils/portalApps';
+import {
+  buildSchoolDiagnostics,
+  buildAiAgentContextSnapshot,
+  DeepNavTarget,
+} from './utils/schoolDiagnostics';
 import { Student, Billet, Contract, UserProfile } from './types';
 
 const ONBOARDING_DISMISSED_KEY = 'guie_onboarding_dismissed';
@@ -165,8 +175,18 @@ export default function App() {
 
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [secretariaInitialTab, setSecretariaInitialTab] = useState(0);
+  const [admInitialTab, setAdmInitialTab] = useState(0);
+  const [professoresInitialTab, setProfessoresInitialTab] = useState(1);
+  const [rhInitialTab, setRhInitialTab] = useState<
+    'colaboradores' | 'pontos' | 'documentos' | 'fechamento' | 'ocorrencias' | 'cargos'
+  >('colaboradores');
+  const [tabSyncNonce, setTabSyncNonce] = useState(0);
   const [configInitialTab, setConfigInitialTab] = useState<'modulos' | 'rbac' | 'dados' | 'acessos' | 'escola'>(
     () => urlInviteInfo.initialConfigTab || 'modulos'
+  );
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [aiPendingPrompt, setAiPendingPrompt] = useState<{ text: string; nonce: number } | null>(
+    null
   );
   const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
@@ -178,6 +198,7 @@ export default function App() {
   const [activeBillet, setActiveBillet] = useState<Billet | null>(null);
   const [demoPushModalOpen, setDemoPushModalOpen] = useState(false);
   const [activeContract, setActiveContract] = useState<Contract | null>(null);
+  const [addendumContract, setAddendumContract] = useState<Contract | null>(null);
   const [guieSignContract, setGuieSignContract] = useState<Contract | null>(null);
   const [selectedStudentForDetails, setSelectedStudentForDetails] = useState<Student | null>(null);
   const [selectedStudentForDeclaration, setSelectedStudentForDeclaration] = useState<Student | null>(null);
@@ -256,6 +277,63 @@ export default function App() {
     base.add('/');
     return Array.from(base);
   };
+
+  const effectiveAllowedRoutes = getEffectiveAllowedRoutes(
+    store.currentUser.role,
+    store.currentUser.secondaryRoles
+  );
+
+  const diagnostics = useMemo(
+    () =>
+      buildSchoolDiagnostics(
+        {
+          schoolInfo: store.schoolInfo,
+          students: store.students,
+          classes: store.classes,
+          preEnrollments: store.preEnrollments,
+          billets: store.billets,
+          transactions: store.transactions,
+          financialAccounts: store.financialAccounts,
+          contracts: store.contracts,
+          attendance: store.attendance,
+          grades: store.grades,
+          documentRequests: store.documentRequests,
+          leads: store.leads,
+          occurrences: store.occurrences,
+          submissions: store.submissions,
+          colaboradores: store.colaboradores,
+          ocorrenciasRH: store.ocorrenciasRH,
+          pontoAdjustments: store.pontoAdjustments,
+          userAccounts: store.userAccounts,
+          events: store.events,
+        },
+        store.currentUser,
+        effectiveAllowedRoutes
+      ),
+    [
+      store.schoolInfo,
+      store.students,
+      store.classes,
+      store.preEnrollments,
+      store.billets,
+      store.transactions,
+      store.financialAccounts,
+      store.contracts,
+      store.attendance,
+      store.grades,
+      store.documentRequests,
+      store.leads,
+      store.occurrences,
+      store.submissions,
+      store.colaboradores,
+      store.ocorrenciasRH,
+      store.pontoAdjustments,
+      store.userAccounts,
+      store.events,
+      store.currentUser,
+      store.rbacConfig,
+    ]
+  );
 
   useEffect(() => {
     let active = true;
@@ -410,14 +488,228 @@ export default function App() {
     }
   }, [sessionUser, store.currentUser.role, store.currentUser.secondaryRoles, store.rbacConfig, currentRoute]);
 
-  const handleOpenNewStudentFromHome = () => {
-    setSecretariaInitialTab(4);
-    navigate('/secretaria');
-  };
-
   const handleOpenAccessManagement = () => {
     setConfigInitialTab('acessos');
     navigate('/configuracoes');
+  };
+
+  const handleOpenAiAgent = (initialPrompt?: string) => {
+    setAiDrawerOpen(true);
+    if (initialPrompt && initialPrompt.trim()) {
+      setAiPendingPrompt({ text: initialPrompt.trim(), nonce: Date.now() });
+    }
+  };
+
+  const handleDeepNavigate = (target: DeepNavTarget) => {
+    const allowed = getEffectiveAllowedRoutes(
+      store.currentUser.role,
+      store.currentUser.secondaryRoles
+    );
+
+    if (target.entityType) {
+      const needle = String(target.entityName || '').trim().toLowerCase();
+      if (target.entityType === 'student_details' || target.entityType === 'student_edit') {
+        const st =
+          store.students.find((s) => s.id === target.entityId) ||
+          store.students.find((s) => s.name.toLowerCase().includes(needle));
+        if (st) {
+          if (target.entityType === 'student_edit') setSelectedStudentForEdit(st);
+          else setSelectedStudentForDetails(st);
+          return;
+        }
+      } else if (target.entityType === 'billet') {
+        const b =
+          store.billets.find((x) => x.id === target.entityId) ||
+          store.billets.find(
+            (x) =>
+              x.status !== 'Pago' &&
+              x.status !== 'Cancelado' &&
+              x.studentName.toLowerCase().includes(needle)
+          ) ||
+          store.billets.find((x) => x.studentName.toLowerCase().includes(needle));
+        if (b) {
+          setActiveBillet(b);
+          return;
+        }
+      } else if (target.entityType === 'contract' || target.entityType === 'contract_addendum') {
+        const ct =
+          store.contracts.find((c) => c.id === target.entityId) ||
+          store.contracts.find((c) => c.studentId === target.entityId) ||
+          store.contracts.find((c) => c.studentName.toLowerCase().includes(needle));
+        if (ct) {
+          if (target.entityType === 'contract_addendum') {
+            setAddendumContract(ct);
+          } else if (ct.manualSigned) {
+            toast.info(
+              `Contrato nº ${ct.contractNumber} registrado como assinado manualmente.`
+            );
+          } else {
+            setActiveContract(ct);
+          }
+          return;
+        }
+      }
+      toast.warning(`Registro "${target.entityName || target.entityId || ''}" não encontrado.`);
+      return;
+    }
+
+    const destRoute = target.route || '/';
+    if (!allowed.includes(destRoute)) {
+      toast.warning('Seu perfil atual não possui permissão para acessar esta tela.');
+      return;
+    }
+
+    if (target.subTab !== undefined) {
+      if (destRoute === '/secretaria') setSecretariaInitialTab(Number(target.subTab) || 0);
+      else if (destRoute === '/adm') setAdmInitialTab(Number(target.subTab) || 0);
+      else if (destRoute === '/professores') setProfessoresInitialTab(Number(target.subTab) || 0);
+      else if (destRoute === '/rh') setRhInitialTab(String(target.subTab) as any);
+      else if (destRoute === '/configuracoes') setConfigInitialTab(String(target.subTab) as any);
+      setTabSyncNonce((n) => n + 1);
+    }
+    navigate(destRoute);
+  };
+
+  const handleExecuteAiAction = async (
+    action: AiAgentProposedAction
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const p = action.params || {};
+      const labelLower = String(action.targetLabel || '').trim().toLowerCase();
+
+      if (action.actionType === 'write_off_billet') {
+        const billet =
+          store.billets.find((b) => b.id === action.targetId) ||
+          store.billets.find(
+            (b) =>
+              b.status !== 'Pago' &&
+              b.status !== 'Cancelado' &&
+              (b.studentName.toLowerCase().includes(labelLower) ||
+                b.billetNumber.toLowerCase().includes(labelLower))
+          );
+        if (!billet) {
+          return { ok: false, message: 'Boleto alvo não encontrado para baixa.' };
+        }
+        const validMethods = ['Pix', 'Boleto', 'Cartão', 'Dinheiro'] as const;
+        const method = validMethods.includes(p.method) ? p.method : 'Pix';
+        const amount = Number(p.amount) > 0 ? Number(p.amount) : billet.amount;
+        store.writeOffBillet(billet.id, method, amount);
+        toast.success(`Baixa realizada para ${billet.studentName} (${billet.billetNumber}).`);
+        return {
+          ok: true,
+          message: `Boleto nº ${billet.billetNumber} de ${billet.studentName} baixado via ${method}.`,
+        };
+      }
+
+      if (action.actionType === 'update_doc_status') {
+        const docReq =
+          store.documentRequests.find((d) => d.id === action.targetId) ||
+          store.documentRequests.find((d) => d.studentName.toLowerCase().includes(labelLower));
+        if (!docReq) {
+          return { ok: false, message: 'Solicitação de documento não encontrada.' };
+        }
+        const validStatuses = ['Pendente', 'Processando', 'Disponível', 'Entregue'] as const;
+        const nextStatus = validStatuses.includes(p.status) ? p.status : 'Disponível';
+        store.updateDocumentRequestStatus(docReq.id, nextStatus, p.pickupNotes);
+        toast.success(`Documento de ${docReq.studentName} atualizado para "${nextStatus}".`);
+        return {
+          ok: true,
+          message: `Solicitação de ${docReq.docType} (${docReq.studentName}) atualizada para ${nextStatus}.`,
+        };
+      }
+
+      if (action.actionType === 'register_occurrence') {
+        const st =
+          store.students.find((s) => s.id === (p.studentId || action.targetId)) ||
+          store.students.find((s) =>
+            s.name.toLowerCase().includes(String(p.studentName || labelLower).toLowerCase())
+          );
+        const studentId = st?.id || String(p.studentId || action.targetId || 'geral');
+        const studentName = st?.name || String(p.studentName || action.targetLabel || 'Aluno');
+        const classId = st?.classId || String(p.classId || '');
+        const className = st?.className || String(p.className || 'Turma');
+        store.addOccurrence({
+          studentId,
+          studentName,
+          classId,
+          className,
+          date: new Date().toISOString().split('T')[0],
+          type: p.type || 'Atendimento aos Pais',
+          severity: p.severity || 'média',
+          title: String(p.title || 'Registro via Agente de IA'),
+          description: String(p.description || action.summary),
+          registeredBy: store.currentUser.name,
+          notifiedParents: false,
+        });
+        toast.success(`Ocorrência registrada para ${studentName}.`);
+        return {
+          ok: true,
+          message: `Ocorrência "${String(p.title || 'Registro')}" salva na ficha de ${studentName}.`,
+        };
+      }
+
+      if (action.actionType === 'update_pre_enrollment') {
+        const pre =
+          store.preEnrollments.find((x) => x.id === action.targetId) ||
+          store.preEnrollments.find((x) => x.studentName.toLowerCase().includes(labelLower));
+        if (!pre) {
+          return { ok: false, message: 'Pré-matrícula não encontrada.' };
+        }
+        const nextStatus = p.status || 'Em Contato';
+        store.updatePreEnrollmentStatus(pre.id, nextStatus);
+        toast.success(`Pré-matrícula de ${pre.studentName} marcada como "${nextStatus}".`);
+        return {
+          ok: true,
+          message: `Status da pré-matrícula de ${pre.studentName} alterado para ${nextStatus}.`,
+        };
+      }
+
+      if (action.actionType === 'review_ponto_adjustment') {
+        const adj =
+          store.pontoAdjustments.find((x) => x.id === action.targetId) ||
+          store.pontoAdjustments.find(
+            (x) => x.status === 'Pendente' && x.colaboradorNome.toLowerCase().includes(labelLower)
+          );
+        if (!adj) {
+          return { ok: false, message: 'Solicitação de ajuste de ponto não encontrada.' };
+        }
+        const decision = p.decision === 'Recusado' ? 'Recusado' : 'Aprovado';
+        store.reviewPontoAdjustment(adj.id, decision, store.currentUser.name, {
+          reviewNotes: p.reviewNotes ? String(p.reviewNotes) : undefined,
+        });
+        toast.success(`Ajuste de ponto de ${adj.colaboradorNome}: ${decision}.`);
+        return {
+          ok: true,
+          message: `Solicitação de ponto de ${adj.colaboradorNome} marcada como ${decision}.`,
+        };
+      }
+
+      if (action.actionType === 'create_calendar_event') {
+        const title = String(p.title || action.title || 'Evento Escolar');
+        const date = String(p.date || new Date().toISOString().split('T')[0]);
+        const startTime = String(p.startTime || '09:00');
+        store.addEvent({
+          title,
+          date,
+          startTime,
+          type: p.type || 'reuniao',
+          description: p.description ? String(p.description) : action.summary,
+          color: 'indigo',
+        });
+        toast.success(`Evento "${title}" agendado no calendário.`);
+        return {
+          ok: true,
+          message: `Evento "${title}" adicionado ao calendário em ${date} às ${startTime}.`,
+        };
+      }
+
+      return { ok: false, message: 'Tipo de ação não suportado.' };
+    } catch (err: any) {
+      return {
+        ok: false,
+        message: err?.message || 'Não foi possível concluir a ação solicitada.',
+      };
+    }
   };
 
   const handleEnterDemo = () => {
@@ -645,6 +937,8 @@ export default function App() {
           if (r === '/configuracoes') setConfigInitialTab(defaultConfigTabForSession);
           navigate(r);
         }}
+        onOpenAiAgent={() => handleOpenAiAgent()}
+        diagnosticsCount={diagnostics.length}
       />
 
       <Drawer
@@ -801,8 +1095,10 @@ export default function App() {
             currentUser={store.currentUser}
             schoolInfo={store.schoolInfo}
             pendingUsersCount={pendingUsersCount}
+            diagnostics={diagnostics}
             onNavigate={navigate}
-            onOpenNewStudent={handleOpenNewStudentFromHome}
+            onDeepNavigate={handleDeepNavigate}
+            onOpenAiAgent={handleOpenAiAgent}
             onOpenAccessManagement={handleOpenAccessManagement}
           />
         )}
@@ -901,6 +1197,7 @@ export default function App() {
             students={store.students}
             classes={store.classes}
             courses={store.courses}
+            coursePackages={store.coursePackages || []}
             teachers={store.teachers}
             colaboradores={store.colaboradores}
             userAccounts={store.userAccounts}
@@ -929,6 +1226,9 @@ export default function App() {
             onAddCourse={(c) => store.addCourse(c)}
             onUpdateCourse={(id, updates) => store.updateCourse(id, updates)}
             onDeleteCourse={(id) => store.deleteCourse(id)}
+            onAddCoursePackage={(pkg) => store.addCoursePackage(pkg)}
+            onUpdateCoursePackage={(id, updates) => store.updateCoursePackage(id, updates)}
+            onDeleteCoursePackage={(id) => store.deleteCoursePackage(id)}
             onAddRoom={(r) => store.addRoom(r)}
             onUpdateRoom={(id, updates) => store.updateRoom(id, updates)}
             onDeleteRoom={(id) => store.deleteRoom(id)}
@@ -967,6 +1267,7 @@ export default function App() {
             onOpenBillet={(b) => setActiveBillet(b)}
             onSaveContract={(c) => store.saveContract(c)}
             initialTab={secretariaInitialTab}
+            tabSyncNonce={tabSyncNonce}
           />
         )}
 
@@ -1058,6 +1359,8 @@ export default function App() {
               store.iniciarPontoTurma(colabId, colabNome, classId, className, start, end)
             }
             onFinalizarPontoTurma={(pontoId, end) => store.finalizarPontoTurma(pontoId, end)}
+            initialTab={professoresInitialTab}
+            tabSyncNonce={tabSyncNonce}
           />
         )}
 
@@ -1109,6 +1412,8 @@ export default function App() {
             userAccounts={store.userAccounts || []}
             inviteLinks={store.inviteLinks || []}
             onUpdateAuthCollections={(payload) => store.setAuthCollections(payload, true)}
+            initialTab={rhInitialTab}
+            tabSyncNonce={tabSyncNonce}
           />
         )}
 
@@ -1158,6 +1463,8 @@ export default function App() {
             }}
             onWriteOffBillet={(bId, method, amt) => store.writeOffBillet(bId, method, amt)}
             onAddTransaction={(t) => store.addTransaction(t)}
+            initialTab={admInitialTab}
+            tabSyncNonce={tabSyncNonce}
           />
         )}
 
@@ -1241,6 +1548,58 @@ export default function App() {
                 : prev
             );
           }}
+          onOpenCreateAddendum={(ct) => setAddendumContract(ct)}
+          onSignAddendum={(cId, addId, target, sig, name) => {
+            const updatedAddendum = store.signContractAddendum(cId, addId, target, sig, name);
+            if (updatedAddendum) {
+              setActiveContract((prev) =>
+                prev && prev.id === cId
+                  ? {
+                      ...prev,
+                      addendums: (prev.addendums || []).map((ad) =>
+                        ad.id === updatedAddendum.id ? updatedAddendum : ad
+                      ),
+                    }
+                  : prev
+              );
+            }
+          }}
+        />
+      )}
+
+      {addendumContract && (
+        <ContractAddendumModal
+          contract={
+            store.contracts.find((c) => c.id === addendumContract.id) || addendumContract
+          }
+          student={store.students.find((s) => s.id === addendumContract.studentId)}
+          courses={store.courses}
+          coursePackages={store.coursePackages || []}
+          classes={store.classes}
+          schoolInfo={store.schoolInfo}
+          onSaveAddendum={(cId, input, opts) => {
+            const createdAddendum = store.addContractAddendum(cId, input, opts);
+            if (createdAddendum) {
+              setActiveContract((prev) =>
+                prev && prev.id === cId
+                  ? {
+                      ...prev,
+                      addendums: [...(prev.addendums || []), createdAddendum],
+                    }
+                  : prev
+              );
+              const extraCount = opts?.generateExtraBillets
+                ? Math.max(0, Math.round(Number(input.additionalInstallments || 0)))
+                : 0;
+              const extraMsg =
+                extraCount > 0 ? ` e ${extraCount} parcela(s) extra(s) gerada(s)` : '';
+              toast.success(
+                `${createdAddendum.title} salvo${extraMsg}! Contrato e assinaturas originais mantidos intactos.`
+              );
+            }
+            setAddendumContract(null);
+          }}
+          onClose={() => setAddendumContract(null)}
         />
       )}
 
@@ -1306,6 +1665,7 @@ export default function App() {
           student={selectedStudentForEdit}
           classes={store.classes}
           courses={store.courses}
+          coursePackages={store.coursePackages || []}
           contracts={store.contracts}
           billets={store.billets}
           schoolInfo={store.schoolInfo}
@@ -1324,6 +1684,7 @@ export default function App() {
           onCreateContractForStudent={(st) =>
             store.createOfficialContractForStudent(st, { persist: true })
           }
+          onOpenContractAddendum={(ct) => setAddendumContract(ct)}
           onAddModuleToCourse={(courseIdOrName, moduleName) =>
             store.addCourseModule(courseIdOrName, moduleName)
           }
@@ -1381,6 +1742,43 @@ export default function App() {
           </div>
         </footer>
       </div>
+      <GlobalAiAgentDrawer
+        open={aiDrawerOpen}
+        pendingPrompt={aiPendingPrompt}
+        diagnostics={diagnostics}
+        buildContextSnapshot={() =>
+          buildAiAgentContextSnapshot(
+            {
+              schoolInfo: store.schoolInfo,
+              students: store.students,
+              classes: store.classes,
+              preEnrollments: store.preEnrollments,
+              billets: store.billets,
+              transactions: store.transactions,
+              financialAccounts: store.financialAccounts,
+              contracts: store.contracts,
+              attendance: store.attendance,
+              grades: store.grades,
+              documentRequests: store.documentRequests,
+              leads: store.leads,
+              occurrences: store.occurrences,
+              submissions: store.submissions,
+              colaboradores: store.colaboradores,
+              ocorrenciasRH: store.ocorrenciasRH,
+              pontoAdjustments: store.pontoAdjustments,
+              userAccounts: store.userAccounts,
+              events: store.events,
+            },
+            diagnostics,
+            store.currentUser,
+            effectiveAllowedRoutes,
+            currentRoute
+          )
+        }
+        onDeepNavigate={handleDeepNavigate}
+        onExecuteProposedAction={handleExecuteAiAction}
+        onClose={() => setAiDrawerOpen(false)}
+      />
       <FirstOpenInstallModal
         schoolInfo={store.schoolInfo}
         forceOpen={isInstallModalOpen}

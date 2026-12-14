@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Home,
   Users,
@@ -29,6 +29,7 @@ import {
   Colaborador,
   UserAccount,
   StudentCourseEnrollment,
+  CoursePackage,
 } from '../../types';
 import { SecretariaDashboardTab } from './tabs/SecretariaDashboardTab';
 import { StudentsTab } from './tabs/StudentsTab';
@@ -44,6 +45,7 @@ interface Props {
   students: Student[];
   classes: ClassItem[];
   courses: Course[];
+  coursePackages?: CoursePackage[];
   teachers: Teacher[];
   colaboradores?: Colaborador[];
   userAccounts?: UserAccount[];
@@ -65,6 +67,13 @@ interface Props {
       skipAutoContract?: boolean;
       skipAutoBillets?: boolean;
       installments?: number;
+      installmentValueOverride?: number;
+      originalInstallmentValue?: number;
+      discountPercent?: number;
+      discountAmount?: number;
+      discountReason?: string;
+      packageId?: string;
+      packageName?: string;
       enrollmentFee?: number;
       enrollmentPaymentStatus?: 'Pago' | 'Agendado';
       entryPaymentDate?: string;
@@ -85,6 +94,9 @@ interface Props {
   onAddCourse: (c: Omit<Course, 'id'>) => void;
   onUpdateCourse?: (id: string, updates: Partial<Course>) => void;
   onDeleteCourse: (id: string) => void;
+  onAddCoursePackage?: (pkg: Omit<CoursePackage, 'id' | 'createdAt' | 'updatedAt'>) => void;
+  onUpdateCoursePackage?: (id: string, updates: Partial<CoursePackage>) => void;
+  onDeleteCoursePackage?: (id: string) => void;
   onAddRoom: (r: Omit<Room, 'id'>) => void;
   onUpdateRoom?: (id: string, updates: Partial<Room>) => void;
   onDeleteRoom: (id: string) => void;
@@ -103,12 +115,14 @@ interface Props {
   onOpenBillet?: (billet: Billet) => void;
   onSaveContract?: (contract: Contract) => void;
   initialTab?: number;
+  tabSyncNonce?: number;
 }
 
 export const Secretaria: React.FC<Props> = ({
   students,
   classes,
   courses,
+  coursePackages = [],
   teachers,
   colaboradores = [],
   userAccounts = [],
@@ -135,6 +149,9 @@ export const Secretaria: React.FC<Props> = ({
   onAddCourse,
   onUpdateCourse,
   onDeleteCourse,
+  onAddCoursePackage,
+  onUpdateCoursePackage,
+  onDeleteCoursePackage,
   onAddRoom,
   onUpdateRoom,
   onDeleteRoom,
@@ -153,9 +170,14 @@ export const Secretaria: React.FC<Props> = ({
   onOpenBillet,
   onSaveContract,
   initialTab = 0,
+  tabSyncNonce = 0,
 }) => {
   const [activeTab, setActiveTab] = useState<number>(initialTab);
   const [preEnrollmentForEnrollment, setPreEnrollmentForEnrollment] = useState<PreEnrollment | null>(null);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab, tabSyncNonce]);
 
   const tabs = [
     { label: 'Dashboard', icon: Home },
@@ -289,6 +311,7 @@ export const Secretaria: React.FC<Props> = ({
         {activeTab === 4 && (
           <AddStudentTab
             courses={courses}
+            coursePackages={coursePackages}
             classes={classes}
             students={students}
             contracts={contracts}
@@ -356,11 +379,15 @@ export const Secretaria: React.FC<Props> = ({
         {activeTab === 8 && (
           <SchoolSettingsTab
             courses={courses}
+            coursePackages={coursePackages}
             rooms={rooms}
             schoolInfo={schoolInfo}
             onAddCourse={onAddCourse}
             onUpdateCourse={onUpdateCourse || (() => {})}
             onDeleteCourse={onDeleteCourse}
+            onAddCoursePackage={onAddCoursePackage}
+            onUpdateCoursePackage={onUpdateCoursePackage}
+            onDeleteCoursePackage={onDeleteCoursePackage}
             onAddRoom={onAddRoom}
             onUpdateRoom={onUpdateRoom || (() => {})}
             onDeleteRoom={onDeleteRoom}

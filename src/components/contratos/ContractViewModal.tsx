@@ -29,6 +29,7 @@ import {
   Lock,
   Copy,
   FileCheck2,
+  FilePlus2,
   Mail,
   RefreshCw,
   History,
@@ -57,6 +58,14 @@ interface Props {
   onOpenGuieSign?: (contract: Contract) => void;
   onCreateNewVersion?: (contractId: string) => void;
   onUpdateEmailLogs?: (contractId: string, logs: GuieSignEmailLog[]) => void;
+  onOpenCreateAddendum?: (contract: Contract) => void;
+  onSignAddendum?: (
+    contractId: string,
+    addendumId: string,
+    target: 'client' | 'school',
+    signatureDataUrl: string,
+    signerName: string
+  ) => void;
 }
 
 function base64ToBlob(base64: string, mime = 'application/pdf'): Blob {
@@ -83,8 +92,15 @@ export const ContractViewModal: React.FC<Props> = ({
   onOpenGuieSign,
   onCreateNewVersion,
   onUpdateEmailLogs,
+  onOpenCreateAddendum,
+  onSignAddendum,
 }) => {
   const [signingTarget, setSigningTarget] = useState<'client' | 'school' | null>(null);
+  const [signingAddendum, setSigningAddendum] = useState<{
+    addendumId: string;
+    target: 'client' | 'school';
+    addendumNumber: string;
+  } | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [downloadingCert, setDownloadingCert] = useState(false);
   const [resendingMail, setResendingMail] = useState(false);
@@ -117,6 +133,11 @@ export const ContractViewModal: React.FC<Props> = ({
     [guieSignAudits, contract.id, contract.contractNumber]
   );
 
+  const activeAddendums = useMemo(
+    () => (contract.addendums || []).filter((a) => a.status !== 'Cancelado'),
+    [contract.addendums]
+  );
+
   const handlePrint = () => {
     window.print();
   };
@@ -124,7 +145,7 @@ export const ContractViewModal: React.FC<Props> = ({
   const handleDownloadPdf = async () => {
     setDownloadingPdf(true);
     try {
-      if (contract.guieSign?.finalPdfBase64) {
+      if (contract.guieSign?.finalPdfBase64 && activeAddendums.length === 0) {
         const blob = base64ToBlob(contract.guieSign.finalPdfBase64, 'application/pdf');
         const safeNum = (contract.contractNumber || 'contrato').replace(/[^a-zA-Z0-9_-]/g, '_');
         triggerBlobDownload(blob, `Contrato_${safeNum}_Assinado.pdf`);
@@ -134,7 +155,11 @@ export const ContractViewModal: React.FC<Props> = ({
           schoolSignatureOverride: repSigUrl,
         });
         triggerBlobDownload(res.blob, res.fileName);
-        toast.success('Arquivo PDF gerado e baixado!');
+        toast.success(
+          activeAddendums.length > 0
+            ? `PDF gerado com o contrato original + ${activeAddendums.length} página(s) de Termo Aditivo!`
+            : 'Arquivo PDF gerado e baixado!'
+        );
       }
     } catch {
       toast.error('Erro ao gerar o PDF do contrato.');
@@ -223,6 +248,27 @@ export const ContractViewModal: React.FC<Props> = ({
   };
 
   const handleConfirmSignature = (dataUrl: string) => {
+    if (signingAddendum && onSignAddendum) {
+      const signerName =
+        signingAddendum.target === 'client'
+          ? contract.responsibleName || contract.studentName
+          : repName;
+      onSignAddendum(
+        contract.id,
+        signingAddendum.addendumId,
+        signingAddendum.target,
+        dataUrl,
+        signerName
+      );
+      toast.success(
+        `Assinatura do ${signingAddendum.addendumNumber} (${
+          signingAddendum.target === 'client' ? 'Contratante' : 'Escola'
+        }) registrada sem alterar o contrato original!`
+      );
+      setSigningAddendum(null);
+      return;
+    }
+
     if (signingTarget === 'client' && onSignClient && !isLocked) {
       onSignClient(contract.id, dataUrl, contract.responsibleName || contract.studentName);
       toast.success('Assinatura do Contratante registrada com sucesso!');
@@ -289,6 +335,18 @@ export const ContractViewModal: React.FC<Props> = ({
               >
                 <ShieldCheck className="w-4 h-4" />
                 <span>Assinar via GUIE SIGN</span>
+              </button>
+            )}
+
+            {contract.status !== 'Cancelado' && onOpenCreateAddendum && (
+              <button
+                type="button"
+                onClick={() => onOpenCreateAddendum(contract)}
+                className="px-3.5 py-1.5 text-xs font-extrabold bg-indigo-500 hover:bg-indigo-600 text-white rounded-xl flex items-center space-x-1.5 transition shadow-xs whitespace-nowrap"
+                title="Gerar Termo Aditivo mantendo contrato e assinaturas originais intactos"
+              >
+                <FilePlus2 className="w-4 h-4" />
+                <span>+ Aditivo</span>
               </button>
             )}
 
@@ -400,20 +458,32 @@ export const ContractViewModal: React.FC<Props> = ({
           </span>
         </div>
 
-        {/* Inline Signature Pad when active */}
-        {signingTarget && (
+        {/* Inline Signature Pad when active (Main Contract or Addendum) */}
+        {(signingTarget || signingAddendum) && (
           <div className="no-print p-6 bg-indigo-50 border-b border-indigo-200 shrink-0">
+            {signingAddendum && (
+              <p className="text-xs font-bold text-indigo-900 mb-2">
+                Assinando {signingAddendum.addendumNumber} ({signingAddendum.target === 'client' ? 'Contratante' : 'Representante da Escola'}) — o contrato original permanece intocado.
+              </p>
+            )}
             <DigitalSignaturePad
-              signeeName={signingTarget === 'client' ? contract.responsibleName || contract.studentName : repName}
+              signeeName={
+                (signingAddendum?.target || signingTarget) === 'client'
+                  ? contract.responsibleName || contract.studentName
+                  : repName
+              }
               onConfirm={handleConfirmSignature}
-              onCancel={() => setSigningTarget(null)}
+              onCancel={() => {
+                setSigningTarget(null);
+                setSigningAddendum(null);
+              }}
             />
           </div>
         )}
 
         {/* Printable Contract A4 Document OR Manual Signed Summary */}
         {isManualSigned ? (
-          <div className="p-6 sm:p-8 overflow-y-auto flex-1 text-slate-800 space-y-5 text-xs font-sans">
+          <div className="printable-area p-6 sm:p-8 overflow-y-auto flex-1 text-slate-800 space-y-5 text-xs font-sans">
             <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start gap-3">
               <FileCheck2 className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5" />
               <div className="space-y-1">
@@ -463,6 +533,107 @@ export const ContractViewModal: React.FC<Props> = ({
                 <span className="text-slate-700">{contract.notes || 'Sem observações adicionais.'}</span>
               </div>
             </div>
+
+            {Array.isArray(contract.addendums) && contract.addendums.length > 0 && (
+              <div className="space-y-6 pt-4 border-t border-slate-200">
+                <div className="no-print flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-extrabold text-sm text-slate-900 uppercase tracking-wide flex items-center gap-2">
+                    <FilePlus2 className="w-4 h-4 text-indigo-600" />
+                    <span>Páginas Adicionais — Termos Aditivos ({contract.addendums.length})</span>
+                  </h4>
+                  <span className="text-[11px] font-semibold text-emerald-700">
+                    Contrato principal e assinaturas originais mantidos inalterados
+                  </span>
+                </div>
+                {contract.addendums.map((ad, adIdx) => (
+                  <div
+                    key={ad.id}
+                    className="print-page-break space-y-3 border-2 border-indigo-200 rounded-2xl p-5 bg-white shadow-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-indigo-100 text-[11px]">
+                      <span className="font-black uppercase tracking-wider text-indigo-900">
+                        Página Adicional {adIdx + 1}/{contract.addendums?.length} • Anexo Integrante do Contrato Nº{' '}
+                        {contract.contractNumber}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${
+                          ad.status === 'Assinado'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : ad.status === 'Cancelado'
+                            ? 'bg-rose-100 text-rose-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {ad.status}
+                      </span>
+                    </div>
+                    <div dangerouslySetInnerHTML={{ __html: ad.renderedHtml }} />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-200">
+                      <div className="text-center space-y-1.5 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <div className="h-14 flex items-center justify-center">
+                          {ad.schoolSignatureDataUrl ? (
+                            <img src={ad.schoolSignatureDataUrl} alt="Assinatura Escola Aditivo" className="max-h-12 object-contain" />
+                          ) : onSignAddendum && ad.status !== 'Cancelado' ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSigningAddendum({
+                                  addendumId: ad.id,
+                                  target: 'school',
+                                  addendumNumber: ad.addendumNumber,
+                                })
+                              }
+                              className="no-print px-2.5 py-1 bg-indigo-600 text-white rounded-lg text-[11px] font-bold"
+                            >
+                              Assinar Aditivo (Escola)
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-400 italic">Aguardando Escola</span>
+                          )}
+                        </div>
+                        <div className="border-t border-slate-300 pt-1 text-[11px] font-bold text-slate-900">
+                          {ad.schoolSignedByName || repName}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          Contratada • Aditivo {ad.addendumNumber}
+                          {ad.schoolSignedAt ? ` (${new Date(ad.schoolSignedAt).toLocaleDateString('pt-BR')})` : ''}
+                        </div>
+                      </div>
+                      <div className="text-center space-y-1.5 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <div className="h-14 flex items-center justify-center">
+                          {ad.clientSignatureDataUrl ? (
+                            <img src={ad.clientSignatureDataUrl} alt="Assinatura Cliente Aditivo" className="max-h-12 object-contain" />
+                          ) : onSignAddendum && ad.status !== 'Cancelado' ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSigningAddendum({
+                                  addendumId: ad.id,
+                                  target: 'client',
+                                  addendumNumber: ad.addendumNumber,
+                                })
+                              }
+                              className="no-print px-2.5 py-1 bg-slate-800 text-white rounded-lg text-[11px] font-bold"
+                            >
+                              Assinar Aditivo (Cliente)
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-400 italic">Aguardando Contratante</span>
+                          )}
+                        </div>
+                        <div className="border-t border-slate-300 pt-1 text-[11px] font-bold text-slate-900">
+                          {ad.clientSignedByName || contract.responsibleName || contract.studentName}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          Contratante • Aditivo {ad.addendumNumber}
+                          {ad.clientSignedAt ? ` (${new Date(ad.clientSignedAt).toLocaleDateString('pt-BR')})` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         ) : (
         <div className="printable-area p-6 sm:p-8 overflow-y-auto flex-1 text-slate-800 space-y-6 text-xs leading-relaxed font-sans">
@@ -970,6 +1141,124 @@ export const ContractViewModal: React.FC<Props> = ({
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* Termos Aditivos Vinculados (páginas extras preservando contrato principal e assinaturas originais acima) */}
+            {Array.isArray(contract.addendums) && contract.addendums.length > 0 && (
+              <div className="pt-6 border-t-2 border-indigo-200 space-y-6">
+                <div className="no-print flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-black text-xs sm:text-sm uppercase tracking-wider text-slate-900 flex items-center gap-2">
+                    <FilePlus2 className="w-4 h-4 text-indigo-600" />
+                    <span>Páginas Adicionais — Termos Aditivos ({contract.addendums.length})</span>
+                  </h4>
+                  <span className="text-[11px] font-semibold text-emerald-700">
+                    Contrato principal e assinaturas originais mantidos inalterados acima
+                  </span>
+                </div>
+
+                {contract.addendums.map((ad, adIdx) => (
+                  <div
+                    key={ad.id}
+                    className="print-page-break space-y-3 border-2 border-indigo-200 rounded-2xl p-5 bg-white shadow-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-indigo-100 text-[11px]">
+                      <div>
+                        <span className="font-black uppercase tracking-wider text-indigo-900 block">
+                          Página Adicional {adIdx + 1}/{contract.addendums?.length} — Termo Aditivo Integrante
+                        </span>
+                        <span className="text-[10px] text-slate-500 font-mono">
+                          Anexo ao Contrato Nº {contract.contractNumber} • {ad.addendumNumber}
+                        </span>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${
+                          ad.status === 'Assinado'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : ad.status === 'Cancelado'
+                            ? 'bg-rose-100 text-rose-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {ad.status}
+                      </span>
+                    </div>
+
+                    <div dangerouslySetInnerHTML={{ __html: ad.renderedHtml }} />
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-200">
+                      <div className="text-center space-y-1.5 bg-slate-50/70 p-3 rounded-xl border border-slate-200">
+                        <div className="h-16 flex items-center justify-center">
+                          {ad.schoolSignatureDataUrl ? (
+                            <img
+                              src={ad.schoolSignatureDataUrl}
+                              alt="Assinatura Escola Aditivo"
+                              className="max-h-14 object-contain"
+                            />
+                          ) : onSignAddendum && ad.status !== 'Cancelado' ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSigningAddendum({
+                                  addendumId: ad.id,
+                                  target: 'school',
+                                  addendumNumber: ad.addendumNumber,
+                                })
+                              }
+                              className="no-print px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold transition"
+                            >
+                              Assinar Aditivo (Escola)
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-400 italic">Aguardando Escola</span>
+                          )}
+                        </div>
+                        <div className="border-t border-slate-400 pt-1.5 text-xs font-bold text-slate-900">
+                          {ad.schoolSignedByName || repName}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          Contratada • {ad.addendumNumber}
+                          {ad.schoolSignedAt ? ` (${new Date(ad.schoolSignedAt).toLocaleDateString('pt-BR')})` : ''}
+                        </div>
+                      </div>
+
+                      <div className="text-center space-y-1.5 bg-slate-50/70 p-3 rounded-xl border border-slate-200">
+                        <div className="h-16 flex items-center justify-center">
+                          {ad.clientSignatureDataUrl ? (
+                            <img
+                              src={ad.clientSignatureDataUrl}
+                              alt="Assinatura Contratante Aditivo"
+                              className="max-h-14 object-contain"
+                            />
+                          ) : onSignAddendum && ad.status !== 'Cancelado' ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSigningAddendum({
+                                  addendumId: ad.id,
+                                  target: 'client',
+                                  addendumNumber: ad.addendumNumber,
+                                })
+                              }
+                              className="no-print px-3 py-1 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-[11px] font-bold transition"
+                            >
+                              Assinar Aditivo (Cliente)
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-400 italic">Aguardando Contratante</span>
+                          )}
+                        </div>
+                        <div className="border-t border-slate-400 pt-1.5 text-xs font-bold text-slate-900">
+                          {ad.clientSignedByName || contract.responsibleName || contract.studentName}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          Contratante • {ad.addendumNumber}
+                          {ad.clientSignedAt ? ` (${new Date(ad.clientSignedAt).toLocaleDateString('pt-BR')})` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
 

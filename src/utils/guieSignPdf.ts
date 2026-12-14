@@ -363,6 +363,105 @@ export async function generateContractPdf(
     y += 24;
   }
 
+  // Termos Aditivos vinculados ao contrato (cada aditivo gera uma página adicional formal ao final do contrato)
+  const activeAddendums = (contract.addendums || []).filter((a) => a.status !== 'Cancelado');
+  for (let adIdx = 0; adIdx < activeAddendums.length; adIdx++) {
+    const ad = activeAddendums[adIdx];
+    doc.addPage();
+    y = 14;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(79, 70, 229);
+    doc.text(
+      `PÁGINA ADICIONAL ${adIdx + 1}/${activeAddendums.length} — ANEXO INTEGRANTE DO CONTRATO Nº ${contract.contractNumber}`,
+      margin,
+      y
+    );
+    y += 3.5;
+
+    doc.setFillColor(15, 23, 42);
+    doc.rect(margin, y, maxWidth, 18, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.text(ad.title || `TERMO ADITIVO ${ad.addendumNumber}`, margin + 4, y + 6.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(199, 210, 254);
+    doc.text(
+      `${ad.addendumNumber} • Motivo: ${ad.reason} • Vigência: ${ad.effectiveDate} • Status: ${ad.status}`,
+      margin + 4,
+      y + 13
+    );
+    y += 22;
+
+    doc.setTextColor(71, 85, 105);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.text(
+      `CONTRATADA: ${schoolInfo.razaoSocial || schoolInfo.name} (CNPJ ${schoolInfo.cnpj || '—'})`,
+      margin,
+      y
+    );
+    y += 4;
+    doc.text(
+      `CONTRATANTE: ${contract.responsibleName || contract.studentName} (CPF ${contract.responsibleCpf || contract.studentCpf || '—'}) • ALUNO(A): ${contract.studentName}`,
+      margin,
+      y
+    );
+    y += 5;
+
+    const adLines = extractReadableLinesFromHtml(ad.renderedHtml);
+    adLines.forEach((line) => {
+      addWrappedText(line, { size: 8.8, bold: false, color: [30, 41, 59], lineHeight: 4.1, spaceAfter: 1.2 });
+    });
+
+    ensureSpace(42);
+    y += 4;
+    const adCity = `${schoolInfo.city || 'Cidade'}${schoolInfo.state ? `/${schoolInfo.state}` : ''}`;
+    const adDateStr = ad.effectiveDate
+      ? new Date(`${ad.effectiveDate.split('T')[0]}T12:00:00`).toLocaleDateString('pt-BR', {
+          day: '2-digit',
+          month: 'long',
+          year: 'numeric',
+        })
+      : new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(`${adCity}, ${adDateStr}.`, margin, y);
+    y += 5;
+
+    const adClientSig = await normalizeImageForPdf(ad.clientSignatureDataUrl);
+    const adSchoolSig = await normalizeImageForPdf(ad.schoolSignatureDataUrl);
+    await drawSigBox(
+      margin,
+      y,
+      `CONTRATANTE (ADITIVO ${ad.addendumNumber})`,
+      ad.clientSignedByName || contract.responsibleName || contract.studentName,
+      `CPF: ${contract.responsibleCpf || contract.studentCpf}${ad.clientSignedAt ? ` • Assinado em ${new Date(ad.clientSignedAt).toLocaleDateString('pt-BR')}` : ''}`,
+      adClientSig
+    );
+    await drawSigBox(
+      margin + colW + 8,
+      y,
+      `CONTRATADA (ADITIVO ${ad.addendumNumber})`,
+      ad.schoolSignedByName || contract.schoolRepresentativeName || schoolInfo.directorName,
+      `CNPJ: ${schoolInfo.cnpj}${ad.schoolSignedAt ? ` • Assinado em ${new Date(ad.schoolSignedAt).toLocaleDateString('pt-BR')}` : ''}`,
+      adSchoolSig
+    );
+    y += 28;
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(7.4);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Nota: Este Termo Aditivo integra o Contrato nº ${contract.contractNumber} mantendo inalteradas todas as demais cláusulas e assinaturas originais.`,
+      margin,
+      y
+    );
+  }
+
   const arrayBuffer = doc.output('arraybuffer');
   const bytes = new Uint8Array(arrayBuffer);
   const sha256 = await computeSha256Hex(bytes);

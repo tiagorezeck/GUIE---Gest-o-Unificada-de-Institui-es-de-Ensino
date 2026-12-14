@@ -5,11 +5,13 @@ import { DEFAULT_FICHA_TEXTS, formatBRL, formatDateBRL } from '../../utils/contr
 import { TemplateEditorModal } from './TemplateEditorModal';
 import { GenerateContractModal } from './GenerateContractModal';
 import { ContractViewModal } from './ContractViewModal';
+import { ContractAddendumModal } from './ContractAddendumModal';
 import { RepresentativesConfigModal } from './RepresentativesConfigModal';
 import { GuieSignModal } from './GuieSignModal';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
 import {
   FileText,
+  FilePlus2,
   Edit3,
   Plus,
   Search,
@@ -49,6 +51,7 @@ export const ContractManagementView: React.FC = () => {
   const [editingContract, setEditingContract] = useState<Contract | null>(null);
   const [isRepsModalOpen, setIsRepsModalOpen] = useState(false);
   const [viewingContract, setViewingContract] = useState<Contract | null>(null);
+  const [addendumContract, setAddendumContract] = useState<Contract | null>(null);
   const [guieSignContract, setGuieSignContract] = useState<Contract | null>(null);
   const [rescindModalContract, setRescindModalContract] = useState<Contract | null>(null);
   const [rescindReason, setRescindReason] = useState('Rescisão / Saída voluntária do aluno');
@@ -704,6 +707,11 @@ export const ContractManagementView: React.FC = () => {
                         <p className="text-xs text-slate-700 font-semibold">
                           Curso: {c.courseName} ({c.className})
                         </p>
+                        {Array.isArray(c.addendums) && c.addendums.length > 0 && (
+                          <p className="text-[11px] font-bold text-indigo-700">
+                            {c.addendums.length} {c.addendums.length === 1 ? 'Termo Aditivo vinculado' : 'Termos Aditivos vinculados'}
+                          </p>
+                        )}
                         {c.status === 'Cancelado' && c.cancellationReason && (
                           <p className="text-[11px] text-rose-700 bg-rose-50 px-2 py-1 rounded-lg border border-rose-200 mt-1">
                             Motivo: {c.cancellationReason}
@@ -786,6 +794,18 @@ export const ContractManagementView: React.FC = () => {
                           title="Editar dados, turma, horário, valores ou texto deste contrato"
                         >
                           <Edit3 className="w-4 h-4" />
+                        </button>
+                      )}
+
+                      {c.status !== 'Cancelado' && (
+                        <button
+                          type="button"
+                          onClick={() => setAddendumContract(c)}
+                          className="px-2.5 py-1.5 text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-xl transition flex items-center gap-1 whitespace-nowrap"
+                          title="Gerar Termo Aditivo mantendo o contrato e assinaturas originais intactos"
+                        >
+                          <FilePlus2 className="w-3.5 h-3.5" />
+                          <span>+ Aditivo</span>
                         </button>
                       )}
 
@@ -955,6 +975,17 @@ export const ContractManagementView: React.FC = () => {
                               {c.status !== 'Cancelado' && (
                                 <button
                                   type="button"
+                                  onClick={() => setAddendumContract(c)}
+                                  className="p-1 text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-lg transition"
+                                  title="Gerar Termo Aditivo ao Contrato"
+                                >
+                                  <FilePlus2 className="w-4 h-4" />
+                                </button>
+                              )}
+
+                              {c.status !== 'Cancelado' && (
+                                <button
+                                  type="button"
                                   onClick={() => handleCancel(c.id)}
                                   className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
                                   title="Cancelar / Rescindir Contrato a qualquer momento"
@@ -993,6 +1024,7 @@ export const ContractManagementView: React.FC = () => {
           students={store.students || []}
           classes={store.classes || []}
           courses={store.courses || []}
+          coursePackages={store.coursePackages || []}
           schoolInfo={store.schoolInfo}
           templates={templatesList.length > 0 ? templatesList : [activeTemplate]}
           representatives={store.schoolRepresentatives || []}
@@ -1045,6 +1077,35 @@ export const ContractManagementView: React.FC = () => {
             }
           }}
           onUpdateEmailLogs={(cId, logs) => store.updateGuieSignEmailLogs(cId, logs)}
+          onOpenCreateAddendum={(ct) => setAddendumContract(ct)}
+          onSignAddendum={(cId, adId, target, sig, name) =>
+            store.signContractAddendum(cId, adId, target, sig, name)
+          }
+        />
+      )}
+
+      {addendumContract && (
+        <ContractAddendumModal
+          contract={(store.contracts || []).find((c) => c.id === addendumContract.id) || addendumContract}
+          student={(store.students || []).find((s) => s.id === addendumContract.studentId)}
+          courses={store.courses || []}
+          coursePackages={store.coursePackages || []}
+          classes={store.classes || []}
+          schoolInfo={store.schoolInfo}
+          onSaveAddendum={(cId, input, opts) => {
+            const createdAddendum = store.addContractAddendum(cId, input, opts);
+            if (createdAddendum) {
+              const extraCount = opts?.generateExtraBillets
+                ? Math.max(0, Math.round(Number(input.additionalInstallments || 0)))
+                : 0;
+              const extraMsg =
+                extraCount > 0 ? ` e ${extraCount} parcela(s) extra(s) gerada(s)` : '';
+              toast.success(
+                `${createdAddendum.title} salvo${extraMsg}! Contrato e assinaturas originais mantidos intactos.`
+              );
+            }
+          }}
+          onClose={() => setAddendumContract(null)}
         />
       )}
 

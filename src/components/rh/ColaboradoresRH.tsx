@@ -215,6 +215,8 @@ interface ColaboradoresRHProps {
     userAccounts?: UserAccount[];
     inviteLinks?: InviteLinkRecord[];
   }) => void;
+  initialTab?: 'colaboradores' | 'pontos' | 'documentos' | 'fechamento' | 'ocorrencias' | 'cargos';
+  tabSyncNonce?: number;
 }
 
 export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
@@ -269,9 +271,15 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   userAccounts = [],
   inviteLinks = [],
   onUpdateAuthCollections,
+  initialTab = 'colaboradores',
+  tabSyncNonce = 0,
 }) => {
   const canManageAuth = isSchoolManagerRole(currentUser.role);
-  const [activeTab, setActiveTab] = useState<'colaboradores' | 'pontos' | 'documentos' | 'fechamento' | 'ocorrencias' | 'cargos'>('colaboradores');
+  const [activeTab, setActiveTab] = useState<'colaboradores' | 'pontos' | 'documentos' | 'fechamento' | 'ocorrencias' | 'cargos'>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab, tabSyncNonce]);
   const [passwordModalTarget, setPasswordModalTarget] = useState<PasswordModalTarget | null>(null);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [inviteModalColab, setInviteModalColab] = useState<Colaborador | null>(null);

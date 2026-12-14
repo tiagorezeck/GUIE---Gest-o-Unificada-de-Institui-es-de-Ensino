@@ -12,6 +12,7 @@ import authHandler from './api/_handlers/auth.ts';
 import manifestHandler from './api/_handlers/manifest.ts';
 import guieSignHandler from './api/_handlers/guie-sign.ts';
 import publicEnrollHandler from './api/_handlers/public-enroll.ts';
+import aiAgentHandler from './api/_handlers/ai-agent.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,6 +33,7 @@ app.all('/api/server-config', (req, res) => serverConfigHandler(req, res));
 app.all('/api/health', (req, res) => healthHandler(req, res));
 app.all('/api/guie-sign', (req, res) => guieSignHandler(req, res));
 app.all('/api/public-enroll', (req, res) => publicEnrollHandler(req, res));
+app.all('/api/ai-agent', (req, res) => aiAgentHandler(req, res));
 
 // Dev / Prod static server routing
 if (process.env.NODE_ENV !== 'production') {

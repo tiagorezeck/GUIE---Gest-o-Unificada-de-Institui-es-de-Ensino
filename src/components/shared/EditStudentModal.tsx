@@ -11,6 +11,7 @@ import {
   SchoolRepresentative,
   StudentCourseEnrollment,
   CourseStudyMode,
+  CoursePackage,
 } from '../../types';
 import {
   X,
@@ -41,6 +42,9 @@ import {
   Award,
   Trash2,
   ArrowRightCircle,
+  FilePlus2,
+  Package,
+  Percent,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { StudentPhotoModal } from '../estudante/StudentPhotoModal';
@@ -75,6 +79,12 @@ import {
   resolveStudentEnrolledCourses,
   summarizeContractedCourses,
 } from '../../utils/staffHelpers';
+import {
+  computeDiscountFromPrice,
+  computePriceFromDiscount,
+  formatBrl,
+  resolvePackageSummary,
+} from '../../utils/pricingHelpers';
 
 const WEEKDAYS_OPTIONS = [
   'Segunda',
@@ -90,6 +100,7 @@ interface Props {
   student: Student | null;
   classes: ClassItem[];
   courses?: Course[];
+  coursePackages?: CoursePackage[];
   contracts?: Contract[];
   billets?: Billet[];
   schoolInfo?: SchoolInfo;
@@ -102,6 +113,7 @@ interface Props {
   onUpdateContract?: (contractId: string, updates: Partial<Contract>) => void;
   onCreateContractVersion?: (contractId: string, createdBy?: string) => Contract | undefined;
   onCreateContractForStudent?: (student: Student) => Contract | undefined;
+  onOpenContractAddendum?: (contract: Contract) => void;
   onAddModuleToCourse?: (
     courseIdOrName: string,
     moduleName: string
@@ -114,6 +126,7 @@ export const EditStudentModal: React.FC<Props> = ({
   student,
   classes,
   courses = [],
+  coursePackages = [],
   contracts = [],
   billets = [],
   schoolInfo,
@@ -126,6 +139,7 @@ export const EditStudentModal: React.FC<Props> = ({
   onUpdateContract,
   onCreateContractVersion,
   onCreateContractForStudent,
+  onOpenContractAddendum,
   onAddModuleToCourse,
 }) => {
   if (!student) return null;
@@ -275,8 +289,44 @@ export const EditStudentModal: React.FC<Props> = ({
       studentBillets,
     }).rawStatus
   );
+  const [packageId, setPackageId] = useState<string>(
+    student.packageId || selectedContract?.packageId || ''
+  );
+  const [packageName, setPackageName] = useState<string>(
+    student.packageName || selectedContract?.packageName || ''
+  );
+  const [packageDurationMonths, setPackageDurationMonths] = useState<number | undefined>(
+    student.packageDurationMonths ?? (student.packageId ? selectedContract?.installments : undefined)
+  );
+  const [baseMonthlyFee, setBaseMonthlyFee] = useState<number>(() =>
+    Number(
+      student.baseMonthlyFee ??
+        selectedContract?.originalInstallmentValue ??
+        student.monthlyFee ??
+        selectedContract?.installmentValue ??
+        0
+    )
+  );
   const [monthlyFee, setMonthlyFee] = useState<number>(
     Number(student.monthlyFee || selectedContract?.installmentValue || 0)
+  );
+  const [discountPercent, setDiscountPercent] = useState<number>(() => {
+    const orig = Number(
+      student.baseMonthlyFee ??
+        selectedContract?.originalInstallmentValue ??
+        student.monthlyFee ??
+        selectedContract?.installmentValue ??
+        0
+    );
+    const fin = Number(student.monthlyFee || selectedContract?.installmentValue || 0);
+    return (
+      student.discountPercent ??
+      selectedContract?.discountPercent ??
+      computeDiscountFromPrice(orig, fin).discountPercent
+    );
+  });
+  const [discountReason, setDiscountReason] = useState<string>(
+    student.discountReason || selectedContract?.discountReason || ''
   );
   const [dueDay, setDueDay] = useState<number>(
     Math.max(1, Math.min(31, Number(selectedContract?.dueDay || student.dueDay || 10)))
@@ -471,6 +521,20 @@ export const EditStudentModal: React.FC<Props> = ({
     }
     setCtrInstallments(nextInst);
     setCtrInstallmentValue(Number(selectedContract.installmentValue || 0));
+    const origVal = Number(
+      selectedContract.originalInstallmentValue ??
+        selectedContract.installmentValue ??
+        student.baseMonthlyFee ??
+        0
+    );
+    setBaseMonthlyFee(origVal);
+    setDiscountPercent(
+      selectedContract.discountPercent ??
+        computeDiscountFromPrice(origVal, Number(selectedContract.installmentValue || 0)).discountPercent
+    );
+    setDiscountReason(selectedContract.discountReason || student.discountReason || '');
+    if (selectedContract.packageId) setPackageId(selectedContract.packageId);
+    if (selectedContract.packageName) setPackageName(selectedContract.packageName);
     setCtrTotalAmount(Number(selectedContract.totalAmount || 0));
     setCtrDueDay(nextDue);
     setDueDay(nextDue);
@@ -897,6 +961,119 @@ export const EditStudentModal: React.FC<Props> = ({
     setCtrTotalAmount(Number(nextTotal.toFixed(2)));
   };
 
+  const handleBaseFeeChange = (nextBase: number, applyToContract = true) => {
+    const safeBase = Math.max(0, Number(nextBase) || 0);
+    setBaseMonthlyFee(safeBase);
+    const nextFinal = computePriceFromDiscount(safeBase, discountPercent).negotiatedPrice;
+    setMonthlyFee(nextFinal);
+    if (applyToContract && !isContractImmutable) {
+      setCtrInstallmentValue(nextFinal);
+      setCtrTotalAmount(
+        Number((Number(enrollmentFee || 0) + Number(ctrInstallments || 1) * nextFinal).toFixed(2))
+      );
+    }
+  };
+
+  const handleDiscountPercentChange = (nextPct: number, applyToContract = true) => {
+    const safePct = Math.max(0, Math.min(100, Number(nextPct) || 0));
+    setDiscountPercent(safePct);
+    const refBase = baseMonthlyFee > 0 ? baseMonthlyFee : monthlyFee;
+    if (baseMonthlyFee <= 0 && refBase > 0) setBaseMonthlyFee(refBase);
+    const nextFinal = computePriceFromDiscount(refBase, safePct).negotiatedPrice;
+    setMonthlyFee(nextFinal);
+    if (applyToContract && !isContractImmutable) {
+      setCtrInstallmentValue(nextFinal);
+      setCtrTotalAmount(
+        Number((Number(enrollmentFee || 0) + Number(ctrInstallments || 1) * nextFinal).toFixed(2))
+      );
+    }
+  };
+
+  const handleFinalPriceChange = (nextFinal: number, applyToContract = true) => {
+    const safeFinal = Math.max(0, Number(nextFinal) || 0);
+    setMonthlyFee(safeFinal);
+    if (baseMonthlyFee <= 0) {
+      setBaseMonthlyFee(safeFinal);
+      setDiscountPercent(0);
+    } else {
+      setDiscountPercent(computeDiscountFromPrice(baseMonthlyFee, safeFinal).discountPercent);
+    }
+    if (applyToContract && !isContractImmutable) {
+      setCtrInstallmentValue(safeFinal);
+      setCtrTotalAmount(
+        Number((Number(enrollmentFee || 0) + Number(ctrInstallments || 1) * safeFinal).toFixed(2))
+      );
+    }
+  };
+
+  const handleApplyCoursePackageToStudent = (pkgId: string) => {
+    if (!pkgId) {
+      setPackageId('');
+      setPackageName('');
+      setPackageDurationMonths(undefined);
+      return;
+    }
+    const pkg = coursePackages.find((p) => p.id === pkgId);
+    if (!pkg) return;
+    const pkgSummary = resolvePackageSummary(pkg, courses);
+    const builtCourses: StudentCourseEnrollment[] = (pkg.items || []).map((item, idx) => {
+      const catCourse = courses.find(
+        (c) => c.id === item.courseId || c.name.toLowerCase() === item.courseName.toLowerCase()
+      );
+      const fitClass = classes.find(
+        (cl) => (cl.courseName || '').trim().toLowerCase() === item.courseName.trim().toLowerCase()
+      );
+      const durMonths = Math.max(1, Number(item.durationMonths || catCourse?.durationMonths || 12));
+      const mode = pkg.deliveryMode || 'simultaneo';
+      return {
+        id: `enr-pkg-${Date.now()}-${idx + 1}`,
+        courseId: catCourse?.id || item.courseId,
+        courseName: item.courseName,
+        classId: fitClass?.id,
+        className: fitClass?.name,
+        initialModule: catCourse?.modules?.[0] || undefined,
+        currentModule: catCourse?.modules?.[0] || undefined,
+        mode,
+        sequenceOrder: idx + 1,
+        status: mode === 'sequencial' && idx > 0 ? 'Aguardando' : 'Em andamento',
+        scheduleDays: fitClass?.scheduleDays || [],
+        scheduleTime: fitClass?.scheduleTime || '',
+        room: fitClass?.room || '',
+        durationMonths: durMonths,
+        monthlyFee: pkgSummary.effectiveMonthlyFee,
+        baseMonthlyFee: pkgSummary.effectiveMonthlyFee,
+        totalCourseAmount: Number((durMonths * pkgSummary.effectiveMonthlyFee).toFixed(2)),
+        isPrimary: idx === 0,
+      };
+    });
+
+    const normalized = normalizeCourseEnrollmentStatuses(builtCourses);
+    setEnrolledCourses(normalized);
+    syncPrimaryFieldsFromEnrolledList(normalized);
+    setPackageId(pkg.id);
+    setPackageName(pkg.name);
+    setPackageDurationMonths(pkgSummary.effectiveMonths);
+    setBaseMonthlyFee(pkgSummary.effectiveMonthlyFee);
+    setDiscountPercent(0);
+    setDiscountReason('');
+    setMonthlyFee(pkgSummary.effectiveMonthlyFee);
+    if (!isContractImmutable) {
+      setCtrInstallments(pkgSummary.effectiveMonths);
+      setCtrInstallmentValue(pkgSummary.effectiveMonthlyFee);
+      setCtrTotalAmount(
+        Number((Number(enrollmentFee || 0) + pkgSummary.effectiveMonths * pkgSummary.effectiveMonthlyFee).toFixed(2))
+      );
+      const computedEnd = calculateInstallmentEndDate(
+        ctrEntryPaymentDate || ctrStartDate || enrollmentDate,
+        pkgSummary.effectiveMonths
+      );
+      if (computedEnd) setCtrEndDate(computedEnd);
+    }
+    toast.success(
+      `Pacote "${pkg.name}" aplicado (${pkgSummary.effectiveMonths} meses • ${formatBrl(pkgSummary.effectiveMonthlyFee)}/mês)!`
+    );
+  };
+
   const syncEndDateFromInputs = (
     nextEntry: string,
     nextStart: string,
@@ -999,10 +1176,13 @@ export const EditStudentModal: React.FC<Props> = ({
         enrollmentPaymentStatus === 'Pago'
           ? student.enrollmentPaidDate || new Date().toISOString().split('T')[0]
           : undefined,
-      monthlyFee:
-        finalCourses.length > 1
-          ? summary.equivalentMonthlyFee || Number(monthlyFee || 0)
-          : Number(monthlyFee || 0),
+      monthlyFee: Number(monthlyFee || 0),
+      baseMonthlyFee: baseMonthlyFee > 0 ? baseMonthlyFee : Number(monthlyFee || 0),
+      discountPercent: discountPercent > 0 ? discountPercent : undefined,
+      discountReason: discountReason.trim() || undefined,
+      packageId: packageId || undefined,
+      packageName: packageName.trim() || undefined,
+      packageDurationMonths: packageId ? packageDurationMonths : undefined,
       dueDay: effectiveDue,
       address: {
         street: street.trim(),
@@ -1077,6 +1257,12 @@ export const EditStudentModal: React.FC<Props> = ({
           ? student.enrollmentPaidDate || new Date().toISOString().split('T')[0]
           : undefined,
       monthlyFee: effectiveMonthlyFee,
+      baseMonthlyFee: baseMonthlyFee > 0 ? baseMonthlyFee : effectiveMonthlyFee,
+      discountPercent: discountPercent > 0 ? discountPercent : undefined,
+      discountReason: discountReason.trim() || undefined,
+      packageId: packageId || undefined,
+      packageName: packageName.trim() || undefined,
+      packageDurationMonths: packageId ? packageDurationMonths : undefined,
       dueDay: effectiveDueDay,
       classId: primary?.classId || classId,
       className: primaryClass ? primaryClass.name : primary?.className || student.className,
@@ -1163,6 +1349,15 @@ export const EditStudentModal: React.FC<Props> = ({
           enrollmentPaymentStatus,
           installments: Math.max(1, Number(ctrInstallments || 1)),
           installmentValue: Math.max(0, Number(ctrInstallmentValue || 0)),
+          originalInstallmentValue: baseMonthlyFee > 0 ? baseMonthlyFee : Math.max(0, Number(ctrInstallmentValue || 0)),
+          discountPercent: discountPercent > 0 ? discountPercent : undefined,
+          discountAmount:
+            baseMonthlyFee > Number(ctrInstallmentValue || 0)
+              ? Number((baseMonthlyFee - Number(ctrInstallmentValue || 0)).toFixed(2))
+              : undefined,
+          discountReason: discountReason.trim() || undefined,
+          packageId: packageId || undefined,
+          packageName: packageName.trim() || undefined,
           totalAmount: Math.max(0, Number(ctrTotalAmount || 0)),
           dueDay: effectiveDueDay,
           paymentMethod: ctrPaymentMethod.trim() || 'PIX',
@@ -1777,8 +1972,18 @@ export const EditStudentModal: React.FC<Props> = ({
                           <span>Cursos, Turmas e Horários Contratados ({enrolledCourses.length})</span>
                         </h4>
                         <p className="text-[11px] text-slate-600 mt-0.5">
-                          Duração total somada: <strong>{courseSummary.totalDurationMonths} meses</strong> • Valor total cursos:{' '}
-                          <strong className="text-indigo-800">{formatBRL(courseSummary.totalTuitionAmount)}</strong>
+                          {packageName ? (
+                            <>
+                              Pacote ativo: <strong className="text-indigo-800">{packageName}</strong> (Projeto{' '}
+                              <strong>{packageDurationMonths || ctrInstallments} meses</strong> •{' '}
+                              <strong>{formatBRL(monthlyFee)}/mês</strong>)
+                            </>
+                          ) : (
+                            <>
+                              Duração total somada: <strong>{courseSummary.totalDurationMonths} meses</strong> • Valor total cursos:{' '}
+                              <strong className="text-indigo-800">{formatBRL(courseSummary.totalTuitionAmount)}</strong>
+                            </>
+                          )}
                           {enrolledCourses.length > 1 && (
                             <>
                               {' '}• Modalidade:{' '}
@@ -1794,6 +1999,26 @@ export const EditStudentModal: React.FC<Props> = ({
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
+                        {coursePackages.length > 0 && (
+                          <select
+                            value={packageId}
+                            onChange={(e) => handleApplyCoursePackageToStudent(e.target.value)}
+                            className="px-2.5 py-1.5 bg-white border border-indigo-200 rounded-xl text-[11px] font-bold text-indigo-900 outline-none"
+                            title="Aplicar pacote de cursos"
+                          >
+                            <option value="">Aplicar pacote...</option>
+                            {coursePackages
+                              .filter((p) => p.active !== false || p.id === packageId)
+                              .map((p) => {
+                                const s = resolvePackageSummary(p, courses);
+                                return (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name} ({s.effectiveMonths}m • {formatBrl(s.effectiveMonthlyFee)}/mês)
+                                  </option>
+                                );
+                              })}
+                          </select>
+                        )}
                         {enrolledCourses.length > 1 && (
                           <div className="flex items-center bg-white border border-slate-200 rounded-xl p-0.5 text-[11px] font-bold">
                             <button
@@ -2521,33 +2746,79 @@ export const EditStudentModal: React.FC<Props> = ({
                   {/* Contrato Vinculado */}
                   {studentContracts.length === 0 ? (
                     <div className="space-y-3">
-                      <div className="p-4 bg-white border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                        <div>
-                          <label className="block font-semibold text-slate-700 mb-1">
-                            Mensalidade / Valor da Parcela (R$)
-                          </label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min={0}
-                            value={monthlyFee}
-                            onChange={(e) => setMonthlyFee(Number(e.target.value))}
-                            className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-mono font-bold"
-                          />
+                      <div className="p-4 bg-white border border-slate-200 rounded-xl space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5">
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">
+                              Valor Tabela (R$/mês)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={0}
+                              value={baseMonthlyFee}
+                              onChange={(e) => handleBaseFeeChange(Number(e.target.value), false)}
+                              className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                              <Percent className="w-3.5 h-3.5 text-emerald-600" /> Desconto (%)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={0}
+                              max={100}
+                              value={discountPercent}
+                              onChange={(e) => handleDiscountPercentChange(Number(e.target.value), false)}
+                              className="w-full border border-emerald-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-emerald-500 bg-emerald-50/40 font-mono font-bold text-emerald-800"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">
+                              Valor Final Parcela (R$)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={0}
+                              value={monthlyFee}
+                              onChange={(e) => handleFinalPriceChange(Number(e.target.value), false)}
+                              className="w-full border border-indigo-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-indigo-50/40 font-mono font-bold text-indigo-900"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">
+                              Dia de Vencimento (1 a 31)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={31}
+                              value={dueDay}
+                              onChange={(e) =>
+                                setDueDay(Math.max(1, Math.min(31, Number(e.target.value || 1))))
+                              }
+                              className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-mono"
+                            />
+                          </div>
                         </div>
                         <div>
                           <label className="block font-semibold text-slate-700 mb-1">
-                            Dia de Vencimento (Boleto 1 a 31)
+                            Motivo / Campanha de Oferta (Opcional)
+                            {baseMonthlyFee > monthlyFee && (
+                              <span className="ml-2 text-emerald-700 font-mono">
+                                Economia de {formatBrl(baseMonthlyFee - monthlyFee)}/mês
+                              </span>
+                            )}
                           </label>
                           <input
-                            type="number"
-                            min={1}
-                            max={31}
-                            value={dueDay}
-                            onChange={(e) =>
-                              setDueDay(Math.max(1, Math.min(31, Number(e.target.value || 1))))
-                            }
-                            className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-mono"
+                            type="text"
+                            value={discountReason}
+                            onChange={(e) => setDiscountReason(e.target.value)}
+                            placeholder="Ex: Campanha R$ 159,90, Convênio, Desconto Familiar..."
+                            className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
                           />
                         </div>
                       </div>
@@ -2576,9 +2847,14 @@ export const EditStudentModal: React.FC<Props> = ({
                     <div className="p-4 bg-white border border-slate-200 rounded-2xl space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
                         <div>
-                          <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                          <h4 className="font-bold text-slate-900 text-sm flex flex-wrap items-center gap-2">
                             <FileText className="w-4 h-4 text-indigo-600" />
                             <span>Informações Contratuais</span>
+                            {selectedContract && (selectedContract.addendums?.length || 0) > 0 && (
+                              <span className="px-2 py-0.5 rounded-md bg-violet-100 text-violet-800 border border-violet-200 text-[10px] font-bold font-mono tabular-nums">
+                                {selectedContract.addendums?.filter((a) => a.status !== 'Cancelado').length} Aditivo(s)
+                              </span>
+                            )}
                           </h4>
                           {studentContracts.length > 1 && (
                             <p className="text-[11px] text-slate-500">
@@ -2586,19 +2862,32 @@ export const EditStudentModal: React.FC<Props> = ({
                             </p>
                           )}
                         </div>
-                        {studentContracts.length > 1 && (
-                          <select
-                            value={selectedContract?.id || ''}
-                            onChange={(e) => setSelectedContractId(e.target.value)}
-                            className="border border-slate-300 rounded-lg px-3 py-1.5 font-semibold text-xs bg-white"
-                          >
-                            {studentContracts.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.contractNumber} ({c.status})
-                              </option>
-                            ))}
-                          </select>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {selectedContract && onOpenContractAddendum && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenContractAddendum(selectedContract)}
+                              className="px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white rounded-lg font-bold text-[11px] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                              title="Prorrogar ou ajustar acordo via Termo Aditivo sem alterar contrato nem assinaturas originais"
+                            >
+                              <FilePlus2 className="w-3.5 h-3.5" />
+                              <span>+ Termo Aditivo</span>
+                            </button>
+                          )}
+                          {studentContracts.length > 1 && (
+                            <select
+                              value={selectedContract?.id || ''}
+                              onChange={(e) => setSelectedContractId(e.target.value)}
+                              className="border border-slate-300 rounded-lg px-3 py-1.5 font-semibold text-xs bg-white"
+                            >
+                              {studentContracts.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.contractNumber} ({c.status})
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
                       </div>
 
                       {isContractImmutable && selectedContract && (
@@ -2720,6 +3009,66 @@ export const EditStudentModal: React.FC<Props> = ({
                           </div>
                         </div>
 
+                        <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold text-slate-800 text-[11px] uppercase tracking-wide flex items-center gap-1.5">
+                              <Percent className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>Negociação Comercial &amp; Desconto Automático</span>
+                              {packageName && (
+                                <span className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px]">
+                                  <Package className="w-3 h-3" /> {packageName}
+                                </span>
+                              )}
+                            </span>
+                            {baseMonthlyFee > ctrInstallmentValue && (
+                              <span className="text-[11px] font-bold text-emerald-700 font-mono">
+                                Desconto: -{formatBrl(baseMonthlyFee - ctrInstallmentValue)}/mês ({discountPercent}%)
+                              </span>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                            <div>
+                              <label className="block font-semibold text-slate-700 mb-1">
+                                Valor Tabela (R$)
+                              </label>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min={0}
+                                value={baseMonthlyFee}
+                                onChange={(e) => handleBaseFeeChange(Number(e.target.value), true)}
+                                className="w-full border border-slate-300 bg-white rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-semibold text-slate-700 mb-1">
+                                Desconto (%)
+                              </label>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min={0}
+                                max={100}
+                                value={discountPercent}
+                                onChange={(e) => handleDiscountPercentChange(Number(e.target.value), true)}
+                                className="w-full border border-emerald-300 bg-emerald-50/40 rounded-lg p-2 outline-none focus:ring-2 focus:ring-emerald-500 font-mono font-bold text-emerald-800"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block font-semibold text-slate-700 mb-1">
+                                Motivo / Campanha de Oferta
+                              </label>
+                              <input
+                                type="text"
+                                value={discountReason}
+                                onChange={(e) => setDiscountReason(e.target.value)}
+                                placeholder="Ex: Campanha R$ 159,90, Convênio, Bolsa..."
+                                className="w-full border border-slate-300 bg-white rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500"
+                              />
+                            </div>
+                          </div>
+                        </div>
+
                         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 items-end">
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">
@@ -2761,19 +3110,15 @@ export const EditStudentModal: React.FC<Props> = ({
                           </div>
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">
-                              Valor Parcela
+                              Valor Parcela (Final)
                             </label>
                             <input
                               type="number"
                               step="0.01"
                               min={0}
                               value={ctrInstallmentValue}
-                              onChange={(e) => {
-                                const val = Number(e.target.value);
-                                setCtrInstallmentValue(val);
-                                setMonthlyFee(val);
-                              }}
-                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                              onChange={(e) => handleFinalPriceChange(Number(e.target.value), true)}
+                              className="w-full border border-indigo-300 bg-indigo-50/40 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono font-bold text-indigo-900"
                             />
                           </div>
                           <div>

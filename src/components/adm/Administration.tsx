@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Home,
   FileText,
@@ -51,6 +51,8 @@ interface Props {
   onOpenContract: (contract: Contract) => void;
   onWriteOffBillet: (billetId: string, method: 'Pix' | 'Boleto' | 'Cartão' | 'Dinheiro', amount: number) => void;
   onAddTransaction: (tx: Omit<Transaction, 'id'>) => void;
+  initialTab?: number;
+  tabSyncNonce?: number;
 }
 
 export const Administration: React.FC<Props> = ({
@@ -62,9 +64,15 @@ export const Administration: React.FC<Props> = ({
   onOpenContract,
   onWriteOffBillet,
   onAddTransaction,
+  initialTab = 0,
+  tabSyncNonce = 0,
 }) => {
   const store = useSchoolStore();
-  const [activeTab, setActiveTab] = useState<number>(0);
+  const [activeTab, setActiveTab] = useState<number>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab, tabSyncNonce]);
   const [billetFilter, setBilletFilter] = useState<'Todos' | 'Aberto' | 'Pago' | 'Vencido'>('Todos');
   const [billetSearch, setBilletSearch] = useState('');
 

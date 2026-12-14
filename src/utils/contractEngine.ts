@@ -7,6 +7,7 @@ import {
   SchoolRepresentative,
   Billet,
   Contract,
+  ContractAddendum,
   StudentCourseEnrollment,
 } from '../types';
 import {
@@ -372,6 +373,12 @@ export interface ContractDataMap {
   customScheduleTime?: string;
   customNotes?: string;
   resolvedLogoUrl?: string;
+  packageId?: string;
+  packageName?: string;
+  originalInstallmentValue?: number;
+  discountPercent?: number;
+  discountAmount?: number;
+  discountReason?: string;
 }
 
 export function buildDataReplacementMap(data: ContractDataMap): Record<string, string> {
@@ -422,9 +429,14 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
     ? `${addr.street}${addr.number ? `, Nº ${addr.number}` : ''}${addr.complement ? ` (${addr.complement})` : ''}${addr.neighborhood ? `, ${addr.neighborhood}` : ''}${addr.city ? ` / ${addr.city}` : ''}${addr.state ? ` - ${addr.state}` : ''}`
     : 'Não informado';
 
+  const resolvedPackageName = (data.packageName || data.student.packageName || '').trim();
   const resolvedMonths =
-    courseSummary && effectiveCoursesList.length > 0
+    resolvedPackageName && data.installments > 0
+      ? data.installments
+      : courseSummary && effectiveCoursesList.length > 0
       ? courseSummary.totalDurationMonths
+      : data.installments > 0
+      ? data.installments
       : data.course?.durationMonths;
 
   const durationText = resolvedMonths
@@ -526,6 +538,22 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
     '{{contrato.forma_pagamento}}': data.paymentMethod || 'PIX / Boleto',
     '{{contrato.taxa_administrativa}}': formatBRL(data.administrativeFee ?? 0),
     '{{contrato.desconto_pontualidade}}': `${punctuality}%`,
+    '{{contrato.valor_original_parcela}}': formatBRL(
+      data.originalInstallmentValue ?? data.student.baseMonthlyFee ?? data.installmentValue ?? 0
+    ),
+    '{{contrato.desconto_comercial}}':
+      (data.discountPercent ?? data.student.discountPercent ?? 0) > 0
+        ? `${Number(data.discountPercent ?? data.student.discountPercent ?? 0).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}% (${formatBRL(
+            data.discountAmount ??
+              Math.max(
+                0,
+                (data.originalInstallmentValue ?? data.student.baseMonthlyFee ?? data.installmentValue ?? 0) -
+                  (data.installmentValue || 0)
+              )
+          )}/mês)`
+        : 'Sem desconto',
+    '{{contrato.motivo_desconto}}': data.discountReason || data.student.discountReason || '',
+    '{{pacote.nome}}': resolvedPackageName,
     '{{material.apostilas}}': String(data.workbooksCount ?? 4),
     '{{material.forma_pagamento}}': data.materialPaymentMethod || 'Isento',
     '{{material.parcelas}}': String(data.materialInstallments ?? 0),
@@ -696,6 +724,14 @@ export function renderFichaMatriculaHtml(
 
   <div class="text-center font-extrabold uppercase tracking-wide py-1 px-3 border-b border-slate-400 bg-slate-100">${courseHeaderLabel}</div>
   <div class="p-2.5 border-b border-slate-400 space-y-1.5">
+    ${
+      repMap['{{pacote.nome}}']
+        ? `<div class="rounded border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+            <span><strong class="text-indigo-900">Pacote Contratado:</strong> <span class="font-bold text-indigo-800">${e('{{pacote.nome}}')}</span></span>
+            <span class="font-mono font-bold text-indigo-800">Vigência do Projeto: ${e('{{curso.duracao}}')} (${e('{{contrato.quantidade_parcelas}}')} meses)</span>
+          </div>`
+        : ''
+    }
     ${coursesHtmlBlock}
     ${
       fichaCourses.length > 1
@@ -719,6 +755,17 @@ export function renderFichaMatriculaHtml(
       <span><strong>Data de Término:</strong> ${e('{{contrato.data_termino}}')}</span>
       <span><strong>Vencimento (Boleto):</strong> Dia ${e('{{contrato.dia_vencimento}}')}</span>
     </div>
+    ${
+      (data.discountPercent ?? data.student.discountPercent ?? 0) > 0 ||
+      ((data.originalInstallmentValue ?? data.student.baseMonthlyFee ?? 0) > (data.installmentValue || 0) &&
+        (data.originalInstallmentValue ?? data.student.baseMonthlyFee ?? 0) > 0)
+        ? `<div class="flex flex-wrap gap-x-4 gap-y-0.5 rounded border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-[10.5px] text-emerald-950 font-mono tabular-nums">
+            <span><strong>Valor de Tabela:</strong> ${e('{{contrato.valor_original_parcela}}')}</span>
+            <span><strong>Desconto Aplicado:</strong> ${e('{{contrato.desconto_comercial}}')}</span>
+            ${e('{{contrato.motivo_desconto}}') ? `<span class="font-sans"><strong>Campanha / Condição:</strong> ${e('{{contrato.motivo_desconto}}')}</span>` : ''}
+          </div>`
+        : ''
+    }
     <div class="flex flex-wrap gap-x-6 gap-y-0.5">
       <span><strong>FORMA DE PAGTO:</strong> ${e('{{contrato.forma_pagamento}}')}</span>
       <span><strong>TX. ADMINISTRATIVA:</strong> <span class="font-mono tabular-nums">${e('{{contrato.taxa_administrativa}}')}</span> por boleto.</span>
@@ -813,4 +860,106 @@ export function checkMissingContractData(dataMap: ContractDataMap): MissingField
 
   return alerts;
 }
+
+export function renderContractAddendumHtml(params: {
+  contract: Contract;
+  addendum: Omit<ContractAddendum, 'renderedHtml'>;
+  schoolInfo: SchoolInfo;
+}): string {
+  const { contract, addendum, schoolInfo } = params;
+  const schoolName = schoolInfo.razaoSocial || schoolInfo.name;
+  const contratanteName = contract.responsibleName || contract.studentName;
+  const contratanteCpf = contract.responsibleCpf || contract.studentCpf || 'Não informado';
+  const rows: string[] = [];
+
+  if (addendum.newEndDate || (addendum.additionalMonths && addendum.additionalMonths > 0)) {
+    const prevEnd = formatDateBRL(addendum.previousEndDate || contract.endDate) || '—';
+    const nextEnd = formatDateBRL(addendum.newEndDate) || prevEnd;
+    const monthsTxt =
+      addendum.additionalMonths && addendum.additionalMonths > 0
+        ? ` (+${addendum.additionalMonths} ${addendum.additionalMonths === 1 ? 'mês' : 'meses'})`
+        : '';
+    rows.push(
+      `<div><strong>1. Vigência / Prorrogação de Prazo:</strong> Prazo anterior em <span class="font-mono tabular-nums">${escapeHtml(prevEnd)}</span> alterado/prorrogado para <strong class="font-mono tabular-nums">${escapeHtml(nextEnd)}</strong>${escapeHtml(monthsTxt)}.</div>`
+    );
+  }
+
+  if (
+    addendum.newTotalAmount !== undefined ||
+    addendum.newInstallmentValue !== undefined ||
+    (addendum.additionalInstallments && addendum.additionalInstallments > 0)
+  ) {
+    const prevTot = formatBRL(addendum.previousTotalAmount ?? contract.totalAmount);
+    const nextTot =
+      addendum.newTotalAmount !== undefined ? formatBRL(addendum.newTotalAmount) : prevTot;
+    const parcelDetails: string[] = [];
+    if (addendum.additionalInstallments && addendum.additionalInstallments > 0) {
+      parcelDetails.push(`${addendum.additionalInstallments} parcela(s) adicional(is)`);
+    }
+    if (addendum.newInstallmentValue !== undefined && addendum.newInstallmentValue > 0) {
+      parcelDetails.push(`valor da parcela ajustado para ${formatBRL(addendum.newInstallmentValue)}`);
+    }
+    rows.push(
+      `<div><strong>${rows.length + 1}. Valores e Parcelamento:</strong> Valor total anterior de <span class="font-mono tabular-nums">${escapeHtml(prevTot)}</span> ajustado para <strong class="font-mono tabular-nums">${escapeHtml(nextTot)}</strong>${parcelDetails.length > 0 ? ` (${escapeHtml(parcelDetails.join(' • '))})` : ''}.</div>`
+    );
+  }
+
+  if (addendum.newPaymentMethod || addendum.newDueDay) {
+    const prevMethod = addendum.previousPaymentMethod || contract.paymentMethod || 'PIX / Boleto';
+    const nextMethod = addendum.newPaymentMethod || prevMethod;
+    const duePart = addendum.newDueDay
+      ? ` • Vencimento alterado para todo dia ${addendum.newDueDay}`
+      : '';
+    rows.push(
+      `<div><strong>${rows.length + 1}. Forma de Pagamento e Vencimento:</strong> De "${escapeHtml(prevMethod)}" para <strong>"${escapeHtml(nextMethod)}"</strong>${escapeHtml(duePart)}.</div>`
+    );
+  }
+
+  if (addendum.addedOrAdjustedServices?.trim() || (addendum.newCourses && addendum.newCourses.length > 0)) {
+    const courseLines = (addendum.newCourses || []).map((c) => {
+      const days = (c.scheduleDays || []).join('/') || 'Dias a definir';
+      const time = c.scheduleTime || 'Horário a definir';
+      const modeLabel = c.mode === 'sequencial' ? 'Sequencial' : 'Simultâneo';
+      return `${c.courseName} [${modeLabel}] — Turma: ${c.className || 'A definir'} (${days} ${time})`;
+    });
+    const combinedServices = [addendum.addedOrAdjustedServices?.trim(), ...courseLines]
+      .filter(Boolean)
+      .join(' | ');
+    rows.push(
+      `<div><strong>${rows.length + 1}. Cursos e Serviços Contratados neste Aditivo:</strong> ${escapeHtml(combinedServices)}</div>`
+    );
+  }
+
+  const rulesHtml = escapeHtml(addendum.newRulesAndClauses || '').replace(/\n/g, '<br/>');
+
+  return `<div data-contract-addendum="true" class="border border-slate-400 bg-white text-[11px] text-slate-900">
+  <div class="bg-slate-900 text-white px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+    <span class="font-extrabold uppercase tracking-wide text-xs">${escapeHtml(addendum.title || `TERMO ADITIVO Nº ${addendum.addendumNumber}`)}</span>
+    <span class="font-mono text-[10.5px] text-indigo-200 tabular-nums">Ref. Contrato ${escapeHtml(contract.contractNumber)} • Vigência: ${escapeHtml(formatDateBRL(addendum.effectiveDate) || addendum.effectiveDate)}</span>
+  </div>
+  <div class="p-3 space-y-2.5 leading-relaxed">
+    <div class="bg-slate-50 border border-slate-200 p-2.5 rounded text-[10.5px]">
+      <strong>PARTES SIGNATÁRIAS:</strong> De um lado, <strong>${escapeHtml(schoolName)}</strong> (CNPJ ${escapeHtml(schoolInfo.cnpj)}), denominada CONTRATADA; e de outro, <strong>${escapeHtml(contratanteName)}</strong> (CPF/CNPJ <span class="font-mono tabular-nums">${escapeHtml(contratanteCpf)}</span>), responsável legal/contratante pelo aluno <strong>${escapeHtml(contract.studentName)}</strong>, denominada CONTRATANTE.
+    </div>
+    <p class="text-slate-800">
+      <strong>FINALIDADE (${escapeHtml(addendum.reason)}):</strong> As partes resolvem firmar o presente Termo Aditivo ao Contrato Educacional nº <strong class="font-mono">${escapeHtml(contract.contractNumber)}</strong>, preservando-se integralmente todas as cláusulas e assinaturas originais não conflitantes, passando a vigorar o novo acordo abaixo pactuado:
+    </p>
+    ${rows.length > 0 ? `<div class="space-y-1.5 border border-slate-200 bg-slate-50/70 p-2.5 rounded">${rows.join('')}</div>` : ''}
+    ${
+      rulesHtml
+        ? `<div class="border border-slate-300 p-2.5 rounded bg-white"><div class="font-bold uppercase text-[10px] text-slate-700 mb-1">Cláusulas e Novas Regras do Aditivo</div><div>${rulesHtml}</div></div>`
+        : ''
+    }
+    ${
+      addendum.notes?.trim()
+        ? `<div class="text-[10.5px] text-slate-600"><strong>Observações:</strong> ${escapeHtml(addendum.notes)}</div>`
+        : ''
+    }
+    <p class="text-[10px] text-slate-600 border-t border-slate-200 pt-2">
+      Ratificam-se integralmente o contrato principal e suas assinaturas originais, aplicando-se as disposições deste Termo Aditivo exclusivamente aos itens aqui ajustados a partir de <span class="font-mono font-bold tabular-nums">${escapeHtml(formatDateBRL(addendum.effectiveDate) || addendum.effectiveDate)}</span>.
+    </p>
+  </div>
+</div>`;
+}
+
 

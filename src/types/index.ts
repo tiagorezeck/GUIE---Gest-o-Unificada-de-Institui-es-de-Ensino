@@ -37,6 +37,8 @@ export interface StudentCourseEnrollment {
   scheduleTime?: string;
   room?: string;
   durationMonths?: number;
+  baseMonthlyFee?: number;
+  discountPercent?: number;
   monthlyFee?: number;
   totalCourseAmount?: number;
   startDate?: string;
@@ -125,7 +127,13 @@ export interface Student {
   enrollmentDueDate?: string;
   enrollmentPaymentStatus?: 'Pago' | 'Agendado';
   enrollmentPaidDate?: string;
+  baseMonthlyFee?: number;
+  discountPercent?: number;
+  discountReason?: string;
   monthlyFee: number;
+  packageId?: string;
+  packageName?: string;
+  packageDurationMonths?: number;
   dueDay: number;
   status: 'Ativo' | 'Suspenso' | 'Inativo' | 'Trancado' | 'Concluído' | 'Cancelado';
   photoUrl?: string;
@@ -186,6 +194,29 @@ export interface Course {
   description: string;
   modules?: string[];
   rooms?: string[];
+}
+
+export type PackageDurationMode = 'sum' | 'custom';
+
+export interface CoursePackageItem {
+  courseId: string;
+  courseName: string;
+  durationMonths: number;
+  monthlyFee: number;
+}
+
+export interface CoursePackage {
+  id: string;
+  name: string;
+  description?: string;
+  items: CoursePackageItem[];
+  deliveryMode: CourseStudyMode;
+  durationMode: PackageDurationMode;
+  customDurationMonths?: number;
+  monthlyFee: number;
+  active?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Teacher {
@@ -519,6 +550,48 @@ export interface GuieSignAuditEntry {
   updatedAt: string;
 }
 
+export type ContractAddendumReason =
+  | 'Prorrogação de Prazo'
+  | 'Ajuste de Valores e Parcelas'
+  | 'Inclusão de Cursos ou Serviços'
+  | 'Alteração de Forma de Pagamento'
+  | 'Novas Regras / Acordo Específico';
+
+export interface ContractAddendum {
+  id: string;
+  contractId: string;
+  addendumNumber: string;
+  sequence: number;
+  title: string;
+  reason: ContractAddendumReason;
+  effectiveDate: string;
+  previousEndDate?: string;
+  newEndDate?: string;
+  additionalMonths?: number;
+  previousTotalAmount?: number;
+  newTotalAmount?: number;
+  additionalInstallments?: number;
+  newInstallmentValue?: number;
+  previousPaymentMethod?: string;
+  newPaymentMethod?: string;
+  previousDueDay?: number;
+  newDueDay?: number;
+  addedOrAdjustedServices?: string;
+  newCourses?: StudentCourseEnrollment[];
+  newRulesAndClauses: string;
+  notes?: string;
+  renderedHtml: string;
+  status: 'Pendente' | 'Assinado' | 'Cancelado';
+  clientSignatureDataUrl?: string;
+  clientSignedAt?: string;
+  clientSignedByName?: string;
+  schoolSignatureDataUrl?: string;
+  schoolSignedAt?: string;
+  schoolSignedByName?: string;
+  createdAt: string;
+  createdBy: string;
+}
+
 export interface Contract {
   id: string;
   contractNumber: string;
@@ -529,6 +602,8 @@ export interface Contract {
   responsibleCpf?: string;
   courseName: string;
   className: string;
+  packageId?: string;
+  packageName?: string;
   contractedCourses?: StudentCourseEnrollment[];
   courseDeliveryMode?: 'simultaneo' | 'sequencial' | 'misto';
   sellerName?: string;
@@ -537,6 +612,10 @@ export interface Contract {
   sellerSignatureDataUrl?: string;
   schoolRepresentativeName?: string;
   totalAmount: number;
+  originalInstallmentValue?: number;
+  discountPercent?: number;
+  discountAmount?: number;
+  discountReason?: string;
   enrollmentFee?: number;
   enrollmentDueDate?: string;
   enrollmentPaymentStatus?: 'Pago' | 'Agendado';
@@ -579,6 +658,7 @@ export interface Contract {
   hashValidation?: string;
   classScheduleOverride?: string;
   notes?: string;
+  addendums?: ContractAddendum[];
   canceledAt?: string;
   cancellationReason?: string;
   canceledBy?: string;
