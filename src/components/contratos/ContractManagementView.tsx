@@ -997,6 +997,7 @@ export const ContractManagementView: React.FC = () => {
           templates={templatesList.length > 0 ? templatesList : [activeTemplate]}
           representatives={store.schoolRepresentatives || []}
           colaboradores={store.colaboradores || []}
+          userAccounts={store.userAccounts || []}
           defaultWitnesses={store.defaultWitnesses || []}
           initialTemplateId={preSelectedTemplateId}
           editingContract={editingContract}

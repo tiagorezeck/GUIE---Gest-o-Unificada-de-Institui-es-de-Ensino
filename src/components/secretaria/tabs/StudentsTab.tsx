@@ -26,6 +26,7 @@ import { toast } from 'sonner';
 import { formatShortScheduleDays, sortClassesByWeekday } from '../../../utils/classSorting';
 import { ConfirmDialog } from '../../shared/ConfirmDialog';
 import { formatDateBRL, getEnrollmentFeeStatusInfo } from '../../../utils/contractEngine';
+import { getActiveClassEnrollments, summarizeContractedCourses } from '../../../utils/staffHelpers';
 import {
   detectSequenceFromExisting,
   formatSequentialNumber,
@@ -167,8 +168,11 @@ export const StudentsTab: React.FC<Props> = ({
       matchesStatus = student.status === statusFilter;
     }
 
+    const activeEnrollments = getActiveClassEnrollments(student, classes);
     const matchesClass =
-      classFilter === 'all' || student.classId === classFilter;
+      classFilter === 'all' ||
+      student.classId === classFilter ||
+      activeEnrollments.some((ec) => ec.classId === classFilter);
 
     return matchesSearch && matchesStatus && matchesClass;
   });
@@ -359,12 +363,33 @@ export const StudentsTab: React.FC<Props> = ({
                       </td>
 
                       <td className="p-3.5">
-                        <p className="font-semibold text-slate-900">
-                          {student.className}
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          {student.courseName}
-                        </p>
+                        {student.enrolledCourses && student.enrolledCourses.length > 1 ? (
+                          (() => {
+                            const sum = summarizeContractedCourses(student.enrolledCourses);
+                            return (
+                              <div className="space-y-0.5">
+                                <p className="font-semibold text-slate-900">
+                                  {sum.combinedActiveClassNames || student.className}
+                                </p>
+                                <p className="text-[11px] text-slate-500">
+                                  {sum.combinedCourseNames || student.courseName}
+                                </p>
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
+                                  {student.enrolledCourses.length} cursos ({sum.deliveryMode === 'sequencial' ? 'Sequencial' : 'Simultâneo'})
+                                </span>
+                              </div>
+                            );
+                          })()
+                        ) : (
+                          <>
+                            <p className="font-semibold text-slate-900">
+                              {student.className}
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              {student.courseName}
+                            </p>
+                          </>
+                        )}
                       </td>
 
                       <td className="p-3.5">

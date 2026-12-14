@@ -1,5 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Student, ClassItem, Course, Contract, SchoolInfo, Billet } from '../../types';
+import {
+  Student,
+  ClassItem,
+  Course,
+  Contract,
+  SchoolInfo,
+  Billet,
+  Colaborador,
+  UserAccount,
+  SchoolRepresentative,
+  StudentCourseEnrollment,
+  CourseStudyMode,
+} from '../../types';
 import {
   X,
   Save,
@@ -27,6 +39,8 @@ import {
   AlertTriangle,
   Clock,
   Award,
+  Trash2,
+  ArrowRightCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { StudentPhotoModal } from '../estudante/StudentPhotoModal';
@@ -47,10 +61,20 @@ import { fetchAddressByCep } from '../../utils/cep';
 import {
   calculateInstallmentEndDate,
   calculateInstallmentScheduleDates,
+  formatBRL,
   formatDateBRL,
   getCertificateReleaseStatus,
   getEnrollmentFeeStatusInfo,
 } from '../../utils/contractEngine';
+import {
+  getEligibleConsultores,
+  getEligibleSchoolRepresentatives,
+  isGenericSellerPlaceholder,
+  isStudentSelfResponsible,
+  normalizeCourseEnrollmentStatuses,
+  resolveStudentEnrolledCourses,
+  summarizeContractedCourses,
+} from '../../utils/staffHelpers';
 
 const WEEKDAYS_OPTIONS = [
   'Segunda',
@@ -69,6 +93,9 @@ interface Props {
   contracts?: Contract[];
   billets?: Billet[];
   schoolInfo?: SchoolInfo;
+  colaboradores?: Colaborador[];
+  userAccounts?: UserAccount[];
+  representatives?: SchoolRepresentative[];
   onClose: () => void;
   onSave: (id: string, updates: Partial<Student>) => void;
   onUpdateClass?: (classId: string, updates: Partial<ClassItem>) => void;
@@ -89,6 +116,10 @@ export const EditStudentModal: React.FC<Props> = ({
   courses = [],
   contracts = [],
   billets = [],
+  schoolInfo,
+  colaboradores = [],
+  userAccounts = [],
+  representatives = [],
   onClose,
   onSave,
   onUpdateClass,
@@ -130,32 +161,50 @@ export const EditStudentModal: React.FC<Props> = ({
   const lastFetchedCepRef = useRef<string>('');
   const numberInputRef = useRef<HTMLInputElement>(null);
 
-  // --- Responsáveis ---
-  const [parentName, setParentName] = useState(student.parent?.name || '');
-  const [parentCpf, setParentCpf] = useState(maskCpfOrCnpj(student.parent?.cpf || ''));
-  const [parentBirthDate, setParentBirthDate] = useState(student.parent?.birthDate || '');
+  const initialSelfResp = isStudentSelfResponsible(student.parent, student);
+  const [isSelfResponsible, setIsSelfResponsible] = useState<boolean>(initialSelfResp);
+  const [parentName, setParentName] = useState(
+    initialSelfResp ? student.name || '' : student.parent?.name || ''
+  );
+  const [parentCpf, setParentCpf] = useState(
+    maskCpfOrCnpj(initialSelfResp ? student.cpf || '' : student.parent?.cpf || '')
+  );
+  const [parentBirthDate, setParentBirthDate] = useState(
+    initialSelfResp ? student.birthDate || '' : student.parent?.birthDate || ''
+  );
   const [parentRelationship, setParentRelationship] = useState(
-    student.parent?.relationship || 'Mãe'
+    initialSelfResp ? 'Próprio' : student.parent?.relationship || 'Mãe'
   );
-  const [parentPhone, setParentPhone] = useState(maskPhone(student.parent?.phone || ''));
-  const [parentEmail, setParentEmail] = useState(normalizeEmail(student.parent?.email || ''));
+  const [parentPhone, setParentPhone] = useState(
+    maskPhone(initialSelfResp ? student.phone || '' : student.parent?.phone || '')
+  );
+  const [parentEmail, setParentEmail] = useState(
+    normalizeEmail(initialSelfResp ? student.email || '' : student.parent?.email || '')
+  );
   const [isFinancialResponsible, setIsFinancialResponsible] = useState(
-    Boolean(student.parent?.isFinancialResponsible)
-  );
-  const [isSelfResponsible, setIsSelfResponsible] = useState(
-    !student.parent?.isFinancialResponsible ||
-      student.parent?.relationship === 'Próprio'
+    !initialSelfResp && Boolean(student.parent?.isFinancialResponsible)
   );
 
-  // --- Turma, Curso & Horários ---
+  // --- Turma, Cursos (Simultâneos / Sequenciais) & Horários ---
+  const [enrolledCourses, setEnrolledCourses] = useState<StudentCourseEnrollment[]>(() =>
+    resolveStudentEnrolledCourses(student, classes, courses)
+  );
+  const [showAddCoursePanel, setShowAddCoursePanel] = useState(false);
+  const [draftCourseName, setDraftCourseName] = useState('');
+  const [draftClassId, setDraftClassId] = useState('');
+  const [draftInitialModule, setDraftInitialModule] = useState('');
+  const [draftMode, setDraftMode] = useState<CourseStudyMode>('simultaneo');
+  const [draftDurationMonths, setDraftDurationMonths] = useState<number>(12);
+  const [draftMonthlyFee, setDraftMonthlyFee] = useState<number>(0);
+
   const [classId, setClassId] = useState(student.classId || '');
   const [individualCourseName, setIndividualCourseName] = useState(
     student.individualCourseName || student.courseName || ''
   );
   const [currentModule, setCurrentModule] = useState(student.currentModule || '');
-  const [customCourseMode, setCustomCourseMode] = useState(false);
   const [showAddModuleBox, setShowAddModuleBox] = useState(false);
   const [newModuleName, setNewModuleName] = useState('');
+  const [addModuleTargetCourse, setAddModuleTargetCourse] = useState<string>('');
 
   const initialClassObj = useMemo(
     () => classes.find((c) => c.id === student.classId),
@@ -244,15 +293,45 @@ export const EditStudentModal: React.FC<Props> = ({
     [enrollmentPaymentStatus, enrollmentDueDate, enrollmentDate, studentBillets]
   );
 
+  const eligibleConsultores = useMemo(
+    () =>
+      getEligibleConsultores({
+        colaboradores,
+        userAccounts,
+        representatives,
+        schoolInfo,
+      }),
+    [colaboradores, userAccounts, representatives, schoolInfo]
+  );
+
+  const repPool = useMemo(
+    () =>
+      getEligibleSchoolRepresentatives({
+        colaboradores,
+        userAccounts,
+        representatives,
+        schoolInfo,
+      }),
+    [colaboradores, userAccounts, representatives, schoolInfo]
+  );
+
   const [ctrNumber, setCtrNumber] = useState(selectedContract?.contractNumber || '');
   const [ctrStatus, setCtrStatus] = useState<Contract['status']>(
     selectedContract?.status || 'Pendente'
   );
   const [ctrResponsibleName, setCtrResponsibleName] = useState(
-    selectedContract?.responsibleName || ''
+    selectedContract?.responsibleName ||
+      (initialSelfResp ? student.name : student.parent?.name) ||
+      student.name ||
+      ''
   );
   const [ctrResponsibleCpf, setCtrResponsibleCpf] = useState(
-    maskCpfOrCnpj(selectedContract?.responsibleCpf || '')
+    maskCpfOrCnpj(
+      selectedContract?.responsibleCpf ||
+        (initialSelfResp ? student.cpf : student.parent?.cpf) ||
+        student.cpf ||
+        ''
+    )
   );
   const [ctrStartDate, setCtrStartDate] = useState(
     (selectedContract?.entryPaymentDate || selectedContract?.startDate || '').split('T')[0] || ''
@@ -297,9 +376,11 @@ export const EditStudentModal: React.FC<Props> = ({
   const [ctrMaterialInstallments, setCtrMaterialInstallments] = useState<number>(
     Number(selectedContract?.materialInstallments ?? 0)
   );
-  const [ctrSellerName, setCtrSellerName] = useState(selectedContract?.sellerName || '');
+  const [ctrSellerName, setCtrSellerName] = useState(() =>
+    isGenericSellerPlaceholder(selectedContract?.sellerName) ? '' : selectedContract?.sellerName || ''
+  );
   const [ctrSchoolRepName, setCtrSchoolRepName] = useState(
-    selectedContract?.schoolRepresentativeName || ''
+    selectedContract?.schoolRepresentativeName || repPool.defaultName || ''
   );
   const [ctrNotes, setCtrNotes] = useState(selectedContract?.notes || '');
 
@@ -327,6 +408,34 @@ export const EditStudentModal: React.FC<Props> = ({
     [student.id, billets, selectedContract]
   );
 
+  // Propaga dados do aluno automaticamente quando "Próprio responsável (+18)" está marcado
+  useEffect(() => {
+    if (isSelfResponsible) {
+      setParentName(name.trim());
+      setParentCpf(maskCpfOrCnpj(cpf));
+      setParentBirthDate(birthDate);
+      setParentRelationship('Próprio');
+      setParentPhone(maskPhone(phone));
+      setParentEmail(normalizeEmail(email));
+      setIsFinancialResponsible(false);
+    }
+  }, [isSelfResponsible, name, cpf, birthDate, phone, email]);
+
+  // Mantém Contratante do contrato sincronizado com a Ficha (responsável ou aluno +18)
+  useEffect(() => {
+    if (isContractImmutable) return;
+    if (isSelfResponsible) {
+      setCtrResponsibleName(name.trim());
+      setCtrResponsibleCpf(maskCpfOrCnpj(cpf));
+    } else if (isFinancialResponsible && parentName.trim()) {
+      setCtrResponsibleName(parentName.trim());
+      setCtrResponsibleCpf(maskCpfOrCnpj(parentCpf || cpf));
+    } else {
+      setCtrResponsibleName(name.trim());
+      setCtrResponsibleCpf(maskCpfOrCnpj(cpf));
+    }
+  }, [isContractImmutable, isSelfResponsible, isFinancialResponsible, name, cpf, parentName, parentCpf]);
+
   // Sincroniza campos quando o usuário troca de contrato no seletor
   useEffect(() => {
     if (!selectedContract) return;
@@ -340,8 +449,17 @@ export const EditStudentModal: React.FC<Props> = ({
 
     setCtrNumber(selectedContract.contractNumber || '');
     setCtrStatus(selectedContract.status || 'Pendente');
-    setCtrResponsibleName(selectedContract.responsibleName || '');
-    setCtrResponsibleCpf(maskCpfOrCnpj(selectedContract.responsibleCpf || ''));
+    setCtrResponsibleName(
+      selectedContract.responsibleName ||
+        (isSelfResponsible ? name.trim() : parentName.trim()) ||
+        name.trim()
+    );
+    setCtrResponsibleCpf(
+      maskCpfOrCnpj(
+        selectedContract.responsibleCpf ||
+          (isSelfResponsible ? cpf : parentCpf || cpf)
+      )
+    );
     setCtrStartDate(nextStart);
     setCtrEndDate(nextEnd);
     setEnrollmentFee(Number(selectedContract.enrollmentFee ?? student.enrollmentFee ?? 0));
@@ -363,8 +481,10 @@ export const EditStudentModal: React.FC<Props> = ({
     setCtrWorkbooksCount(Number(selectedContract.workbooksCount ?? 4));
     setCtrMaterialPaymentMethod(selectedContract.materialPaymentMethod || 'Isento');
     setCtrMaterialInstallments(Number(selectedContract.materialInstallments ?? 0));
-    setCtrSellerName(selectedContract.sellerName || '');
-    setCtrSchoolRepName(selectedContract.schoolRepresentativeName || '');
+    setCtrSellerName(
+      isGenericSellerPlaceholder(selectedContract.sellerName) ? '' : selectedContract.sellerName || ''
+    );
+    setCtrSchoolRepName(selectedContract.schoolRepresentativeName || repPool.defaultName || '');
     setCtrNotes(selectedContract.notes || '');
   }, [selectedContract?.id]);
 
@@ -377,7 +497,56 @@ export const EditStudentModal: React.FC<Props> = ({
     [classes, classId]
   );
 
-  // Atualiza horários padrão mostrados se não estiver em modo personalizado ao trocar de turma
+  const courseSummary = useMemo(
+    () => summarizeContractedCourses(enrolledCourses),
+    [enrolledCourses]
+  );
+
+  const syncPrimaryFieldsFromEnrolledList = (list: StudentCourseEnrollment[]) => {
+    const primary =
+      list.find((ec) => ec.status === 'Em andamento' && ec.isPrimary) ||
+      list.find((ec) => ec.status === 'Em andamento') ||
+      list[0];
+    if (!primary) return;
+    if (primary.classId) setClassId(primary.classId);
+    if (primary.courseName) setIndividualCourseName(primary.courseName);
+    setCurrentModule(primary.currentModule || primary.initialModule || '');
+    if (primary.scheduleDays) setScheduleDays(primary.scheduleDays);
+    if (primary.scheduleTime !== undefined) setScheduleTime(primary.scheduleTime || '');
+    if (primary.room !== undefined) setScheduleRoom(primary.room || '');
+  };
+
+  const syncContractTotalsFromCourseList = (list: StudentCourseEnrollment[]) => {
+    const summary = summarizeContractedCourses(list);
+    if (isContractImmutable) return;
+    if (list.length > 0) {
+      const nextMonths = Math.max(1, summary.totalDurationMonths);
+      const nextEqFee = summary.equivalentMonthlyFee || monthlyFee;
+      const nextTotal = Number((Number(enrollmentFee || 0) + summary.totalTuitionAmount).toFixed(2));
+      setCtrInstallments(nextMonths);
+      setCtrInstallmentValue(nextEqFee);
+      setMonthlyFee(nextEqFee);
+      setCtrTotalAmount(nextTotal);
+      const computedEnd = calculateInstallmentEndDate(
+        ctrEntryPaymentDate || ctrStartDate || enrollmentDate,
+        nextMonths
+      );
+      if (computedEnd) setCtrEndDate(computedEnd);
+    }
+  };
+
+  const applyEnrolledCourseUpdate = (
+    nextList: StudentCourseEnrollment[],
+    recalcContract = false
+  ) => {
+    const normalized = normalizeCourseEnrollmentStatuses(nextList);
+    setEnrolledCourses(normalized);
+    syncPrimaryFieldsFromEnrolledList(normalized);
+    if (recalcContract) {
+      syncContractTotalsFromCourseList(normalized);
+    }
+  };
+
   const handleSelectClass = (newClassId: string) => {
     setClassId(newClassId);
     const nextCls = classes.find((c) => c.id === newClassId);
@@ -385,6 +554,31 @@ export const EditStudentModal: React.FC<Props> = ({
       setScheduleDays(nextCls.scheduleDays || []);
       setScheduleTime(nextCls.scheduleTime || '');
       setScheduleRoom(nextCls.room || '');
+    }
+    if (enrolledCourses.length > 0) {
+      const primaryIdx = enrolledCourses.findIndex(
+        (ec) => ec.status === 'Em andamento' && ec.isPrimary
+      );
+      const fallbackIdx =
+        primaryIdx >= 0
+          ? primaryIdx
+          : Math.max(
+              0,
+              enrolledCourses.findIndex((ec) => ec.status === 'Em andamento')
+            );
+      const nextList = enrolledCourses.map((item, idx) =>
+        idx === fallbackIdx
+          ? {
+              ...item,
+              classId: newClassId,
+              className: nextCls?.name || item.className,
+              scheduleDays: !useCustomSchedule && nextCls ? nextCls.scheduleDays : item.scheduleDays,
+              scheduleTime: !useCustomSchedule && nextCls ? nextCls.scheduleTime : item.scheduleTime,
+              room: !useCustomSchedule && nextCls ? nextCls.room : item.room,
+            }
+          : item
+      );
+      setEnrolledCourses(normalizeCourseEnrollmentStatuses(nextList));
     }
   };
 
@@ -418,28 +612,154 @@ export const EditStudentModal: React.FC<Props> = ({
     return undefined;
   }, [courses, effectiveCourseName, selectedClass]);
 
-  const courseModules = useMemo(() => {
-    const raw = matchedCourse?.modules || [];
-    const seen = new Set<string>();
-    const list: string[] = [];
-    raw.forEach((m) => {
-      const clean = String(m || '').trim();
-      if (clean && !seen.has(clean.toLowerCase())) {
-        seen.add(clean.toLowerCase());
-        list.push(clean);
-      }
+  const draftMatchedCourse = useMemo(() => {
+    const clean = draftCourseName.trim().toLowerCase();
+    if (!clean) return undefined;
+    return courses.find((c) => (c.name || '').trim().toLowerCase() === clean);
+  }, [courses, draftCourseName]);
+
+  const handleOpenAddCoursePanel = () => {
+    const firstCourse = courses[0];
+    const defaultClass = classes[0];
+    const seedCourse = firstCourse?.name || defaultClass?.courseName || '';
+    const matchingClass =
+      classes.find((c) => c.courseName?.toLowerCase() === seedCourse.toLowerCase()) ||
+      defaultClass;
+    const matchedC = courses.find(
+      (cr) => cr.name?.toLowerCase() === (matchingClass?.courseName || seedCourse).toLowerCase()
+    );
+    setDraftCourseName(matchingClass?.courseName || seedCourse);
+    setDraftClassId(matchingClass?.id || '');
+    setDraftInitialModule(matchedC?.modules?.[0] || '');
+    setDraftDurationMonths(Math.max(1, Number(matchedC?.durationMonths || 12)));
+    setDraftMonthlyFee(Number(matchedC?.monthlyFee ?? monthlyFee ?? 0));
+    setDraftMode(
+      enrolledCourses.some((ec) => ec.mode === 'sequencial') ? 'sequencial' : 'simultaneo'
+    );
+    setShowAddCoursePanel((prev) => !prev);
+  };
+
+  const handleAddCourseToStudent = () => {
+    const chosenClass = classes.find((c) => c.id === draftClassId);
+    const chosenCourseName = (draftCourseName || chosenClass?.courseName || '').trim();
+    if (!chosenCourseName) {
+      toast.error('Selecione o curso para adicionar.');
+      return;
+    }
+    const matchedC = courses.find(
+      (cr) => (cr.name || '').trim().toLowerCase() === chosenCourseName.toLowerCase()
+    );
+    const durMonths = Math.max(1, Number(draftDurationMonths || matchedC?.durationMonths || 12));
+    const mFee = Math.max(0, Number(draftMonthlyFee ?? matchedC?.monthlyFee ?? 0));
+    const newItem: StudentCourseEnrollment = {
+      id: `enr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      courseId: matchedC?.id || chosenClass?.courseId,
+      courseName: chosenCourseName,
+      classId: chosenClass?.id || undefined,
+      className: chosenClass?.name || undefined,
+      initialModule: draftInitialModule.trim() || undefined,
+      currentModule: draftInitialModule.trim() || undefined,
+      mode: draftMode,
+      sequenceOrder: enrolledCourses.length + 1,
+      status: draftMode === 'sequencial' && enrolledCourses.some((c) => c.status === 'Em andamento' && c.mode === 'sequencial')
+        ? 'Aguardando'
+        : 'Em andamento',
+      scheduleDays: chosenClass?.scheduleDays || [],
+      scheduleTime: chosenClass?.scheduleTime || '',
+      room: chosenClass?.room || '',
+      durationMonths: durMonths,
+      monthlyFee: mFee,
+      totalCourseAmount: Number((durMonths * mFee).toFixed(2)),
+      isPrimary: enrolledCourses.length === 0,
+    };
+
+    const nextList = [...enrolledCourses, newItem];
+    applyEnrolledCourseUpdate(nextList, true);
+    setShowAddCoursePanel(false);
+    toast.success(`Curso "${chosenCourseName}" adicionado (${draftMode === 'sequencial' ? 'Sequencial' : 'Simultâneo'})!`);
+  };
+
+  const handleUpdateCourseItem = (
+    itemId: string,
+    patch: Partial<StudentCourseEnrollment>,
+    recalcContract = false
+  ) => {
+    const nextList = enrolledCourses.map((ec) => {
+      if (ec.id !== itemId) return ec;
+      const merged = { ...ec, ...patch };
+      const months = Math.max(1, Number(merged.durationMonths || 12));
+      const fee = Math.max(0, Number(merged.monthlyFee || 0));
+      merged.totalCourseAmount = Number((months * fee).toFixed(2));
+      return merged;
     });
-    return list;
-  }, [matchedCourse]);
+    applyEnrolledCourseUpdate(nextList, recalcContract);
+  };
 
-  const isCurrentModuleRegistered = useMemo(() => {
-    const clean = currentModule.trim().toLowerCase();
-    if (!clean) return true;
-    return courseModules.some((m) => m.toLowerCase() === clean);
-  }, [currentModule, courseModules]);
+  const handleRemoveCourseItem = (itemId: string) => {
+    if (enrolledCourses.length <= 1) {
+      toast.warning('O aluno precisa manter ao menos 1 curso vinculado.');
+      return;
+    }
+    const filtered = enrolledCourses.filter((ec) => ec.id !== itemId);
+    if (!filtered.some((ec) => ec.isPrimary)) {
+      filtered[0] = { ...filtered[0], isPrimary: true };
+    }
+    applyEnrolledCourseUpdate(filtered, true);
+  };
 
-  const handleQuickAddModule = (moduleToAdd?: string) => {
-    const targetCourse = matchedCourse?.name || effectiveCourseName;
+  const handleSetAllCoursesMode = (mode: CourseStudyMode) => {
+    const nextList = enrolledCourses.map((ec, idx) => ({
+      ...ec,
+      mode,
+      status:
+        ec.status === 'Concluído'
+          ? ('Concluído' as const)
+          : mode === 'simultaneo'
+          ? ('Em andamento' as const)
+          : idx === 0
+          ? ('Em andamento' as const)
+          : ('Aguardando' as const),
+    }));
+    applyEnrolledCourseUpdate(nextList, true);
+    toast.info(
+      mode === 'simultaneo'
+        ? 'Modo alterado para Simultâneo: todas as turmas ficam ativas ao mesmo tempo.'
+        : 'Modo alterado para Sequencial: apenas a turma vigente fica ativa por vez.'
+    );
+  };
+
+  const handleAdvanceSequentialCourse = (currentActiveId: string) => {
+    let activatedNext = false;
+    const nextList = enrolledCourses.map((ec) => {
+      if (ec.id === currentActiveId) {
+        return { ...ec, status: 'Concluído' as const, isPrimary: false };
+      }
+      if (!activatedNext && ec.status === 'Aguardando') {
+        activatedNext = true;
+        return { ...ec, status: 'Em andamento' as const, isPrimary: true };
+      }
+      return ec;
+    });
+    applyEnrolledCourseUpdate(nextList, false);
+    toast.success('Turma vigente concluída e próxima turma sequencial ativada!');
+  };
+
+  const handleActivateSequentialCourse = (targetId: string) => {
+    const nextList = enrolledCourses.map((ec) => {
+      if (ec.id === targetId) {
+        return { ...ec, status: 'Em andamento' as const, isPrimary: true };
+      }
+      if (ec.mode === 'sequencial' && ec.status === 'Em andamento') {
+        return { ...ec, status: 'Aguardando' as const, isPrimary: false };
+      }
+      return ec;
+    });
+    applyEnrolledCourseUpdate(nextList, false);
+    toast.success('Turma vigente alterada!');
+  };
+
+  const handleQuickAddModule = (moduleToAdd?: string, targetCourseOverride?: string) => {
+    const targetCourse = targetCourseOverride || addModuleTargetCourse || matchedCourse?.name || effectiveCourseName;
     if (!targetCourse) {
       toast.error('Selecione ou informe primeiro o curso do aluno para cadastrar o módulo.');
       return;
@@ -450,13 +770,21 @@ export const EditStudentModal: React.FC<Props> = ({
       return;
     }
     if (onAddModuleToCourse) {
-      const res = onAddModuleToCourse(matchedCourse?.id || targetCourse, cleanMod);
+      const targetCourseObj = courses.find(
+        (c) => c.name.trim().toLowerCase() === targetCourse.trim().toLowerCase()
+      );
+      const res = onAddModuleToCourse(targetCourseObj?.id || targetCourse, cleanMod);
       if (res) {
-        if (!individualCourseName.trim()) {
+        if (!addModuleTargetCourse && !individualCourseName.trim()) {
           setIndividualCourseName(res.course.name);
         }
-        setCurrentModule(cleanMod);
+        if (addModuleTargetCourse) {
+          setDraftInitialModule(cleanMod);
+        } else {
+          setCurrentModule(cleanMod);
+        }
         setNewModuleName('');
+        setAddModuleTargetCourse('');
         setShowAddModuleBox(false);
         if (res.added) {
           toast.success(
@@ -471,6 +799,7 @@ export const EditStudentModal: React.FC<Props> = ({
     } else {
       setCurrentModule(cleanMod);
       setNewModuleName('');
+      setAddModuleTargetCourse('');
       setShowAddModuleBox(false);
     }
   };
@@ -542,32 +871,23 @@ export const EditStudentModal: React.FC<Props> = ({
     setIsSelfResponsible(checked);
     if (checked) {
       setIsFinancialResponsible(false);
-      setParentName(`${name.trim() || student.name} (Próprio)`);
-      setParentCpf(cpf);
+      setParentName(name.trim() || student.name);
+      setParentCpf(maskCpfOrCnpj(cpf));
       setParentBirthDate(birthDate);
       setParentRelationship('Próprio');
-      setParentPhone(phone);
-      setParentEmail(email);
+      setParentPhone(maskPhone(phone));
+      setParentEmail(normalizeEmail(email));
     } else {
       setIsFinancialResponsible(true);
       if (parentRelationship === 'Próprio') setParentRelationship('Mãe');
+      if (parentName.trim().toLowerCase() === name.trim().toLowerCase()) {
+        setParentName('');
+        setParentCpf('');
+        setParentBirthDate('');
+        setParentPhone('');
+        setParentEmail('');
+      }
     }
-  };
-
-  const toggleScheduleDay = (day: string) => {
-    setUseCustomSchedule(true);
-    setScheduleDays((prev) =>
-      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
-    );
-  };
-
-  const handleRestoreClassSchedule = () => {
-    setUseCustomSchedule(false);
-    setAlsoUpdateClassSchedule(false);
-    setScheduleDays(selectedClass?.scheduleDays || []);
-    setScheduleTime(selectedClass?.scheduleTime || '');
-    setScheduleRoom(selectedClass?.room || '');
-    toast.info('Horário restaurado para o padrão da turma selecionada.');
   };
 
   const handleRecalcContractTotal = () => {
@@ -591,9 +911,69 @@ export const EditStudentModal: React.FC<Props> = ({
     }
   };
 
+  const buildFinalEnrolledCourses = (): StudentCourseEnrollment[] => {
+    if (enrolledCourses.length > 0) {
+      return normalizeCourseEnrollmentStatuses(enrolledCourses);
+    }
+    const chosenCourseName =
+      individualCourseName.trim() || (selectedClass ? selectedClass.courseName : student.courseName);
+    const durMonths = Math.max(1, Number(matchedCourse?.durationMonths || 12));
+    return [
+      {
+        id: `enr-${student.id}-1`,
+        courseId: selectedClass?.courseId || matchedCourse?.id || student.courseId,
+        courseName: chosenCourseName,
+        classId,
+        className: selectedClass?.name || student.className,
+        initialModule: currentModule.trim() || undefined,
+        currentModule: currentModule.trim() || undefined,
+        mode: 'simultaneo',
+        sequenceOrder: 1,
+        status: status === 'Concluído' ? 'Concluído' : 'Em andamento',
+        scheduleDays: WEEKDAYS_OPTIONS.filter((d) => scheduleDays.includes(d)),
+        scheduleTime: scheduleTime.trim(),
+        room: scheduleRoom.trim(),
+        durationMonths: durMonths,
+        monthlyFee: Number(monthlyFee || 0),
+        totalCourseAmount: Number((durMonths * Number(monthlyFee || 0)).toFixed(2)),
+        isPrimary: true,
+      },
+    ];
+  };
+
   const handleCreateContractNow = () => {
     if (!onCreateContractForStudent) return;
     const effectiveDue = Math.max(1, Math.min(31, Number(dueDay || 10)));
+    const finalCourses = buildFinalEnrolledCourses();
+    const summary = summarizeContractedCourses(finalCourses);
+    const primary =
+      finalCourses.find((ec) => ec.status === 'Em andamento' && ec.isPrimary) ||
+      finalCourses.find((ec) => ec.status === 'Em andamento') ||
+      finalCourses[0];
+    const primaryClass = classes.find((c) => c.id === (primary?.classId || classId));
+
+    const effectiveParent = isSelfResponsible
+      ? {
+          name: name.trim() || student.name,
+          cpf: maskCPF(cpf) || student.cpf,
+          birthDate: birthDate || undefined,
+          relationship: 'Próprio',
+          phone: maskPhone(phone),
+          email: normalizeEmail(email),
+          isFinancialResponsible: false,
+          isSelfResponsible: true,
+        }
+      : {
+          name: parentName.trim() || name.trim(),
+          cpf: parentCpf.trim() || cpf.trim(),
+          birthDate: parentBirthDate || undefined,
+          relationship: parentRelationship,
+          phone: maskPhone(parentPhone) || maskPhone(phone),
+          email: normalizeEmail(parentEmail) || normalizeEmail(email),
+          isFinancialResponsible,
+          isSelfResponsible: false,
+        };
+
     const draftStudent: Student = {
       ...student,
       name: name.trim() || student.name,
@@ -604,12 +984,12 @@ export const EditStudentModal: React.FC<Props> = ({
       profession: profession.trim() || undefined,
       email: normalizeEmail(email),
       phone: maskPhone(phone),
-      classId,
-      className: selectedClass ? selectedClass.name : student.className,
-      courseId: selectedClass ? selectedClass.courseId : matchedCourse?.id || student.courseId,
-      courseName: selectedClass ? selectedClass.courseName : matchedCourse?.name || student.courseName,
-      individualCourseName:
-        individualCourseName.trim() || (selectedClass ? selectedClass.courseName : student.courseName),
+      classId: primary?.classId || classId,
+      className: summary.combinedActiveClassNames || primaryClass?.name || student.className,
+      courseId: primary?.courseId || primaryClass?.courseId || matchedCourse?.id || student.courseId,
+      courseName: summary.combinedCourseNames || primary?.courseName || student.courseName,
+      individualCourseName: summary.combinedCourseNames || primary?.courseName || student.courseName,
+      enrolledCourses: finalCourses,
       enrollmentNumber: enrollmentNumber.trim() || student.enrollmentNumber,
       enrollmentDate,
       enrollmentFee: Math.max(0, Number(enrollmentFee || 0)),
@@ -619,7 +999,10 @@ export const EditStudentModal: React.FC<Props> = ({
         enrollmentPaymentStatus === 'Pago'
           ? student.enrollmentPaidDate || new Date().toISOString().split('T')[0]
           : undefined,
-      monthlyFee: Number(monthlyFee || 0),
+      monthlyFee:
+        finalCourses.length > 1
+          ? summary.equivalentMonthlyFee || Number(monthlyFee || 0)
+          : Number(monthlyFee || 0),
       dueDay: effectiveDue,
       address: {
         street: street.trim(),
@@ -630,15 +1013,7 @@ export const EditStudentModal: React.FC<Props> = ({
         state: maskUF(stateUf),
         zip: maskCEP(zip),
       },
-      parent: {
-        name: parentName.trim() || name.trim(),
-        cpf: parentCpf.trim() || cpf.trim(),
-        birthDate: parentBirthDate || undefined,
-        relationship: parentRelationship,
-        phone: maskPhone(parentPhone) || maskPhone(phone),
-        email: normalizeEmail(parentEmail) || normalizeEmail(email),
-        isFinancialResponsible: isFinancialResponsible && !isSelfResponsible,
-      },
+      parent: effectiveParent,
     };
     const created = onCreateContractForStudent(draftStudent);
     if (created) {
@@ -649,13 +1024,28 @@ export const EditStudentModal: React.FC<Props> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const finalCourses = buildFinalEnrolledCourses();
+    const summary = summarizeContractedCourses(finalCourses);
+    const primary =
+      finalCourses.find((ec) => ec.status === 'Em andamento' && ec.isPrimary) ||
+      finalCourses.find((ec) => ec.status === 'Em andamento') ||
+      finalCourses[0];
+    const primaryClass = classes.find((c) => c.id === (primary?.classId || classId));
+
     const chosenCourseName =
-      individualCourseName.trim() || (selectedClass ? selectedClass.courseName : student.courseName);
+      primary?.courseName ||
+      individualCourseName.trim() ||
+      (primaryClass ? primaryClass.courseName : student.courseName);
 
     const normalizedStudentEmail = normalizeEmail(email);
-    const normalizedParentEmail = normalizeEmail(parentEmail);
+    const normalizedParentEmail = isSelfResponsible
+      ? normalizedStudentEmail
+      : normalizeEmail(parentEmail);
 
-    const orderedCustomDays = WEEKDAYS_OPTIONS.filter((d) => scheduleDays.includes(d));
+    const orderedCustomDays =
+      primary?.scheduleDays && primary.scheduleDays.length > 0
+        ? WEEKDAYS_OPTIONS.filter((d) => primary.scheduleDays!.includes(d))
+        : WEEKDAYS_OPTIONS.filter((d) => scheduleDays.includes(d));
     const effectiveDueDay = Math.max(
       1,
       Math.min(31, Number((selectedContract ? ctrDueDay : dueDay) || 10))
@@ -688,17 +1078,18 @@ export const EditStudentModal: React.FC<Props> = ({
           : undefined,
       monthlyFee: effectiveMonthlyFee,
       dueDay: effectiveDueDay,
-      classId,
-      className: selectedClass ? selectedClass.name : student.className,
-      courseId: selectedClass ? selectedClass.courseId : matchedCourse?.id || student.courseId,
-      courseName: selectedClass
-        ? selectedClass.courseName
-        : matchedCourse?.name || student.courseName,
-      individualCourseName: chosenCourseName,
-      currentModule: currentModule.trim(),
-      customScheduleDays: useCustomSchedule ? orderedCustomDays : undefined,
-      customScheduleTime: useCustomSchedule ? scheduleTime.trim() || undefined : undefined,
-      customRoom: useCustomSchedule ? scheduleRoom.trim() || undefined : undefined,
+      classId: primary?.classId || classId,
+      className: primaryClass ? primaryClass.name : primary?.className || student.className,
+      courseId: primary?.courseId || (primaryClass ? primaryClass.courseId : matchedCourse?.id || student.courseId),
+      courseName:
+        summary.combinedCourseNames ||
+        (primaryClass ? primaryClass.courseName : matchedCourse?.name || student.courseName),
+      individualCourseName: summary.combinedCourseNames || chosenCourseName,
+      currentModule: (primary?.currentModule || primary?.initialModule || currentModule).trim(),
+      enrolledCourses: finalCourses,
+      customScheduleDays: orderedCustomDays.length > 0 ? orderedCustomDays : undefined,
+      customScheduleTime: (primary?.scheduleTime || scheduleTime).trim() || undefined,
+      customRoom: (primary?.room || scheduleRoom).trim() || undefined,
       address: {
         street: street.trim(),
         number: number.trim(),
@@ -708,25 +1099,37 @@ export const EditStudentModal: React.FC<Props> = ({
         state: maskUF(stateUf),
         zip: maskCEP(zip),
       },
-      parent: {
-        name: parentName.trim() || (isSelfResponsible ? `${name.trim()} (Próprio)` : ''),
-        cpf: parentCpf.trim(),
-        birthDate: parentBirthDate || undefined,
-        relationship: parentRelationship,
-        phone: maskPhone(parentPhone),
-        email: normalizedParentEmail,
-        isFinancialResponsible: isFinancialResponsible && !isSelfResponsible,
-      },
+      parent: isSelfResponsible
+        ? {
+            name: name.trim(),
+            cpf: maskCPF(cpf),
+            birthDate: birthDate || undefined,
+            relationship: 'Próprio',
+            phone: maskPhone(phone),
+            email: normalizedStudentEmail,
+            isFinancialResponsible: false,
+            isSelfResponsible: true,
+          }
+        : {
+            name: parentName.trim(),
+            cpf: parentCpf.trim(),
+            birthDate: parentBirthDate || undefined,
+            relationship: parentRelationship,
+            phone: maskPhone(parentPhone),
+            email: normalizedParentEmail,
+            isFinancialResponsible,
+            isSelfResponsible: false,
+          },
       notes: notes.trim(),
     };
 
     onSave(student.id, updates);
 
-    if (alsoUpdateClassSchedule && selectedClass && onUpdateClass) {
-      onUpdateClass(selectedClass.id, {
-        scheduleDays: orderedCustomDays.length > 0 ? orderedCustomDays : selectedClass.scheduleDays,
-        scheduleTime: scheduleTime.trim() || selectedClass.scheduleTime,
-        room: scheduleRoom.trim() || selectedClass.room,
+    if (alsoUpdateClassSchedule && primaryClass && onUpdateClass) {
+      onUpdateClass(primaryClass.id, {
+        scheduleDays: orderedCustomDays.length > 0 ? orderedCustomDays : primaryClass.scheduleDays,
+        scheduleTime: (primary?.scheduleTime || scheduleTime).trim() || primaryClass.scheduleTime,
+        room: (primary?.room || scheduleRoom).trim() || primaryClass.room,
       });
     }
 
@@ -734,20 +1137,25 @@ export const EditStudentModal: React.FC<Props> = ({
       try {
         const effectiveEntryDate = ctrEntryPaymentDate || ctrStartDate || selectedContract.startDate;
         const effectiveEndDate = ctrEndDate || calculatedCtrEndDate || selectedContract.endDate;
+        const resolvedRespName = isSelfResponsible
+          ? name.trim()
+          : ctrResponsibleName.trim() || (isFinancialResponsible ? parentName.trim() : name.trim());
+        const resolvedRespCpf = isSelfResponsible
+          ? maskCPF(cpf)
+          : ctrResponsibleCpf.trim() || (isFinancialResponsible ? parentCpf.trim() : maskCPF(cpf));
+
         onUpdateContract(selectedContract.id, {
           contractNumber: ctrNumber.trim() || selectedContract.contractNumber,
           status: ctrStatus,
           studentName: name.trim(),
           studentCpf: maskCPF(cpf),
           studentProfession: profession.trim() || undefined,
-          responsibleName:
-            ctrResponsibleName.trim() ||
-            (isFinancialResponsible && !isSelfResponsible ? parentName.trim() : name.trim()),
-          responsibleCpf:
-            ctrResponsibleCpf.trim() ||
-            (isFinancialResponsible && !isSelfResponsible ? parentCpf.trim() : maskCPF(cpf)),
-          courseName: chosenCourseName,
-          className: selectedClass ? selectedClass.name : selectedContract.className,
+          responsibleName: resolvedRespName,
+          responsibleCpf: resolvedRespCpf,
+          courseName: summary.combinedCourseNames || chosenCourseName,
+          className: summary.combinedActiveClassNames || (primaryClass ? primaryClass.name : selectedContract.className),
+          contractedCourses: finalCourses,
+          courseDeliveryMode: summary.deliveryMode,
           startDate: effectiveEntryDate,
           endDate: effectiveEndDate,
           enrollmentFee: effectiveEnrollmentFee,
@@ -764,8 +1172,8 @@ export const EditStudentModal: React.FC<Props> = ({
           workbooksCount: Math.max(0, Number(ctrWorkbooksCount ?? 0)),
           materialPaymentMethod: ctrMaterialPaymentMethod.trim() || 'Isento',
           materialInstallments: Math.max(0, Number(ctrMaterialInstallments ?? 0)),
-          sellerName: ctrSellerName.trim() || undefined,
-          schoolRepresentativeName: ctrSchoolRepName.trim() || undefined,
+          sellerName: isGenericSellerPlaceholder(ctrSellerName) ? '' : ctrSellerName.trim(),
+          schoolRepresentativeName: ctrSchoolRepName.trim() || repPool.defaultName || undefined,
           notes: ctrNotes.trim() || undefined,
         });
       } catch (err: any) {
@@ -1234,9 +1642,18 @@ export const EditStudentModal: React.FC<Props> = ({
                         onChange={(e) => handleToggleSelfResponsible(e.target.checked)}
                         className="rounded text-indigo-600 focus:ring-indigo-500"
                       />
-                      <span>Aluno é o próprio responsável (+18)</span>
+                      <span>O aluno é o próprio responsável (+18)</span>
                     </label>
                   </div>
+
+                  {isSelfResponsible && (
+                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-2 text-[11px] text-emerald-900 font-semibold">
+                      <Lock className="w-4 h-4 text-emerald-700 shrink-0" />
+                      <span>
+                        Campos separados de responsável invalidados: o sistema utilizará automaticamente os dados do próprio aluno (+18) em contratos, ficha de matrícula e boletos.
+                      </span>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div className="md:col-span-2">
@@ -1246,9 +1663,10 @@ export const EditStudentModal: React.FC<Props> = ({
                       <input
                         type="text"
                         placeholder="Ex: Maria Aparecida da Silva"
+                        disabled={isSelfResponsible}
                         value={parentName}
                         onChange={(e) => setParentName(e.target.value)}
-                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
+                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-semibold disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                     </div>
                     <div>
@@ -1256,16 +1674,17 @@ export const EditStudentModal: React.FC<Props> = ({
                         Grau de Parentesco
                       </label>
                       <select
+                        disabled={isSelfResponsible}
                         value={parentRelationship}
                         onChange={(e) => setParentRelationship(e.target.value)}
-                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       >
                         <option value="Mãe">Mãe</option>
                         <option value="Pai">Pai</option>
                         <option value="Avó/Avô">Avó / Avô</option>
                         <option value="Tio/Tia">Tio / Tia</option>
                         <option value="Cônjuge">Cônjuge</option>
-                        <option value="Próprio">Próprio / Autônomo</option>
+                        <option value="Próprio">Próprio (+18)</option>
                         <option value="Outro Responsável Legal">Outro Responsável Legal</option>
                       </select>
                     </div>
@@ -1279,9 +1698,10 @@ export const EditStudentModal: React.FC<Props> = ({
                       <input
                         type="text"
                         placeholder={STANDARD_PLACEHOLDERS.cpf}
+                        disabled={isSelfResponsible}
                         value={parentCpf}
                         onChange={(e) => setParentCpf(maskCpfOrCnpj(e.target.value))}
-                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                     </div>
                     <div>
@@ -1290,9 +1710,10 @@ export const EditStudentModal: React.FC<Props> = ({
                       </label>
                       <input
                         type="date"
+                        disabled={isSelfResponsible}
                         value={parentBirthDate}
                         onChange={(e) => setParentBirthDate(e.target.value)}
-                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                     </div>
                     <div>
@@ -1302,9 +1723,10 @@ export const EditStudentModal: React.FC<Props> = ({
                       <input
                         type="tel"
                         placeholder={STANDARD_PLACEHOLDERS.phone}
+                        disabled={isSelfResponsible}
                         value={parentPhone}
                         onChange={(e) => setParentPhone(maskPhone(e.target.value))}
-                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                     </div>
                     <div>
@@ -1314,14 +1736,21 @@ export const EditStudentModal: React.FC<Props> = ({
                       <input
                         type="email"
                         placeholder={STANDARD_PLACEHOLDERS.email}
+                        disabled={isSelfResponsible}
                         value={parentEmail}
                         onChange={(e) => setParentEmail(normalizeEmail(e.target.value))}
-                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                     </div>
                   </div>
 
-                  <label className="flex items-center gap-2 p-3 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
+                  <label
+                    className={`flex items-center gap-2 p-3 border rounded-xl ${
+                      isSelfResponsible
+                        ? 'bg-slate-100 border-slate-200 cursor-not-allowed opacity-70'
+                        : 'bg-slate-50 border-slate-200 cursor-pointer'
+                    }`}
+                  >
                     <input
                       type="checkbox"
                       checked={isFinancialResponsible && !isSelfResponsible}
@@ -1336,287 +1765,642 @@ export const EditStudentModal: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* TAB 4: TURMAS, CURSO & HORÁRIOS */}
+              {/* TAB 4: TURMAS, CURSOS & HORÁRIOS */}
               {activeTab === 'turma_horarios' && (
                 <div className="space-y-4 animate-in fade-in">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Turma Atual</label>
-                    <select
-                      value={classId}
-                      onChange={(e) => handleSelectClass(e.target.value)}
-                      className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-semibold"
-                    >
-                      {sortClassesByWeekday(classes).map((c) => {
-                        const daysLabel = formatShortScheduleDays(c);
-                        return (
-                          <option key={c.id} value={c.id}>
-                            {daysLabel ? `${daysLabel} • ` : ''}
-                            {c.scheduleTime ? `${c.scheduleTime} • ` : ''}
-                            {c.name} ({c.courseName}) — {(c.enrolledStudentIds || []).length}/{c.maxCapacity} vagas
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </div>
-
-                  {/* Curso e Módulo */}
-                  <div className="bg-indigo-50/50 p-3.5 rounded-xl border border-indigo-100 space-y-3">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Resumo Multi-Curso & Botão Adicionar Curso */}
+                  <div className="p-4 bg-gradient-to-r from-indigo-50 via-white to-slate-50 border border-indigo-200 rounded-2xl space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="font-semibold text-indigo-950 flex items-center gap-1.5">
-                            <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
-                            <span>Curso do Aluno (Cadastrados)</span>
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => setCustomCourseMode((prev) => !prev)}
-                            className="text-[11px] font-semibold text-indigo-600 hover:underline"
-                          >
-                            {customCourseMode ? 'Selecionar da lista' : 'Digitar outro'}
-                          </button>
-                        </div>
-                        {customCourseMode ? (
-                          <input
-                            type="text"
-                            placeholder="Digite o nome do curso..."
-                            value={individualCourseName}
-                            onChange={(e) => setIndividualCourseName(e.target.value)}
-                            className="w-full border border-indigo-200 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-bold text-indigo-900"
-                          />
-                        ) : (
-                          <select
-                            value={individualCourseName}
-                            onChange={(e) => setIndividualCourseName(e.target.value)}
-                            className="w-full border border-indigo-200 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-bold text-indigo-900"
-                          >
-                            <option value="">Selecione um curso cadastrado...</option>
-                            {registeredCourseOptions.map((courseOption) => {
-                              const courseObj = courses.find(
-                                (c) => (c.name || '').trim().toLowerCase() === courseOption.toLowerCase()
-                              );
-                              const modCount = (courseObj?.modules || []).length;
-                              return (
-                                <option key={courseOption} value={courseOption}>
-                                  {courseOption}
-                                  {courseObj
-                                    ? ` (${modCount} ${modCount === 1 ? 'módulo' : 'módulos'})`
-                                    : ' (via turma/legado)'}
-                                </option>
-                              );
-                            })}
-                          </select>
-                        )}
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="font-semibold text-indigo-950 flex items-center gap-1.5">
-                            <Layers className="w-3.5 h-3.5 text-indigo-600" />
-                            <span>Módulo Atual do Aluno</span>
-                          </label>
-                          {matchedCourse && (
-                            <span className="text-[10px] font-semibold text-indigo-700">
-                              {courseModules.length}{' '}
-                              {courseModules.length === 1 ? 'módulo no curso' : 'módulos no curso'}
-                            </span>
+                        <h4 className="font-bold text-indigo-950 text-sm flex items-center gap-1.5">
+                          <BookOpen className="w-4 h-4 text-indigo-600" />
+                          <span>Cursos, Turmas e Horários Contratados ({enrolledCourses.length})</span>
+                        </h4>
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          Duração total somada: <strong>{courseSummary.totalDurationMonths} meses</strong> • Valor total cursos:{' '}
+                          <strong className="text-indigo-800">{formatBRL(courseSummary.totalTuitionAmount)}</strong>
+                          {enrolledCourses.length > 1 && (
+                            <>
+                              {' '}• Modalidade:{' '}
+                              <strong>
+                                {courseSummary.deliveryMode === 'sequencial'
+                                  ? 'Sequencial (apenas turma vigente ativa)'
+                                  : courseSummary.deliveryMode === 'simultaneo'
+                                  ? 'Simultâneo (turmas ativas juntas)'
+                                  : 'Misto'}
+                              </strong>
+                            </>
                           )}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={currentModule}
-                            onChange={(e) => setCurrentModule(e.target.value)}
-                            className="flex-1 min-w-0 border border-indigo-200 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-medium text-slate-800"
-                          >
-                            <option value="">
-                              {courseModules.length > 0
-                                ? 'Selecione um módulo do curso...'
-                                : 'Nenhum módulo cadastrado ainda — clique em +'}
-                            </option>
-                            {courseModules.map((modItem) => (
-                              <option key={modItem} value={modItem}>
-                                {modItem}
-                              </option>
-                            ))}
-                            {currentModule.trim() && !isCurrentModuleRegistered && (
-                              <option value={currentModule}>
-                                {currentModule} (ainda não salvo no curso)
-                              </option>
-                            )}
-                          </select>
-
-                          <button
-                            type="button"
-                            onClick={() => setShowAddModuleBox((prev) => !prev)}
-                            title="Cadastrar novo módulo neste curso"
-                            className="px-3 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold flex items-center gap-1 shrink-0 shadow-2xs transition"
-                          >
-                            <Plus className="w-4 h-4" />
-                            <span className="hidden sm:inline">Módulo</span>
-                          </button>
-                        </div>
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {enrolledCourses.length > 1 && (
+                          <div className="flex items-center bg-white border border-slate-200 rounded-xl p-0.5 text-[11px] font-bold">
+                            <button
+                              type="button"
+                              onClick={() => handleSetAllCoursesMode('simultaneo')}
+                              className={`px-2.5 py-1 rounded-lg transition ${
+                                courseSummary.deliveryMode === 'simultaneo'
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'text-slate-600 hover:bg-slate-100'
+                              }`}
+                            >
+                              Simultâneos
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSetAllCoursesMode('sequencial')}
+                              className={`px-2.5 py-1 rounded-lg transition ${
+                                courseSummary.deliveryMode === 'sequencial'
+                                  ? 'bg-amber-600 text-white'
+                                  : 'text-slate-600 hover:bg-slate-100'
+                              }`}
+                            >
+                              Sequenciais
+                            </button>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleOpenAddCoursePanel}
+                          className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Adicionar Curso</span>
+                        </button>
                       </div>
                     </div>
 
-                    {currentModule.trim() && !isCurrentModuleRegistered && effectiveCourseName && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-[11px] text-amber-900">
-                        <span>
-                          O módulo <strong>"{currentModule}"</strong> ainda não está salvo na lista do curso{' '}
-                          <strong>{matchedCourse?.name || effectiveCourseName}</strong>.
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleQuickAddModule(currentModule)}
-                          className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-md font-bold flex items-center gap-1 transition"
-                        >
-                          <Plus className="w-3 h-3" />
-                          <span>Salvar no curso agora</span>
-                        </button>
-                      </div>
-                    )}
-
-                    {showAddModuleBox && (
-                      <div className="bg-white border border-indigo-200 rounded-xl p-3 space-y-2 shadow-2xs animate-in fade-in">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-bold text-indigo-950">
-                            Novo módulo para o curso:{' '}
-                            <span className="text-indigo-600">
-                              {matchedCourse?.name || effectiveCourseName || 'Selecione um curso acima'}
-                            </span>
+                    {showAddCoursePanel && (
+                      <div className="p-3.5 bg-white border-2 border-indigo-300 rounded-xl space-y-3 shadow-sm animate-in fade-in">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-indigo-950 text-xs">
+                            Incluir Novo Curso & Turma no Cadastro / Contrato
                           </span>
                           <button
                             type="button"
-                            onClick={() => setShowAddModuleBox(false)}
+                            onClick={() => setShowAddCoursePanel(false)}
                             className="text-slate-400 hover:text-slate-600"
                           >
                             <X className="w-4 h-4" />
                           </button>
                         </div>
-                        <div className="flex flex-col sm:flex-row gap-2">
-                          <input
-                            type="text"
-                            autoFocus
-                            placeholder="Ex: Corel Draw, Excel Avançado, Módulo 2..."
-                            value={newModuleName}
-                            onChange={(e) => setNewModuleName(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                handleQuickAddModule();
-                              }
-                            }}
-                            className="flex-1 border border-slate-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
-                          />
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">Curso</label>
+                            <select
+                              value={draftCourseName}
+                              onChange={(e) => {
+                                const nextName = e.target.value;
+                                setDraftCourseName(nextName);
+                                const cObj = courses.find(
+                                  (cr) => cr.name.toLowerCase() === nextName.toLowerCase()
+                                );
+                                if (cObj) {
+                                  setDraftDurationMonths(Math.max(1, Number(cObj.durationMonths || 12)));
+                                  setDraftMonthlyFee(Number(cObj.monthlyFee || 0));
+                                  setDraftInitialModule(cObj.modules?.[0] || '');
+                                }
+                                const fitClass = classes.find(
+                                  (cl) => cl.courseName.toLowerCase() === nextName.toLowerCase()
+                                );
+                                if (fitClass) setDraftClassId(fitClass.id);
+                              }}
+                              className="w-full border border-slate-300 rounded-lg p-2 bg-white font-semibold"
+                            >
+                              <option value="">Selecione o curso...</option>
+                              {registeredCourseOptions.map((cName) => (
+                                <option key={cName} value={cName}>
+                                  {cName}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">Turma</label>
+                            <select
+                              value={draftClassId}
+                              onChange={(e) => {
+                                const nextCid = e.target.value;
+                                setDraftClassId(nextCid);
+                                const clsObj = classes.find((cl) => cl.id === nextCid);
+                                if (clsObj && !draftCourseName) {
+                                  setDraftCourseName(clsObj.courseName);
+                                }
+                              }}
+                              className="w-full border border-slate-300 rounded-lg p-2 bg-white font-semibold"
+                            >
+                              <option value="">Selecione a turma...</option>
+                              {sortClassesByWeekday(classes).map((c) => {
+                                const daysLabel = formatShortScheduleDays(c);
+                                return (
+                                  <option key={c.id} value={c.id}>
+                                    {daysLabel ? `${daysLabel} • ` : ''}
+                                    {c.scheduleTime ? `${c.scheduleTime} • ` : ''}
+                                    {c.name} ({c.courseName})
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">Módulo Inicial</label>
+                            <div className="flex gap-1.5">
+                              <select
+                                value={draftInitialModule}
+                                onChange={(e) => setDraftInitialModule(e.target.value)}
+                                className="flex-1 min-w-0 border border-slate-300 rounded-lg p-2 bg-white"
+                              >
+                                <option value="">Módulo inicial...</option>
+                                {(draftMatchedCourse?.modules || []).map((mod) => (
+                                  <option key={mod} value={mod}>
+                                    {mod}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAddModuleTargetCourse(draftCourseName);
+                                  setShowAddModuleBox(true);
+                                }}
+                                title="Cadastrar módulo"
+                                className="px-2.5 py-2 bg-indigo-100 hover:bg-indigo-200 text-indigo-800 rounded-lg font-bold"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">Execução</label>
+                            <select
+                              value={draftMode}
+                              onChange={(e) => setDraftMode(e.target.value as CourseStudyMode)}
+                              className="w-full border border-slate-300 rounded-lg p-2 bg-white font-semibold"
+                            >
+                              <option value="simultaneo">Simultâneo (mesmo período)</option>
+                              <option value="sequencial">Sequencial (após concluir o anterior)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">Duração (Meses)</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={48}
+                              value={draftDurationMonths}
+                              onChange={(e) => setDraftDurationMonths(Math.max(1, Number(e.target.value || 1)))}
+                              className="w-full border border-slate-300 rounded-lg p-2 font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">Mensalidade deste Curso (R$)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={draftMonthlyFee}
+                              onChange={(e) => setDraftMonthlyFee(Number(e.target.value || 0))}
+                              className="w-full border border-slate-300 rounded-lg p-2 font-mono font-bold"
+                            />
+                          </div>
+                        </div>
+
+                        {draftClassId && (
+                          <div className="text-[11px] bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-slate-700">
+                            {(() => {
+                              const cObj = classes.find((c) => c.id === draftClassId);
+                              if (!cObj) return null;
+                              return (
+                                <>
+                                  Dias & Horário da Turma: <strong>{cObj.scheduleDays?.join(', ') || '—'}</strong> •{' '}
+                                  <strong>{cObj.scheduleTime || '—'}</strong> • Sala: <strong>{cObj.room || '—'}</strong>
+                                </>
+                              );
+                            })()}
+                          </div>
+                        )}
+
+                        <div className="flex justify-end gap-2">
                           <button
                             type="button"
-                            onClick={() => handleQuickAddModule()}
-                            className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold flex items-center justify-center gap-1.5 transition shrink-0"
+                            onClick={() => setShowAddCoursePanel(false)}
+                            className="px-3 py-1.5 text-slate-600 hover:bg-slate-100 rounded-lg font-semibold"
                           >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Cadastrar e Selecionar</span>
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleAddCourseToStudent}
+                            className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold flex items-center gap-1.5"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>Salvar Curso na Lista</span>
                           </button>
                         </div>
                       </div>
                     )}
                   </div>
 
-                  {/* Grade de Horários & Dias */}
-                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h4 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
-                          <CalendarClock className="w-4 h-4 text-indigo-600" />
-                          <span>Dias e Horários das Aulas</span>
-                        </h4>
-                        <p className="text-[11px] text-slate-500">
-                          Turma padrão: <strong>{selectedClass?.scheduleDays?.join(', ') || '—'}</strong> •{' '}
-                          <strong>{selectedClass?.scheduleTime || '—'}</strong> • Sala:{' '}
-                          <strong>{selectedClass?.room || '—'}</strong>
-                        </p>
-                      </div>
-                      {useCustomSchedule && (
+                  {/* Lista de Cada Curso Adicionado com Turma, Dias, Horário e Sala próprios */}
+                  <div className="space-y-3">
+                    {enrolledCourses.map((item, idx) => {
+                      const itemClass = classes.find((c) => c.id === item.classId || c.name === item.className);
+                      const itemCourse = courses.find(
+                        (cr) => cr.id === item.courseId || cr.name.toLowerCase() === item.courseName.toLowerCase()
+                      );
+                      const itemModules = itemCourse?.modules || [];
+                      const isVigente = item.status === 'Em andamento';
+                      const isWaiting = item.status === 'Aguardando';
+                      const isDone = item.status === 'Concluído';
+                      const hasNextWaiting = enrolledCourses.some((e) => e.status === 'Aguardando');
+
+                      return (
+                        <div
+                          key={item.id}
+                          className={`p-4 rounded-xl border space-y-3 ${
+                            isVigente
+                              ? 'bg-white border-indigo-200 shadow-2xs'
+                              : isWaiting
+                              ? 'bg-amber-50/40 border-amber-200'
+                              : 'bg-slate-50 border-slate-200 opacity-85'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-bold text-slate-900 text-sm">
+                                {idx + 1}. {item.courseName}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                  isVigente
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : isWaiting
+                                    ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                    : 'bg-slate-200 text-slate-700 border-slate-300'
+                                }`}
+                              >
+                                {isVigente ? 'Turma Vigente (Ativa)' : isWaiting ? 'Aguardando (Sequencial)' : 'Concluído'}
+                              </span>
+                              <select
+                                value={item.mode}
+                                onChange={(e) =>
+                                  handleUpdateCourseItem(item.id, { mode: e.target.value as CourseStudyMode }, true)
+                                }
+                                className="border border-slate-200 rounded-md px-2 py-0.5 text-[10px] font-bold bg-slate-50 text-slate-700"
+                              >
+                                <option value="simultaneo">Simultâneo</option>
+                                <option value="sequencial">Sequencial</option>
+                              </select>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {isVigente && item.mode === 'sequencial' && hasNextWaiting && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAdvanceSequentialCourse(item.id)}
+                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 transition"
+                                >
+                                  <ArrowRightCircle className="w-3 h-3" />
+                                  <span>Concluir e Avançar Turma</span>
+                                </button>
+                              )}
+                              {isWaiting && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleActivateSequentialCourse(item.id)}
+                                  className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[10px] font-bold transition"
+                                >
+                                  Definir como Vigente
+                                </button>
+                              )}
+                              {enrolledCourses.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveCourseItem(item.id)}
+                                  className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                                  title="Remover curso"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                            <div>
+                              <label className="block font-semibold text-slate-700 mb-1">Turma</label>
+                              <select
+                                value={item.classId || ''}
+                                onChange={(e) => {
+                                  const nextCls = classes.find((c) => c.id === e.target.value);
+                                  handleUpdateCourseItem(item.id, {
+                                    classId: e.target.value,
+                                    className: nextCls?.name || item.className,
+                                    scheduleDays: nextCls?.scheduleDays || item.scheduleDays,
+                                    scheduleTime: nextCls?.scheduleTime || item.scheduleTime,
+                                    room: nextCls?.room || item.room,
+                                  });
+                                  if (idx === 0 || item.isPrimary) {
+                                    handleSelectClass(e.target.value);
+                                  }
+                                }}
+                                className="w-full border border-slate-300 rounded-lg p-2 bg-white font-semibold"
+                              >
+                                <option value="">Selecione a turma...</option>
+                                {sortClassesByWeekday(classes).map((c) => {
+                                  const daysLabel = formatShortScheduleDays(c);
+                                  return (
+                                    <option key={c.id} value={c.id}>
+                                      {daysLabel ? `${daysLabel} • ` : ''}
+                                      {c.scheduleTime ? `${c.scheduleTime} • ` : ''}
+                                      {c.name} ({c.courseName}) — {(c.enrolledStudentIds || []).length}/{c.maxCapacity} vagas
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block font-semibold text-slate-700 mb-1">Curso</label>
+                              <select
+                                value={item.courseName}
+                                onChange={(e) => {
+                                  const nextCourseName = e.target.value;
+                                  const cObj = courses.find(
+                                    (cr) => cr.name.toLowerCase() === nextCourseName.toLowerCase()
+                                  );
+                                  handleUpdateCourseItem(
+                                    item.id,
+                                    {
+                                      courseId: cObj?.id || item.courseId,
+                                      courseName: nextCourseName,
+                                      durationMonths: cObj?.durationMonths || item.durationMonths,
+                                      monthlyFee: cObj?.monthlyFee ?? item.monthlyFee,
+                                    },
+                                    true
+                                  );
+                                }}
+                                className="w-full border border-indigo-200 rounded-lg p-2 bg-white font-bold text-indigo-900"
+                              >
+                                {!registeredCourseOptions.some(
+                                  (c) => c.toLowerCase() === item.courseName.toLowerCase()
+                                ) && <option value={item.courseName}>{item.courseName}</option>}
+                                {registeredCourseOptions.map((cOption) => (
+                                  <option key={cOption} value={cOption}>
+                                    {cOption}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block font-semibold text-slate-700 mb-1">
+                                Módulo {item.initialModule ? '(Inicial / Atual)' : 'Atual'}
+                              </label>
+                              <div className="flex gap-1.5">
+                                <select
+                                  value={item.currentModule || item.initialModule || ''}
+                                  onChange={(e) =>
+                                    handleUpdateCourseItem(item.id, {
+                                      currentModule: e.target.value,
+                                      initialModule: item.initialModule || e.target.value,
+                                    })
+                                  }
+                                  className="flex-1 min-w-0 border border-indigo-200 rounded-lg p-2 bg-white"
+                                >
+                                  <option value="">
+                                    {itemModules.length > 0 ? 'Selecione o módulo...' : 'Sem módulo cadastrado'}
+                                  </option>
+                                  {itemModules.map((modItem) => (
+                                    <option key={modItem} value={modItem}>
+                                      {modItem}
+                                    </option>
+                                  ))}
+                                  {(item.currentModule || item.initialModule) &&
+                                    !itemModules.some(
+                                      (m) =>
+                                        m.toLowerCase() ===
+                                        (item.currentModule || item.initialModule || '').toLowerCase()
+                                    ) && (
+                                      <option value={item.currentModule || item.initialModule}>
+                                        {item.currentModule || item.initialModule}
+                                      </option>
+                                    )}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAddModuleTargetCourse(item.courseName);
+                                    setShowAddModuleBox(true);
+                                  }}
+                                  className="px-2.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold"
+                                  title="Novo módulo neste curso"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Dias, Horário & Sala dessa turma/curso */}
+                          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                              <span>
+                                Padrão da turma: <strong>{itemClass?.scheduleDays?.join(', ') || '—'}</strong> •{' '}
+                                <strong>{itemClass?.scheduleTime || '—'}</strong> • Sala:{' '}
+                                <strong>{itemClass?.room || '—'}</strong>
+                              </span>
+                              <div className="flex items-center gap-2 font-mono text-[11px] text-slate-700">
+                                <span>
+                                  Duração: <strong>{item.durationMonths || 12}m</strong>
+                                </span>
+                                <span>•</span>
+                                <span>
+                                  Valor/mês: <strong>{formatBRL(item.monthlyFee || 0)}</strong>
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap gap-1.5">
+                              {WEEKDAYS_OPTIONS.map((day) => {
+                                const active = (item.scheduleDays || []).includes(day);
+                                return (
+                                  <button
+                                    key={day}
+                                    type="button"
+                                    disabled={isDone}
+                                    onClick={() => {
+                                      const prevDays = item.scheduleDays || [];
+                                      const nextDays = prevDays.includes(day)
+                                        ? prevDays.filter((d) => d !== day)
+                                        : WEEKDAYS_OPTIONS.filter((wd) => [...prevDays, day].includes(wd));
+                                      handleUpdateCourseItem(item.id, { scheduleDays: nextDays });
+                                      if (idx === 0 || item.isPrimary) {
+                                        setUseCustomSchedule(true);
+                                        setScheduleDays(nextDays);
+                                      }
+                                    }}
+                                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition ${
+                                      active
+                                        ? 'bg-indigo-600 text-white border-indigo-600'
+                                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {day}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                              <div>
+                                <label className="block font-semibold text-slate-700 mb-0.5 text-[11px]">
+                                  Horário
+                                </label>
+                                <input
+                                  type="text"
+                                  placeholder={STANDARD_PLACEHOLDERS.scheduleTime}
+                                  value={item.scheduleTime || ''}
+                                  onChange={(e) => {
+                                    handleUpdateCourseItem(item.id, { scheduleTime: e.target.value });
+                                    if (idx === 0 || item.isPrimary) {
+                                      setUseCustomSchedule(true);
+                                      setScheduleTime(e.target.value);
+                                    }
+                                  }}
+                                  className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono text-xs"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-semibold text-slate-700 mb-0.5 text-[11px]">
+                                  Sala / Laboratório
+                                </label>
+                                <input
+                                  type="text"
+                                  value={item.room || ''}
+                                  onChange={(e) => {
+                                    handleUpdateCourseItem(item.id, { room: e.target.value });
+                                    if (idx === 0 || item.isPrimary) {
+                                      setUseCustomSchedule(true);
+                                      setScheduleRoom(e.target.value);
+                                    }
+                                  }}
+                                  className="w-full border border-slate-300 rounded-lg p-2 bg-white text-xs"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-semibold text-slate-700 mb-0.5 text-[11px]">
+                                  Meses
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={48}
+                                  value={item.durationMonths || 12}
+                                  onChange={(e) =>
+                                    handleUpdateCourseItem(
+                                      item.id,
+                                      { durationMonths: Math.max(1, Number(e.target.value || 1)) },
+                                      true
+                                    )
+                                  }
+                                  className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono text-xs"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-semibold text-slate-700 mb-0.5 text-[11px]">
+                                  Mensalidade (R$)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step="0.01"
+                                  value={item.monthlyFee ?? 0}
+                                  onChange={(e) =>
+                                    handleUpdateCourseItem(
+                                      item.id,
+                                      { monthlyFee: Number(e.target.value || 0) },
+                                      true
+                                    )
+                                  }
+                                  className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono font-bold text-xs"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {showAddModuleBox && (
+                    <div className="bg-white border border-indigo-200 rounded-xl p-3 space-y-2 shadow-2xs animate-in fade-in">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-indigo-950">
+                          Novo módulo para o curso:{' '}
+                          <span className="text-indigo-600">
+                            {addModuleTargetCourse || matchedCourse?.name || effectiveCourseName || 'Selecione um curso'}
+                          </span>
+                        </span>
                         <button
                           type="button"
-                          onClick={handleRestoreClassSchedule}
-                          className="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition"
+                          onClick={() => {
+                            setShowAddModuleBox(false);
+                            setAddModuleTargetCourse('');
+                          }}
+                          className="text-slate-400 hover:text-slate-600"
                         >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>Usar padrão da turma</span>
+                          <X className="w-4 h-4" />
                         </button>
-                      )}
-                    </div>
-
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1.5">
-                        Dias de Aula ({useCustomSchedule ? 'Personalizado' : 'Padrão da Turma'})
-                      </label>
-                      <div className="flex flex-wrap gap-1.5">
-                        {WEEKDAYS_OPTIONS.map((day) => {
-                          const active = scheduleDays.includes(day);
-                          return (
-                            <button
-                              key={day}
-                              type="button"
-                              onClick={() => toggleScheduleDay(day)}
-                              className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition ${
-                                active
-                                  ? 'bg-indigo-600 text-white border-indigo-600'
-                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                              }`}
-                            >
-                              {day}
-                            </button>
-                          );
-                        })}
                       </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block font-semibold text-slate-700 mb-1">
-                          Horário (Início - Término)
-                        </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
                         <input
                           type="text"
-                          placeholder={STANDARD_PLACEHOLDERS.scheduleTime}
-                          value={scheduleTime}
-                          onChange={(e) => {
-                            setUseCustomSchedule(true);
-                            setScheduleTime(e.target.value);
+                          autoFocus
+                          placeholder="Ex: Corel Draw, Excel Avançado, Módulo 2..."
+                          value={newModuleName}
+                          onChange={(e) => setNewModuleName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleQuickAddModule();
+                            }
                           }}
-                          className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-mono"
+                          className="flex-1 border border-slate-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
                         />
-                      </div>
-                      <div>
-                        <label className="block font-semibold text-slate-700 mb-1">Sala / Laboratório</label>
-                        <input
-                          type="text"
-                          placeholder="Ex: Sala 02, Laboratório 4..."
-                          value={scheduleRoom}
-                          onChange={(e) => {
-                            setUseCustomSchedule(true);
-                            setScheduleRoom(e.target.value);
-                          }}
-                          className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                        />
+                        <button
+                          type="button"
+                          onClick={() => handleQuickAddModule()}
+                          className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold flex items-center justify-center gap-1.5 transition shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Cadastrar e Selecionar</span>
+                        </button>
                       </div>
                     </div>
+                  )}
 
-                    {selectedClass && onUpdateClass && useCustomSchedule && (
-                      <label className="flex items-center gap-2 pt-1 text-[11px] text-indigo-900 font-semibold cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={alsoUpdateClassSchedule}
-                          onChange={(e) => setAlsoUpdateClassSchedule(e.target.checked)}
-                          className="rounded text-indigo-600 focus:ring-indigo-500"
-                        />
-                        <span>
-                          Aplicar esses dias/horário/sala também no cadastro da turma{' '}
-                          <strong>{selectedClass.name}</strong>
-                        </span>
-                      </label>
-                    )}
-                  </div>
+                  {selectedClass && onUpdateClass && useCustomSchedule && (
+                    <label className="flex items-center gap-2 pt-1 text-[11px] text-indigo-900 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={alsoUpdateClassSchedule}
+                        onChange={(e) => setAlsoUpdateClassSchedule(e.target.checked)}
+                        className="rounded text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>
+                        Aplicar os dias/horário/sala do curso vigente também no cadastro da turma{' '}
+                        <strong>{selectedClass.name}</strong>
+                      </span>
+                    </label>
+                  )}
                 </div>
               )}
 
@@ -2183,23 +2967,54 @@ export const EditStudentModal: React.FC<Props> = ({
                             <label className="block font-semibold text-slate-700 mb-1">
                               Consultor / Vendedor Responsável
                             </label>
-                            <input
-                              type="text"
+                            <select
                               value={ctrSellerName}
                               onChange={(e) => setCtrSellerName(e.target.value)}
-                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500"
-                            />
+                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-medium"
+                            >
+                              <option value="">Em branco (selecionar Comercial ou Diretor)...</option>
+                              {eligibleConsultores.map((opt) => (
+                                <option key={opt.id} value={opt.name}>
+                                  {opt.name} ({opt.roleLabel})
+                                </option>
+                              ))}
+                              {ctrSellerName &&
+                                !eligibleConsultores.some(
+                                  (o) => o.name.toLowerCase() === ctrSellerName.toLowerCase()
+                                ) && (
+                                  <option value={ctrSellerName}>
+                                    {ctrSellerName} (Registro anterior)
+                                  </option>
+                                )}
+                            </select>
                           </div>
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">
                               Representante Autorizado da Escola
                             </label>
-                            <input
-                              type="text"
+                            <select
                               value={ctrSchoolRepName}
                               onChange={(e) => setCtrSchoolRepName(e.target.value)}
-                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500"
-                            />
+                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-medium"
+                            >
+                              {!ctrSchoolRepName && (
+                                <option value="">Selecione o representante autorizado...</option>
+                              )}
+                              {repPool.options.map((opt) => (
+                                <option key={opt.id} value={opt.name}>
+                                  {opt.name} ({opt.roleLabel}
+                                  {opt.isDirector ? ' • Padrão' : ''})
+                                </option>
+                              ))}
+                              {ctrSchoolRepName &&
+                                !repPool.options.some(
+                                  (o) => o.name.toLowerCase() === ctrSchoolRepName.toLowerCase()
+                                ) && (
+                                  <option value={ctrSchoolRepName}>
+                                    {ctrSchoolRepName} (Registro anterior)
+                                  </option>
+                                )}
+                            </select>
                           </div>
                         </div>
 

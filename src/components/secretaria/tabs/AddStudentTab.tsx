@@ -9,6 +9,10 @@ import {
   SchoolRepresentative,
   Contract,
   DefaultWitness,
+  Colaborador,
+  UserAccount,
+  StudentCourseEnrollment,
+  CourseStudyMode,
 } from '../../../types';
 import {
   maskCPF,
@@ -32,6 +36,13 @@ import {
   buildDataReplacementMap,
   renderContractFromTemplate,
 } from '../../../utils/contractEngine';
+import {
+  getEligibleConsultores,
+  getEligibleSchoolRepresentatives,
+  normalizeCourseEnrollmentStatuses,
+  summarizeContractedCourses,
+} from '../../../utils/staffHelpers';
+import { sortClassesByWeekday, formatShortScheduleDays } from '../../../utils/classSorting';
 import { INITIAL_CONTRACT_TEMPLATES, INITIAL_SCHOOL_INFO } from '../../../services/mockData';
 import { useResolvedMediaUrl } from '../../../services/offlineStorage';
 import { previewNextContractNumber, previewNextEnrollmentNumber } from '../../../services/store';
@@ -59,6 +70,11 @@ import {
   Clock,
   AlertTriangle,
   Award,
+  Plus,
+  Trash2,
+  Lock,
+  Layers,
+  CalendarClock,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -70,6 +86,8 @@ interface Props {
   schoolInfo?: SchoolInfo;
   contractTemplates?: ContractTemplate[];
   representatives?: SchoolRepresentative[];
+  colaboradores?: Colaborador[];
+  userAccounts?: UserAccount[];
   defaultWitnesses?: DefaultWitness[];
   onRandomizeWitnesses?: () => DefaultWitness[];
   initialPreEnrollment?: PreEnrollment | null;
@@ -83,6 +101,10 @@ interface Props {
       enrollmentPaymentStatus?: 'Pago' | 'Agendado';
       entryPaymentDate?: string;
       paymentMethod?: string;
+      sellerName?: string;
+      schoolRepresentativeName?: string;
+      contractedCourses?: StudentCourseEnrollment[];
+      totalAmountOverride?: number;
     }
   ) => Student;
   onSuccess: (newStudent: Student) => void;
@@ -98,6 +120,8 @@ export const AddStudentTab: React.FC<Props> = ({
   schoolInfo,
   contractTemplates = [],
   representatives = [],
+  colaboradores = [],
+  userAccounts = [],
   defaultWitnesses = [],
   onRandomizeWitnesses,
   initialPreEnrollment,
@@ -153,9 +177,47 @@ export const AddStudentTab: React.FC<Props> = ({
   const [parentEmail, setParentEmail] = useState('');
   const [isSelfResponsible, setIsSelfResponsible] = useState(false);
 
-  // Step 4: Enrollment & Ficha de Matrícula Conditions
+  // Step 4: Enrollment, Multi-Course & Ficha de Matrícula Conditions
   const [selectedCourseId, setSelectedCourseId] = useState(courses[0]?.id || '');
   const [selectedClassId, setSelectedClassId] = useState('');
+  const [enrolledCourses, setEnrolledCourses] = useState<StudentCourseEnrollment[]>(() => {
+    const firstCourse = courses[0];
+    if (!firstCourse) return [];
+    const firstCls = classes.find((c) => c.courseId === firstCourse.id) || classes[0];
+    const months = Math.max(1, Number(firstCourse.durationMonths || 12));
+    const fee = Number(firstCourse.monthlyFee || 0);
+    return [
+      {
+        id: 'enr-init-1',
+        courseId: firstCourse.id,
+        courseName: firstCourse.name,
+        classId: firstCls?.id || '',
+        className: firstCls?.name || '',
+        initialModule: firstCourse.modules?.[0] || '',
+        currentModule: firstCourse.modules?.[0] || '',
+        mode: 'simultaneo',
+        sequenceOrder: 1,
+        status: 'Em andamento',
+        scheduleDays: firstCls?.scheduleDays || [],
+        scheduleTime: firstCls?.scheduleTime || '',
+        room: firstCls?.room || '',
+        durationMonths: months,
+        monthlyFee: fee,
+        totalCourseAmount: Number((months * fee).toFixed(2)),
+        isPrimary: true,
+      },
+    ];
+  });
+  const [courseStudyMode, setCourseStudyMode] = useState<CourseStudyMode>('simultaneo');
+  const [showAddCourseBox, setShowAddCourseBox] = useState(false);
+  const [newCourseId, setNewCourseId] = useState(courses[0]?.id || '');
+  const [newClassId, setNewClassId] = useState('');
+  const [newInitialModule, setNewInitialModule] = useState('');
+  const [newCourseMonths, setNewCourseMonths] = useState<number>(
+    Math.max(1, Number(courses[0]?.durationMonths || 12))
+  );
+  const [newCourseFee, setNewCourseFee] = useState<number>(Number(courses[0]?.monthlyFee || 0));
+
   const [dueDay, setDueDay] = useState(10);
   const [enrollmentDate, setEnrollmentDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [enrollmentFee, setEnrollmentFee] = useState(150);
@@ -167,6 +229,40 @@ export const AddStudentTab: React.FC<Props> = ({
   const [materialPaymentMethod, setMaterialPaymentMethod] = useState('Isento');
   const [materialInstallments, setMaterialInstallments] = useState(0);
   const [notes, setNotes] = useState('');
+
+  // Staff: Consultor (sempre em branco por padrão; apenas Comercial ou Diretor) & Representante (padrão Diretor; Diretor, Comercial ou Secretária)
+  const consultorOptions = useMemo(
+    () =>
+      getEligibleConsultores({
+        colaboradores,
+        userAccounts,
+        representatives,
+        schoolInfo,
+      }),
+    [colaboradores, userAccounts, representatives, schoolInfo]
+  );
+
+  const representativePool = useMemo(
+    () =>
+      getEligibleSchoolRepresentatives({
+        colaboradores,
+        userAccounts,
+        representatives,
+        schoolInfo,
+      }),
+    [colaboradores, userAccounts, representatives, schoolInfo]
+  );
+
+  const [sellerName, setSellerName] = useState<string>('');
+  const [schoolRepresentativeName, setSchoolRepresentativeName] = useState<string>(
+    () => representativePool.defaultName || ''
+  );
+
+  useEffect(() => {
+    if (!schoolRepresentativeName && representativePool.defaultName) {
+      setSchoolRepresentativeName(representativePool.defaultName);
+    }
+  }, [representativePool.defaultName, schoolRepresentativeName]);
 
   // Step 5: Contract & Signatures
   const [signatureDataUrl, setSignatureDataUrl] = useState<string>('');
@@ -182,6 +278,50 @@ export const AddStudentTab: React.FC<Props> = ({
       ? previewNextContractNumber(schoolInfo, contracts)
       : `CTR-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
   );
+
+  // Mirror student data to guardian whenever isSelfResponsible (+18) is active
+  useEffect(() => {
+    if (!isSelfResponsible) return;
+    setParentName(name);
+    setParentCpf(cpf);
+    setParentBirthDate(birthDate);
+    setRelationship('Próprio');
+    setParentPhone(phone);
+    setParentEmail(email);
+  }, [isSelfResponsible, name, cpf, birthDate, phone, email]);
+
+  // Ensure initial course is seeded if courses load after mount
+  useEffect(() => {
+    if (enrolledCourses.length === 0 && courses.length > 0) {
+      const firstCourse = courses[0];
+      const firstCls = classes.find((c) => c.courseId === firstCourse.id) || classes[0];
+      const months = Math.max(1, Number(firstCourse.durationMonths || 12));
+      const fee = Number(firstCourse.monthlyFee || 0);
+      setSelectedCourseId(firstCourse.id);
+      if (firstCls) setSelectedClassId(firstCls.id);
+      setEnrolledCourses([
+        {
+          id: `enr-${Date.now()}`,
+          courseId: firstCourse.id,
+          courseName: firstCourse.name,
+          classId: firstCls?.id || '',
+          className: firstCls?.name || '',
+          initialModule: firstCourse.modules?.[0] || '',
+          currentModule: firstCourse.modules?.[0] || '',
+          mode: courseStudyMode,
+          sequenceOrder: 1,
+          status: 'Em andamento',
+          scheduleDays: firstCls?.scheduleDays || [],
+          scheduleTime: firstCls?.scheduleTime || '',
+          room: firstCls?.room || '',
+          durationMonths: months,
+          monthlyFee: fee,
+          totalCourseAmount: Number((months * fee).toFixed(2)),
+          isPrimary: true,
+        },
+      ]);
+    }
+  }, [courses, classes, enrolledCourses.length, courseStudyMode]);
 
   // Pre-fill from initialPreEnrollment
   useEffect(() => {
@@ -201,16 +341,67 @@ export const AddStudentTab: React.FC<Props> = ({
         setSelectedCourseId(matchedCourse.id);
         const matchingClass = classes.find((cls) => cls.courseId === matchedCourse.id);
         if (matchingClass) setSelectedClassId(matchingClass.id);
+        const months = Math.max(1, Number(matchedCourse.durationMonths || 12));
+        const fee = Number(matchedCourse.monthlyFee || 0);
+        setEnrolledCourses([
+          {
+            id: `enr-pre-${Date.now()}`,
+            courseId: matchedCourse.id,
+            courseName: matchedCourse.name,
+            classId: matchingClass?.id || '',
+            className: matchingClass?.name || '',
+            initialModule: matchedCourse.modules?.[0] || '',
+            currentModule: matchedCourse.modules?.[0] || '',
+            mode: 'simultaneo',
+            sequenceOrder: 1,
+            status: 'Em andamento',
+            scheduleDays: matchingClass?.scheduleDays || [],
+            scheduleTime: matchingClass?.scheduleTime || '',
+            room: matchingClass?.room || '',
+            durationMonths: months,
+            monthlyFee: fee,
+            totalCourseAmount: Number((months * fee).toFixed(2)),
+            isPrimary: true,
+          },
+        ]);
       }
     }
   }, [initialPreEnrollment, courses, classes]);
 
-  const currentCourse = courses.find((c) => c.id === selectedCourseId) || courses[0];
-  const eligibleClasses = classes.filter((c) => c.courseId === currentCourse?.id);
-  const chosenClass = eligibleClasses.find((c) => c.id === selectedClassId) || eligibleClasses[0] || classes[0];
+  const normalizedEnrolledCourses = useMemo(
+    () => normalizeCourseEnrollmentStatuses(enrolledCourses),
+    [enrolledCourses]
+  );
 
-  const defaultRep = representatives.find((r) => r.isDefault) || representatives[0];
-  const repName = defaultRep?.name || schoolInfo?.directorName || 'Diretoria Escolar';
+  const courseSummary = useMemo(
+    () => summarizeContractedCourses(normalizedEnrolledCourses),
+    [normalizedEnrolledCourses]
+  );
+
+  const primaryEnrollment = useMemo(
+    () =>
+      normalizedEnrolledCourses.find((ec) => ec.status === 'Em andamento' && ec.isPrimary) ||
+      normalizedEnrolledCourses.find((ec) => ec.status === 'Em andamento') ||
+      normalizedEnrolledCourses[0],
+    [normalizedEnrolledCourses]
+  );
+
+  const currentCourse =
+    courses.find((c) => c.id === (primaryEnrollment?.courseId || selectedCourseId)) || courses[0];
+  const chosenClass =
+    classes.find((c) => c.id === (primaryEnrollment?.classId || selectedClassId)) ||
+    classes.find((c) => c.courseId === currentCourse?.id) ||
+    classes[0];
+
+  const selectedRepOpt =
+    representativePool.options.find((r) => r.name === schoolRepresentativeName) ||
+    representativePool.options[0];
+  const repName =
+    schoolRepresentativeName ||
+    selectedRepOpt?.name ||
+    schoolInfo?.directorName ||
+    '';
+
   const activeTemplate = useMemo(
     () => contractTemplates.find((t) => t.isDefault) || contractTemplates[0] || INITIAL_CONTRACT_TEMPLATES[0],
     [contractTemplates]
@@ -236,23 +427,51 @@ export const AddStudentTab: React.FC<Props> = ({
     [enrollmentPaymentStatus, enrollmentDueDate, enrollmentDate]
   );
 
+  const effectiveInstallments = useMemo(() => {
+    if (normalizedEnrolledCourses.length > 0) {
+      return Math.max(1, courseSummary.totalDurationMonths);
+    }
+    return Math.max(1, Number(currentCourse?.durationMonths || 12));
+  }, [normalizedEnrolledCourses.length, courseSummary.totalDurationMonths, currentCourse?.durationMonths]);
+
+  const effectiveInstallmentValue = useMemo(() => {
+    if (normalizedEnrolledCourses.length > 1) {
+      return effectiveInstallments > 0
+        ? Number((courseSummary.totalTuitionAmount / effectiveInstallments).toFixed(2))
+        : 0;
+    }
+    if (normalizedEnrolledCourses.length === 1) {
+      return Number(normalizedEnrolledCourses[0].monthlyFee || currentCourse?.monthlyFee || 0);
+    }
+    return Number(currentCourse?.monthlyFee || 0);
+  }, [
+    normalizedEnrolledCourses,
+    courseSummary.totalTuitionAmount,
+    effectiveInstallments,
+    currentCourse?.monthlyFee,
+  ]);
+
   const installmentSchedule = useMemo(() => {
     const startIso = entryPaymentDate || enrollmentDate || new Date().toISOString().split('T')[0];
-    const courseInstallments = Math.max(1, Number(currentCourse?.durationMonths || 12));
     const clampedDueDay = Math.max(1, Math.min(31, Number(dueDay || 10)));
-    return calculateInstallmentScheduleDates(startIso, courseInstallments, clampedDueDay);
-  }, [entryPaymentDate, enrollmentDate, currentCourse?.durationMonths, dueDay]);
+    return calculateInstallmentScheduleDates(startIso, effectiveInstallments, clampedDueDay);
+  }, [entryPaymentDate, enrollmentDate, effectiveInstallments, dueDay]);
 
   const { renderedContractHtml, contractStartDate, contractEndDate, contractTotalAmount } = useMemo(() => {
     const startIso = entryPaymentDate || enrollmentDate || new Date().toISOString().split('T')[0];
-    const courseInstallments = Math.max(1, Number(currentCourse?.durationMonths || 12));
     const clampedDueDay = Math.max(1, Math.min(31, Number(dueDay || 10)));
     const endIso =
-      calculateInstallmentEndDate(startIso, courseInstallments) ||
+      calculateInstallmentEndDate(startIso, effectiveInstallments) ||
       new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().split('T')[0];
-    const monthly = currentCourse?.monthlyFee || 0;
-    const totalAmt = monthly * courseInstallments + (enrollmentFee || 0);
+    const coursesSubtotal =
+      normalizedEnrolledCourses.length > 0
+        ? courseSummary.totalTuitionAmount
+        : (currentCourse?.monthlyFee || 0) * effectiveInstallments;
+    const totalAmt = Number((coursesSubtotal + (enrollmentFee || 0)).toFixed(2));
     const targetClass = chosenClass || classes[0];
+
+    const effectiveRespName = isSelfResponsible ? name || 'Contratante' : parentName || name || 'Contratante';
+    const effectiveRespCpf = isSelfResponsible ? cpf || '000.000.000-00' : parentCpf || cpf || '000.000.000-00';
 
     const draftStudent: Student = {
       id: 'draft-student',
@@ -277,23 +496,29 @@ export const AddStudentTab: React.FC<Props> = ({
         zip,
       },
       parent: {
-        name: parentName || name || 'Contratante',
-        cpf: parentCpf || cpf || '000.000.000-00',
-        birthDate: parentBirthDate || undefined,
-        relationship,
-        phone: parentPhone || phone,
-        email: parentEmail || email,
-        isFinancialResponsible: !isSelfResponsible && !!parentName,
+        name: effectiveRespName,
+        cpf: effectiveRespCpf,
+        birthDate: (isSelfResponsible ? birthDate : parentBirthDate) || undefined,
+        relationship: isSelfResponsible ? 'Próprio' : relationship,
+        phone: (isSelfResponsible ? phone : parentPhone) || phone,
+        email: (isSelfResponsible ? email : parentEmail) || email,
+        isFinancialResponsible: !isSelfResponsible && !!parentName.trim(),
+        isSelfResponsible,
       },
-      classId: targetClass?.id || '',
-      className: targetClass?.name || 'Turma Regular',
-      courseId: currentCourse?.id || '',
-      courseName: currentCourse?.name || 'Curso Regular',
+      classId: primaryEnrollment?.classId || targetClass?.id || '',
+      className: primaryEnrollment?.className || targetClass?.name || 'Turma Regular',
+      courseId: primaryEnrollment?.courseId || currentCourse?.id || '',
+      courseName: primaryEnrollment?.courseName || currentCourse?.name || 'Curso Regular',
+      currentModule: primaryEnrollment?.currentModule || primaryEnrollment?.initialModule || undefined,
+      customScheduleDays: primaryEnrollment?.scheduleDays || targetClass?.scheduleDays,
+      customScheduleTime: primaryEnrollment?.scheduleTime || targetClass?.scheduleTime,
+      customRoom: primaryEnrollment?.room || targetClass?.room,
+      enrolledCourses: normalizedEnrolledCourses,
       enrollmentDate: enrollmentDate || startIso,
       enrollmentFee: Number(enrollmentFee || 0),
       enrollmentDueDate: enrollmentDueDate || enrollmentDate || startIso,
       enrollmentPaymentStatus,
-      monthlyFee: monthly,
+      monthlyFee: effectiveInstallmentValue,
       dueDay: clampedDueDay,
       status: 'Ativo',
       documents: [],
@@ -311,13 +536,18 @@ export const AddStudentTab: React.FC<Props> = ({
       enrollmentFee,
       enrollmentDueDate: enrollmentDueDate || startIso,
       enrollmentDate: startIso,
-      installments: courseInstallments,
-      installmentValue: monthly,
+      installments: effectiveInstallments,
+      installmentValue: effectiveInstallmentValue,
       dueDay: clampedDueDay,
       startDate: startIso,
       endDate: endIso,
-      sellerName: 'Secretaria / Atendimento Presencial',
-      representative: defaultRep,
+      sellerName: sellerName.trim(),
+      representative: selectedRepOpt?.representativeRef,
+      schoolRepresentativeName: repName,
+      contractedCourses: normalizedEnrolledCourses,
+      courseDeliveryMode: courseSummary.deliveryMode,
+      customCourseName: courseSummary.combinedCourseNames || currentCourse?.name,
+      customClassName: courseSummary.combinedActiveClassNames || targetClass?.name,
       studentProfession: profession || 'Estudante',
       paymentMethod,
       entryPaymentDate,
@@ -368,23 +598,31 @@ export const AddStudentTab: React.FC<Props> = ({
     enrollmentDate,
     enrollmentFee,
     enrollmentDueDate,
+    enrollmentPaymentStatus,
     paymentMethod,
     entryPaymentDate,
     workbooksCount,
     materialPaymentMethod,
     materialInstallments,
-    defaultRep,
+    sellerName,
+    selectedRepOpt,
+    repName,
     resolvedLogoUrl,
     alreadySignedContract,
     manualEnrollmentNumber,
     nextAutoEnrollmentPreview,
+    normalizedEnrolledCourses,
+    courseSummary,
+    primaryEnrollment,
+    effectiveInstallments,
+    effectiveInstallmentValue,
   ]);
 
   // Handle self responsible
   const handleToggleSelfResponsible = (checked: boolean) => {
     setIsSelfResponsible(checked);
     if (checked) {
-      setParentName(name + ' (Próprio)');
+      setParentName(name);
       setParentCpf(cpf);
       setParentBirthDate(birthDate);
       setRelationship('Próprio');
@@ -398,6 +636,102 @@ export const AddStudentTab: React.FC<Props> = ({
       setParentPhone('');
       setParentEmail('');
     }
+  };
+
+  // Multi-course handlers
+  const handleChangeAllCourseModes = (nextMode: CourseStudyMode) => {
+    setCourseStudyMode(nextMode);
+    setEnrolledCourses((prev) =>
+      normalizeCourseEnrollmentStatuses(
+        prev.map((item, idx) => ({
+          ...item,
+          mode: nextMode,
+          status:
+            nextMode === 'simultaneo'
+              ? item.status === 'Concluído'
+                ? 'Concluído'
+                : 'Em andamento'
+              : idx === 0
+              ? 'Em andamento'
+              : 'Aguardando',
+        }))
+      )
+    );
+  };
+
+  const handleUpdateCourseItem = (idx: number, patch: Partial<StudentCourseEnrollment>) => {
+    setEnrolledCourses((prev) =>
+      normalizeCourseEnrollmentStatuses(
+        prev.map((item, i) => {
+          if (i !== idx) return item;
+          const updated = { ...item, ...patch };
+          const months = Math.max(1, Number(updated.durationMonths || 12));
+          const fee = Math.max(0, Number(updated.monthlyFee || 0));
+          updated.totalCourseAmount = Number((months * fee).toFixed(2));
+          return updated;
+        })
+      )
+    );
+  };
+
+  const handleOpenAddCourseBox = () => {
+    const unused = courses.find((c) => !normalizedEnrolledCourses.some((e) => e.courseId === c.id)) || courses[0];
+    if (unused) {
+      const cls = classes.find((c) => c.courseId === unused.id);
+      setNewCourseId(unused.id);
+      setNewClassId(cls?.id || '');
+      setNewInitialModule(unused.modules?.[0] || '');
+      setNewCourseMonths(Math.max(1, Number(unused.durationMonths || 12)));
+      setNewCourseFee(Number(unused.monthlyFee || 0));
+    }
+    setShowAddCourseBox(true);
+  };
+
+  const handleConfirmAddCourse = () => {
+    const courseObj = courses.find((c) => c.id === newCourseId) || courses[0];
+    if (!courseObj) {
+      toast.error('Cadastre pelo menos um curso em Configurações da Escola.');
+      return;
+    }
+    const clsObj = classes.find((c) => c.id === newClassId) || classes.find((c) => c.courseId === courseObj.id);
+    const months = Math.max(1, Number(newCourseMonths || courseObj.durationMonths || 12));
+    const fee = Math.max(0, Number(newCourseFee ?? courseObj.monthlyFee ?? 0));
+    const entry: StudentCourseEnrollment = {
+      id: `enr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      courseId: courseObj.id,
+      courseName: courseObj.name,
+      classId: clsObj?.id || '',
+      className: clsObj?.name || '',
+      initialModule: newInitialModule || courseObj.modules?.[0] || '',
+      currentModule: newInitialModule || courseObj.modules?.[0] || '',
+      mode: courseStudyMode,
+      sequenceOrder: normalizedEnrolledCourses.length + 1,
+      status: courseStudyMode === 'simultaneo' ? 'Em andamento' : 'Aguardando',
+      scheduleDays: clsObj?.scheduleDays || [],
+      scheduleTime: clsObj?.scheduleTime || '',
+      room: clsObj?.room || '',
+      durationMonths: months,
+      monthlyFee: fee,
+      totalCourseAmount: Number((months * fee).toFixed(2)),
+      isPrimary: normalizedEnrolledCourses.length === 0,
+    };
+    setEnrolledCourses((prev) => normalizeCourseEnrollmentStatuses([...prev, entry]));
+    setShowAddCourseBox(false);
+    toast.success(`Curso "${courseObj.name}" adicionado à matrícula!`);
+  };
+
+  const handleRemoveCourseItem = (idx: number) => {
+    if (normalizedEnrolledCourses.length <= 1) {
+      toast.info('O aluno precisa ter pelo menos 1 curso vinculado.');
+      return;
+    }
+    setEnrolledCourses((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      if (next.length > 0 && !next.some((c) => c.isPrimary)) {
+        next[0] = { ...next[0], isPrimary: true };
+      }
+      return normalizeCourseEnrollmentStatuses(next);
+    });
   };
 
   // Quick ViaCEP lookup (auto & manual)
@@ -467,8 +801,8 @@ export const AddStudentTab: React.FC<Props> = ({
       setStep(1);
       return;
     }
-    if (!targetClass || !currentCourse) {
-      toast.error('Cadastre/selecione um curso e uma turma antes de concluir a matrícula.');
+    if (normalizedEnrolledCourses.length === 0 && (!targetClass || !currentCourse)) {
+      toast.error('Adicione pelo menos um curso e turma antes de concluir a matrícula.');
       setStep(4);
       return;
     }
@@ -483,13 +817,19 @@ export const AddStudentTab: React.FC<Props> = ({
       }
     }
 
-    const courseInstallments = Math.max(1, Number(currentCourse?.durationMonths || 12));
     const clampedDueDay = Math.max(1, Math.min(31, Number(dueDay || 10)));
     const effectiveContractNumber = alreadySignedContract
       ? manualContractNumber.trim()
       : contractNumber;
 
-    // 1. Create Student (manual enrollment number only when alreadySignedContract is checked)
+    const effectiveRespName = isSelfResponsible ? name.trim() : parentName.trim() || name.trim();
+    const effectiveRespCpf = isSelfResponsible ? cpf.trim() : (parentCpf || cpf).trim();
+    const combinedCourseName =
+      courseSummary.combinedCourseNames || currentCourse?.name || 'Curso Regular';
+    const combinedClassName =
+      courseSummary.combinedActiveClassNames || targetClass?.name || 'Turma Regular';
+
+    // 1. Create Student
     const student = onAddStudent(
       {
         enrollmentNumber: alreadySignedContract ? manualEnrollmentNumber.trim() : undefined,
@@ -512,18 +852,24 @@ export const AddStudentTab: React.FC<Props> = ({
           zip,
         },
         parent: {
-          name: parentName || name,
-          cpf: (parentCpf || cpf).trim(),
-          birthDate: parentBirthDate || undefined,
-          relationship,
-          phone: parentPhone || phone,
-          email: parentEmail || email,
-          isFinancialResponsible: !isSelfResponsible && !!parentName,
+          name: effectiveRespName,
+          cpf: effectiveRespCpf,
+          birthDate: (isSelfResponsible ? birthDate : parentBirthDate) || undefined,
+          relationship: isSelfResponsible ? 'Próprio' : relationship,
+          phone: (isSelfResponsible ? phone : parentPhone) || phone,
+          email: (isSelfResponsible ? email : parentEmail) || email,
+          isFinancialResponsible: !isSelfResponsible && !!parentName.trim(),
+          isSelfResponsible,
         },
-        classId: targetClass.id,
-        className: targetClass.name,
-        courseId: currentCourse.id,
-        courseName: currentCourse.name,
+        classId: primaryEnrollment?.classId || targetClass?.id || '',
+        className: primaryEnrollment?.className || targetClass?.name || 'Turma Regular',
+        courseId: primaryEnrollment?.courseId || currentCourse?.id || '',
+        courseName: primaryEnrollment?.courseName || currentCourse?.name || 'Curso Regular',
+        currentModule: primaryEnrollment?.currentModule || primaryEnrollment?.initialModule || undefined,
+        customScheduleDays: primaryEnrollment?.scheduleDays || targetClass?.scheduleDays,
+        customScheduleTime: primaryEnrollment?.scheduleTime || targetClass?.scheduleTime,
+        customRoom: primaryEnrollment?.room || targetClass?.room,
+        enrolledCourses: normalizedEnrolledCourses,
         enrollmentDate: enrollmentDate || contractStartDate,
         enrollmentFee: Number(enrollmentFee || 0),
         enrollmentDueDate: enrollmentDueDate || enrollmentDate || contractStartDate,
@@ -532,7 +878,7 @@ export const AddStudentTab: React.FC<Props> = ({
           enrollmentPaymentStatus === 'Pago'
             ? new Date().toISOString().split('T')[0]
             : undefined,
-        monthlyFee: currentCourse.monthlyFee,
+        monthlyFee: effectiveInstallmentValue,
         dueDay: clampedDueDay,
         status: 'Ativo',
         notes,
@@ -551,11 +897,15 @@ export const AddStudentTab: React.FC<Props> = ({
       {
         skipAutoContract: Boolean(onSaveContract),
         skipAutoBillets: alreadySignedContract ? !generateBilletsForLegacy : false,
-        installments: courseInstallments,
+        installments: effectiveInstallments,
         enrollmentFee: Number(enrollmentFee || 0),
         enrollmentPaymentStatus,
         entryPaymentDate: entryPaymentDate || contractStartDate,
         paymentMethod,
+        sellerName: sellerName.trim(),
+        schoolRepresentativeName: repName,
+        contractedCourses: normalizedEnrolledCourses,
+        totalAmountOverride: contractTotalAmount,
       }
     );
 
@@ -568,18 +918,20 @@ export const AddStudentTab: React.FC<Props> = ({
           studentId: student.id,
           studentName: student.name,
           studentCpf: student.cpf,
-          responsibleName: !isSelfResponsible && parentName ? parentName : undefined,
-          responsibleCpf: !isSelfResponsible && parentCpf ? parentCpf : undefined,
-          courseName: currentCourse.name,
-          className: targetClass.name,
-          sellerName: 'Cadastro Legado / Contrato Físico',
+          responsibleName: effectiveRespName,
+          responsibleCpf: effectiveRespCpf,
+          courseName: combinedCourseName,
+          className: combinedClassName,
+          contractedCourses: normalizedEnrolledCourses,
+          courseDeliveryMode: courseSummary.deliveryMode,
+          sellerName: sellerName.trim(),
           schoolRepresentativeName: repName,
           totalAmount: contractTotalAmount,
           enrollmentFee,
           enrollmentDueDate: enrollmentDueDate || enrollmentDate || contractStartDate,
           enrollmentPaymentStatus,
-          installments: courseInstallments,
-          installmentValue: currentCourse.monthlyFee,
+          installments: effectiveInstallments,
+          installmentValue: effectiveInstallmentValue,
           dueDay: clampedDueDay,
           studentProfession: profession || 'Estudante',
           paymentMethod,
@@ -595,7 +947,7 @@ export const AddStudentTab: React.FC<Props> = ({
           manualSigned: true,
           isLockedSigned: false,
           renderedText: undefined,
-          signedByName: !isSelfResponsible && parentName ? parentName : student.name,
+          signedByName: effectiveRespName,
           signedAt: entryPaymentDate || contractStartDate,
           notes: notes
             ? `${notes} • Contrato físico já assinado manualmente.`
@@ -612,18 +964,20 @@ export const AddStudentTab: React.FC<Props> = ({
           studentId: student.id,
           studentName: student.name,
           studentCpf: student.cpf,
-          responsibleName: !isSelfResponsible && parentName ? parentName : undefined,
-          responsibleCpf: !isSelfResponsible && parentCpf ? parentCpf : undefined,
-          courseName: currentCourse.name,
-          className: targetClass.name,
-          sellerName: 'Secretaria / Atendimento Presencial',
+          responsibleName: effectiveRespName,
+          responsibleCpf: effectiveRespCpf,
+          courseName: combinedCourseName,
+          className: combinedClassName,
+          contractedCourses: normalizedEnrolledCourses,
+          courseDeliveryMode: courseSummary.deliveryMode,
+          sellerName: sellerName.trim(),
           schoolRepresentativeName: repName,
           totalAmount: contractTotalAmount,
           enrollmentFee,
           enrollmentDueDate: enrollmentDueDate || enrollmentDate || contractStartDate,
           enrollmentPaymentStatus,
-          installments: courseInstallments,
-          installmentValue: currentCourse.monthlyFee,
+          installments: effectiveInstallments,
+          installmentValue: effectiveInstallmentValue,
           dueDay: clampedDueDay,
           studentProfession: profession || 'Estudante',
           paymentMethod,
@@ -641,7 +995,7 @@ export const AddStudentTab: React.FC<Props> = ({
           documentVersion: 1,
           renderedText: isSigned ? renderedContractHtml : undefined,
           signatureDataUrl: signatureDataUrl || undefined,
-          signedByName: isSigned ? parentName || student.name : undefined,
+          signedByName: isSigned ? effectiveRespName : undefined,
           signedAt: signatureDataUrl ? new Date().toISOString() : undefined,
           schoolSignatureDataUrl: schoolSignatureDataUrl || undefined,
           schoolSignedByName: schoolSignatureDataUrl ? repName : undefined,
@@ -1214,20 +1568,29 @@ export const AddStudentTab: React.FC<Props> = ({
         {/* STEP 3: RESPONSÁVEL LEGAL / FINANCEIRO */}
         {step === 3 && (
           <div className="space-y-4 text-xs animate-in fade-in">
-            <div className="flex items-center justify-between pb-2 border-b">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b">
               <h3 className="font-bold text-sm text-slate-900">
                 Etapa 3: Responsável Legal e Financeiro
               </h3>
-              <label className="flex items-center space-x-2 text-indigo-700 font-medium cursor-pointer">
+              <label className="flex items-center space-x-2 text-indigo-700 font-bold cursor-pointer bg-indigo-50 px-3 py-1.5 rounded-lg border border-indigo-200">
                 <input
                   type="checkbox"
                   checked={isSelfResponsible}
                   onChange={(e) => handleToggleSelfResponsible(e.target.checked)}
                   className="rounded text-indigo-600 focus:ring-indigo-500"
                 />
-                <span>Aluno é o próprio responsável financeiro (+18)</span>
+                <span>O aluno é o próprio responsável (+18)</span>
               </label>
             </div>
+
+            {isSelfResponsible && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-2 text-emerald-900">
+                <Lock className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <div className="text-[11px]">
+                  <strong>Responsável próprio (+18) ativo:</strong> Os campos de responsável separado ficam invalidados e o sistema utiliza automaticamente os dados do próprio aluno (<strong>{name || 'Aluno'}</strong> • CPF <strong>{cpf || '—'}</strong>) como contratante legal e financeiro.
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
@@ -1236,10 +1599,13 @@ export const AddStudentTab: React.FC<Props> = ({
                 </label>
                 <input
                   type="text"
-                  value={parentName}
+                  value={isSelfResponsible ? name : parentName}
                   onChange={(e) => setParentName(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
-                  required
+                  disabled={isSelfResponsible}
+                  className={`w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 ${
+                    isSelfResponsible ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''
+                  }`}
+                  required={!isSelfResponsible}
                 />
               </div>
 
@@ -1248,14 +1614,17 @@ export const AddStudentTab: React.FC<Props> = ({
                   Grau de Parentesco
                 </label>
                 <select
-                  value={relationship}
+                  value={isSelfResponsible ? 'Próprio' : relationship}
                   onChange={(e) => setRelationship(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  disabled={isSelfResponsible}
+                  className={`w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 ${
+                    isSelfResponsible ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-white'
+                  }`}
                 >
                   <option value="Mãe">Mãe</option>
                   <option value="Pai">Pai</option>
                   <option value="Cônjuge">Cônjuge</option>
-                  <option value="Próprio">Próprio / Autônomo</option>
+                  <option value="Próprio">Próprio / Autônomo (+18)</option>
                   <option value="Outro Responsável Legal">Outro Responsável Legal</option>
                 </select>
               </div>
@@ -1267,9 +1636,12 @@ export const AddStudentTab: React.FC<Props> = ({
                 <input
                   type="text"
                   placeholder={STANDARD_PLACEHOLDERS.cpf}
-                  value={parentCpf}
+                  value={isSelfResponsible ? cpf : parentCpf}
                   onChange={(e) => setParentCpf(maskCpfOrCnpj(e.target.value))}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  disabled={isSelfResponsible}
+                  className={`w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono ${
+                    isSelfResponsible ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''
+                  }`}
                 />
               </div>
 
@@ -1279,9 +1651,12 @@ export const AddStudentTab: React.FC<Props> = ({
                 </label>
                 <input
                   type="date"
-                  value={parentBirthDate}
+                  value={isSelfResponsible ? birthDate : parentBirthDate}
                   onChange={(e) => setParentBirthDate(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  disabled={isSelfResponsible}
+                  className={`w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 ${
+                    isSelfResponsible ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-white'
+                  }`}
                 />
               </div>
 
@@ -1290,9 +1665,12 @@ export const AddStudentTab: React.FC<Props> = ({
                 <input
                   type="tel"
                   placeholder={STANDARD_PLACEHOLDERS.phone}
-                  value={parentPhone}
+                  value={isSelfResponsible ? phone : parentPhone}
                   onChange={(e) => setParentPhone(maskPhone(e.target.value))}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  disabled={isSelfResponsible}
+                  className={`w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono ${
+                    isSelfResponsible ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''
+                  }`}
                 />
               </div>
 
@@ -1301,9 +1679,12 @@ export const AddStudentTab: React.FC<Props> = ({
                 <input
                   type="email"
                   placeholder={STANDARD_PLACEHOLDERS.email}
-                  value={parentEmail}
+                  value={isSelfResponsible ? email : parentEmail}
                   onChange={(e) => setParentEmail(normalizeEmail(e.target.value))}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500"
+                  disabled={isSelfResponsible}
+                  className={`w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 ${
+                    isSelfResponsible ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''
+                  }`}
                 />
               </div>
             </div>
@@ -1329,48 +1710,316 @@ export const AddStudentTab: React.FC<Props> = ({
           </div>
         )}
 
-        {/* STEP 4: ESCOLHA DO CURSO E TURMA */}
+        {/* STEP 4: ESCOLHA DO(S) CURSO(S), TURMA(S) E CONDIÇÕES */}
         {step === 4 && (
           <div className="space-y-4 text-xs animate-in fade-in">
             <h3 className="font-bold text-sm text-slate-900 pb-2 border-b">
-              Etapa 4: Escolha do Curso, Turma e Condições
+              Etapa 4: Cursos, Turmas, Horários e Condições
             </h3>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Curso Desejado *</label>
-                <select
-                  value={selectedCourseId}
-                  onChange={(e) => {
-                    setSelectedCourseId(e.target.value);
-                    setSelectedClassId('');
-                  }}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                >
-                  {courses.map((co) => (
-                    <option key={co.id} value={co.id}>
-                      {co.name} (R$ {co.monthlyFee.toFixed(2)}/mês)
-                    </option>
-                  ))}
-                </select>
+            {/* Multi-course selector & mode */}
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 className="font-bold text-slate-900 flex items-center gap-1.5">
+                    <Layers className="w-4 h-4 text-indigo-600" />
+                    <span>Cursos &amp; Turmas Contratados ({normalizedEnrolledCourses.length})</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Inclua um ou mais cursos (ex: ADM + Informática). Todos somam tempo e valor no contrato automaticamente.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex p-0.5 bg-white border border-slate-300 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => handleChangeAllCourseModes('simultaneo')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                        courseStudyMode === 'simultaneo'
+                          ? 'bg-indigo-600 text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      Simultâneos (ao mesmo tempo)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleChangeAllCourseModes('sequencial')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                        courseStudyMode === 'sequencial'
+                          ? 'bg-indigo-600 text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      Sequenciais (um após o outro)
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleOpenAddCourseBox}
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-[11px] flex items-center gap-1 shadow-2xs transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Adicionar Curso</span>
+                  </button>
+                </div>
               </div>
 
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Turma Disponível *</label>
-                <select
-                  value={selectedClassId}
-                  onChange={(e) => setSelectedClassId(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                  required
-                >
-                  <option value="">Selecione uma turma...</option>
-                  {eligibleClasses.map((cls) => (
-                    <option key={cls.id} value={cls.id}>
-                      {cls.name} - {cls.scheduleDays.join('/')} {cls.scheduleTime} ({cls.enrolledStudentIds.length}/{cls.maxCapacity} vagas)
-                    </option>
-                  ))}
-                </select>
+              {showAddCourseBox && (
+                <div className="p-3.5 bg-indigo-50 border border-indigo-200 rounded-xl space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-indigo-950">Adicionar Curso na Matrícula</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddCourseBox(false)}
+                      className="text-[11px] text-slate-500 hover:text-slate-800"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Curso *</label>
+                      <select
+                        value={newCourseId}
+                        onChange={(e) => {
+                          const c = courses.find((cr) => cr.id === e.target.value);
+                          setNewCourseId(e.target.value);
+                          const cls = classes.find((cl) => cl.courseId === e.target.value);
+                          setNewClassId(cls?.id || '');
+                          setNewInitialModule(c?.modules?.[0] || '');
+                          setNewCourseMonths(Math.max(1, Number(c?.durationMonths || 12)));
+                          setNewCourseFee(Number(c?.monthlyFee || 0));
+                        }}
+                        className="w-full border border-slate-300 rounded-lg p-2 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        {courses.map((co) => (
+                          <option key={co.id} value={co.id}>
+                            {co.name} ({co.durationMonths}m • R$ {co.monthlyFee.toFixed(2)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Turma *</label>
+                      <select
+                        value={newClassId}
+                        onChange={(e) => setNewClassId(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg p-2 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="">Selecione a turma...</option>
+                        {sortClassesByWeekday(
+                          classes.filter((cl) => !newCourseId || cl.courseId === newCourseId)
+                        ).map((cls) => (
+                          <option key={cls.id} value={cls.id}>
+                            {formatShortScheduleDays(cls)} • {cls.scheduleTime} • {cls.name} ({cls.enrolledStudentIds.length}/{cls.maxCapacity})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Módulo Inicial</label>
+                      <select
+                        value={newInitialModule}
+                        onChange={(e) => setNewInitialModule(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg p-2 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="">Padrão / 1º Módulo</option>
+                        {(courses.find((cr) => cr.id === newCourseId)?.modules || []).map((mod) => (
+                          <option key={mod} value={mod}>
+                            {mod}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Meses / Duração</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={newCourseMonths}
+                        onChange={(e) => setNewCourseMonths(Math.max(1, Number(e.target.value || 1)))}
+                        className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Mensalidade (R$)</label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={newCourseFee}
+                          onChange={(e) => setNewCourseFee(Math.max(0, Number(e.target.value || 0)))}
+                          className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono font-bold"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleConfirmAddCourse}
+                          className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold shrink-0"
+                        >
+                          Incluir
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2.5">
+                {normalizedEnrolledCourses.map((ec, idx) => {
+                  const courseObj = courses.find((c) => c.id === ec.courseId);
+                  const eligibleForCard = sortClassesByWeekday(
+                    classes.filter((cl) => !ec.courseId || cl.courseId === ec.courseId)
+                  );
+                  return (
+                    <div
+                      key={ec.id}
+                      className={`p-3.5 rounded-xl border bg-white space-y-2.5 ${
+                        ec.status === 'Em andamento' ? 'border-indigo-200' : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-bold text-[10px]">
+                            #{idx + 1}
+                          </span>
+                          <span className="font-bold text-slate-900 text-xs">{ec.courseName}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              ec.status === 'Em andamento'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {ec.mode === 'sequencial' && ec.status === 'Em andamento'
+                              ? 'Turma Vigente (Em andamento)'
+                              : ec.mode === 'sequencial'
+                              ? 'Aguardando conclusão do anterior'
+                              : 'Em andamento (Simultâneo)'}
+                          </span>
+                        </div>
+                        {normalizedEnrolledCourses.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveCourseItem(idx)}
+                            className="text-rose-600 hover:bg-rose-50 px-2 py-1 rounded text-[11px] font-semibold flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Remover</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                        <div>
+                          <label className="block font-medium text-slate-700 mb-1">Curso *</label>
+                          <select
+                            value={ec.courseId || ''}
+                            onChange={(e) => {
+                              const nextCourse = courses.find((cr) => cr.id === e.target.value);
+                              const nextCls = classes.find((cl) => cl.courseId === e.target.value);
+                              handleUpdateCourseItem(idx, {
+                                courseId: e.target.value,
+                                courseName: nextCourse?.name || '',
+                                classId: nextCls?.id || '',
+                                className: nextCls?.name || '',
+                                initialModule: nextCourse?.modules?.[0] || '',
+                                currentModule: nextCourse?.modules?.[0] || '',
+                                scheduleDays: nextCls?.scheduleDays || [],
+                                scheduleTime: nextCls?.scheduleTime || '',
+                                room: nextCls?.room || '',
+                                durationMonths: Math.max(1, Number(nextCourse?.durationMonths || 12)),
+                                monthlyFee: Number(nextCourse?.monthlyFee || 0),
+                              });
+                            }}
+                            className="w-full border border-slate-300 rounded-lg p-2 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                          >
+                            {courses.map((co) => (
+                              <option key={co.id} value={co.id}>
+                                {co.name} ({co.durationMonths}m • R$ {co.monthlyFee.toFixed(2)}/mês)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block font-medium text-slate-700 mb-1">Turma *</label>
+                          <select
+                            value={ec.classId || ''}
+                            onChange={(e) => {
+                              const nextCls = classes.find((cl) => cl.id === e.target.value);
+                              handleUpdateCourseItem(idx, {
+                                classId: nextCls?.id || '',
+                                className: nextCls?.name || '',
+                                scheduleDays: nextCls?.scheduleDays || [],
+                                scheduleTime: nextCls?.scheduleTime || '',
+                                room: nextCls?.room || '',
+                              });
+                            }}
+                            className="w-full border border-slate-300 rounded-lg p-2 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                          >
+                            <option value="">Selecione uma turma...</option>
+                            {eligibleForCard.map((cls) => (
+                              <option key={cls.id} value={cls.id}>
+                                {cls.name} — {cls.scheduleDays.join('/')} {cls.scheduleTime} ({cls.enrolledStudentIds.length}/{cls.maxCapacity} vagas)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block font-medium text-slate-700 mb-1">Módulo Inicial</label>
+                          <select
+                            value={ec.initialModule || ''}
+                            onChange={(e) =>
+                              handleUpdateCourseItem(idx, {
+                                initialModule: e.target.value,
+                                currentModule: e.target.value,
+                              })
+                            }
+                            className="w-full border border-slate-300 rounded-lg p-2 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                          >
+                            <option value="">Módulo padrão</option>
+                            {(courseObj?.modules || []).map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2 flex flex-col justify-center">
+                          <span className="text-[10px] font-bold uppercase text-slate-500 flex items-center gap-1">
+                            <CalendarClock className="w-3 h-3 text-indigo-600" /> Dias e Horário
+                          </span>
+                          <span className="font-semibold text-slate-900 text-[11px] mt-0.5">
+                            {(ec.scheduleDays || []).length > 0 ? ec.scheduleDays!.join(', ') : 'A definir'} •{' '}
+                            {ec.scheduleTime || 'Horário da turma'}
+                          </span>
+                          {ec.room && (
+                            <span className="text-[10px] text-slate-500">Sala: {ec.room}</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
+
+              {normalizedEnrolledCourses.length > 1 && (
+                <div className="p-2.5 bg-indigo-50 border border-indigo-200 rounded-lg flex flex-wrap items-center justify-between gap-2 text-[11px] text-indigo-950">
+                  <span>
+                    <strong>Cursos contratados:</strong> {courseSummary.combinedCourseNames}
+                  </span>
+                  <span className="font-mono font-bold">
+                    Soma: {courseSummary.totalDurationMonths} meses • Valor cursos:{' '}
+                    {formatBRL(courseSummary.totalTuitionAmount)}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Bloco 1: Matrícula separada das parcelas */}
@@ -1476,12 +2125,17 @@ export const AddStudentTab: React.FC<Props> = ({
             <div className="bg-indigo-50/60 p-4 rounded-xl border border-indigo-100 space-y-3">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
-                  <span className="text-slate-500 block mb-1">Mensalidade Fixada:</span>
+                  <span className="text-slate-500 block mb-1">
+                    {normalizedEnrolledCourses.length > 1
+                      ? 'Parcela Mensal Unificada (Soma dos Cursos):'
+                      : 'Mensalidade Fixada:'}
+                  </span>
                   <span className="text-xl font-bold text-indigo-900 tabular-nums">
-                    R$ {currentCourse ? currentCourse.monthlyFee.toFixed(2) : '0.00'} / mês
+                    {formatBRL(effectiveInstallmentValue)} / mês
                   </span>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    {Math.max(1, Number(currentCourse?.durationMonths || 12))} parcelas no carnê financeiro.
+                    {effectiveInstallments} parcelas no carnê financeiro • Total cursos:{' '}
+                    {formatBRL(courseSummary.totalTuitionAmount)}
                   </p>
                 </div>
 
@@ -1503,7 +2157,7 @@ export const AddStudentTab: React.FC<Props> = ({
 
                 <div>
                   <span className="text-slate-600 font-medium block mb-1">
-                    Data de Término do Contrato ({Math.max(1, Number(currentCourse?.durationMonths || 12))}x)
+                    Data de Término do Contrato ({effectiveInstallments}x)
                   </span>
                   <div className="w-full border border-indigo-200 bg-white rounded-lg p-2 font-mono font-bold text-indigo-900">
                     {formatDateBRL(contractEndDate) || '—'}
@@ -1592,6 +2246,53 @@ export const AddStudentTab: React.FC<Props> = ({
                   onChange={(e) => setMaterialInstallments(Number(e.target.value))}
                   className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono font-bold tabular-nums outline-none focus:ring-2 focus:ring-indigo-500"
                 />
+              </div>
+            </div>
+
+            {/* Consultor & Representante Autorizado (cadastrados) */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Consultor / Vendedor Responsável
+                </label>
+                <select
+                  value={sellerName}
+                  onChange={(e) => setSellerName(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="">— Em branco (não atribuído) —</option>
+                  {consultorOptions.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.name} ({c.roleLabel})
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Padrão em branco. Lista apenas cadastros Comercial ou Diretor.
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Representante Autorizado da Escola
+                </label>
+                <select
+                  value={repName}
+                  onChange={(e) => setSchoolRepresentativeName(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  {representativePool.options.length === 0 && (
+                    <option value="">Nenhum Diretor/Comercial/Secretária cadastrado</option>
+                  )}
+                  {representativePool.options.map((r) => (
+                    <option key={r.id} value={r.name}>
+                      {r.name} ({r.roleLabel})
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Padrão: Diretor cadastrado (permite Diretor, Comercial ou Secretária).
+                </p>
               </div>
             </div>
 
@@ -1733,18 +2434,26 @@ export const AddStudentTab: React.FC<Props> = ({
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px] uppercase font-semibold">Contratante</span>
-                <span className="font-bold text-slate-800 truncate block">{parentName || name}</span>
-                <span className="text-[11px] text-slate-500 font-mono">{parentCpf || cpf}</span>
+                <span className="font-bold text-slate-800 truncate block">
+                  {isSelfResponsible ? name : parentName || name}
+                </span>
+                <span className="text-[11px] text-slate-500 font-mono">
+                  {isSelfResponsible ? cpf : parentCpf || cpf}
+                </span>
               </div>
               <div>
-                <span className="text-slate-400 block text-[10px] uppercase font-semibold">Curso & Turma</span>
-                <span className="font-bold text-indigo-900 block truncate">{currentCourse.name}</span>
-                <span className="text-[11px] text-slate-600">{chosenClass ? chosenClass.name : 'Turma Regular'}</span>
+                <span className="text-slate-400 block text-[10px] uppercase font-semibold">Curso(s) &amp; Turma(s)</span>
+                <span className="font-bold text-indigo-900 block truncate">
+                  {courseSummary.combinedCourseNames || currentCourse?.name || 'Curso Regular'}
+                </span>
+                <span className="text-[11px] text-slate-600 truncate block">
+                  {courseSummary.combinedActiveClassNames || (chosenClass ? chosenClass.name : 'Turma Regular')}
+                </span>
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px] uppercase font-semibold">Condição Comercial</span>
                 <span className="font-bold text-emerald-700 block text-sm tabular-nums">
-                  12x de {formatBRL(currentCourse.monthlyFee)}
+                  {effectiveInstallments}x de {formatBRL(effectiveInstallmentValue)}
                 </span>
                 <span className="text-[10px] text-slate-500 tabular-nums">
                   Venc. dia {dueDay} • {paymentMethod} • Total {formatBRL(contractTotalAmount)}
@@ -1769,7 +2478,8 @@ export const AddStudentTab: React.FC<Props> = ({
                         Assinatura do Contratante / Aluno
                       </h4>
                       <p className="text-[11px] text-slate-500">
-                        {parentName || name} (CPF {parentCpf || cpf})
+                        {isSelfResponsible ? name : parentName || name} (CPF{' '}
+                        {isSelfResponsible ? cpf : parentCpf || cpf})
                       </p>
                     </div>
                     {signatureDataUrl ? (

@@ -27,6 +27,8 @@ import {
   SchoolRepresentative,
   DefaultWitness,
   Colaborador,
+  UserAccount,
+  StudentCourseEnrollment,
 } from '../../types';
 import { SecretariaDashboardTab } from './tabs/SecretariaDashboardTab';
 import { StudentsTab } from './tabs/StudentsTab';
@@ -44,6 +46,7 @@ interface Props {
   courses: Course[];
   teachers: Teacher[];
   colaboradores?: Colaborador[];
+  userAccounts?: UserAccount[];
   rooms: Room[];
   preEnrollments: PreEnrollment[];
   schoolInfo: SchoolInfo;
@@ -66,6 +69,10 @@ interface Props {
       enrollmentPaymentStatus?: 'Pago' | 'Agendado';
       entryPaymentDate?: string;
       paymentMethod?: string;
+      sellerName?: string;
+      schoolRepresentativeName?: string;
+      contractedCourses?: StudentCourseEnrollment[];
+      totalAmountOverride?: number;
     }
   ) => Student;
   onUpdateStudent: (id: string, updates: Partial<Student>) => void;
@@ -104,6 +111,7 @@ export const Secretaria: React.FC<Props> = ({
   courses,
   teachers,
   colaboradores = [],
+  userAccounts = [],
   rooms,
   preEnrollments,
   schoolInfo,
@@ -287,6 +295,8 @@ export const Secretaria: React.FC<Props> = ({
             schoolInfo={schoolInfo}
             contractTemplates={contractTemplates}
             representatives={representatives}
+            colaboradores={colaboradores}
+            userAccounts={userAccounts}
             defaultWitnesses={defaultWitnesses}
             onRandomizeWitnesses={onRandomizeWitnesses}
             initialPreEnrollment={preEnrollmentForEnrollment}

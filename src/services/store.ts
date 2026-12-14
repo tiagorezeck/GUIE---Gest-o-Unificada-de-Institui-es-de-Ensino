@@ -53,7 +53,17 @@ import {
   StudentLifecycleEvent,
   TeacherDiaryClosingDocument,
   EmployeeDocumentRecord,
+  StudentCourseEnrollment,
 } from '../types';
+import {
+  getActiveClassEnrollments,
+  getEffectiveContratanteFromStudent,
+  getEligibleSchoolRepresentatives,
+  isGenericSellerPlaceholder,
+  normalizeCourseEnrollmentStatuses,
+  resolveStudentEnrolledCourses,
+  summarizeContractedCourses,
+} from '../utils/staffHelpers';
 import {
   INITIAL_ATTENDANCE,
   INITIAL_BILLETS,
@@ -589,8 +599,14 @@ function buildContractHtmlFromDeps(
     dueDay: c.dueDay || student.dueDay || 10,
     startDate: c.startDate,
     endDate: c.endDate,
-    sellerName: c.sellerName || '',
+    sellerName: isGenericSellerPlaceholder(c.sellerName) ? '' : (c.sellerName || ''),
     representative: defaultRep,
+    schoolRepresentativeName: c.schoolRepresentativeName || defaultRep?.name || deps.schoolInfo.directorName,
+    contractedCourses:
+      c.contractedCourses && c.contractedCourses.length > 0
+        ? c.contractedCourses
+        : student.enrolledCourses,
+    courseDeliveryMode: c.courseDeliveryMode,
     studentProfession: c.studentProfession || student.profession || 'Estudante',
     paymentMethod: c.paymentMethod || 'PIX / Boleto',
     entryPaymentDate: c.entryPaymentDate || c.startDate,
@@ -599,6 +615,7 @@ function buildContractHtmlFromDeps(
     workbooksCount: c.workbooksCount ?? 4,
     materialPaymentMethod: c.materialPaymentMethod || 'Isento',
     materialInstallments: c.materialInstallments ?? 0,
+    customCourseName: c.courseName,
     customClassName: c.className,
     customScheduleTime: c.classScheduleOverride,
     customNotes: c.notes,
@@ -1206,26 +1223,69 @@ export function reconcileStudentClassEnrollmentsInMemory(
   const nextStudents = safeStudents.map((s) => {
     if (!s || !s.id) return s;
     let updated = s;
-    const matchedClass = resolveClassForStudent(s, safeClasses);
-    if (matchedClass) {
+
+    if (Array.isArray(s.enrolledCourses) && s.enrolledCourses.length > 0) {
+      const normalizedCourses = normalizeCourseEnrollmentStatuses(s.enrolledCourses);
+      const primaryCourse =
+        normalizedCourses.find((ec) => ec.status === 'Em andamento' && ec.isPrimary) ||
+        normalizedCourses.find((ec) => ec.status === 'Em andamento') ||
+        normalizedCourses[0];
+      const primaryClass =
+        (primaryCourse?.classId && safeClasses.find((c) => c.id === primaryCourse.classId)) ||
+        (primaryCourse?.className && safeClasses.find((c) => c.name === primaryCourse.className)) ||
+        resolveClassForStudent(s, safeClasses);
+
       const patch: Partial<Student> = {};
-      if (s.classId !== matchedClass.id) patch.classId = matchedClass.id;
-      if (s.className !== matchedClass.name) patch.className = matchedClass.name;
-      if (!s.courseId && matchedClass.courseId) patch.courseId = matchedClass.courseId;
-      if (!s.courseName && matchedClass.courseName) patch.courseName = matchedClass.courseName;
+      if (JSON.stringify(normalizedCourses) !== JSON.stringify(s.enrolledCourses)) {
+        patch.enrolledCourses = normalizedCourses;
+      }
+      if (primaryClass) {
+        if (s.classId !== primaryClass.id) patch.classId = primaryClass.id;
+        if (s.className !== primaryClass.name) patch.className = primaryClass.name;
+      }
+      if (primaryCourse?.courseName && s.courseName !== primaryCourse.courseName) {
+        patch.courseName = primaryCourse.courseName;
+        patch.individualCourseName = primaryCourse.courseName;
+      }
+      if (primaryCourse?.courseId && s.courseId !== primaryCourse.courseId) {
+        patch.courseId = primaryCourse.courseId;
+      }
       if (Object.keys(patch).length > 0) {
         updated = { ...s, ...patch };
         studentsChanged = true;
       }
+    } else {
+      const matchedClass = resolveClassForStudent(s, safeClasses);
+      if (matchedClass) {
+        const patch: Partial<Student> = {};
+        if (s.classId !== matchedClass.id) patch.classId = matchedClass.id;
+        if (s.className !== matchedClass.name) patch.className = matchedClass.name;
+        if (!s.courseId && matchedClass.courseId) patch.courseId = matchedClass.courseId;
+        if (!s.courseName && matchedClass.courseName) patch.courseName = matchedClass.courseName;
+        if (Object.keys(patch).length > 0) {
+          updated = { ...s, ...patch };
+          studentsChanged = true;
+        }
+      }
     }
+
     studentById.set(updated.id, updated);
 
     const status = String(updated.status || 'Ativo');
-    if (!EXITED_STUDENT_STATUSES.has(status) && matchedClass) {
-      const list = classToStudentIds.get(matchedClass.id);
-      if (list && !list.includes(updated.id)) {
-        list.push(updated.id);
-      }
+    if (!EXITED_STUDENT_STATUSES.has(status)) {
+      const activeEnrollments = getActiveClassEnrollments(updated, safeClasses);
+      activeEnrollments.forEach((enr) => {
+        const matched =
+          (enr.classId && safeClasses.find((c) => c.id === enr.classId)) ||
+          (enr.className && safeClasses.find((c) => c.name === enr.className)) ||
+          (enr.id === 'legacy-primary' ? resolveClassForStudent(updated, safeClasses) : undefined);
+        if (matched) {
+          const list = classToStudentIds.get(matched.id);
+          if (list && !list.includes(updated.id)) {
+            list.push(updated.id);
+          }
+        }
+      });
     }
     return updated;
   });
@@ -3008,6 +3068,8 @@ export const SchoolStore = {
       entryPaymentDate?: string;
       paymentMethod?: string;
       sellerName?: string;
+      schoolRepresentativeName?: string;
+      contractedCourses?: StudentCourseEnrollment[];
       saleSplits?: SaleParticipantSplit[];
       leadId?: string;
       totalAmountOverride?: number;
@@ -3027,21 +3089,57 @@ export const SchoolStore = {
       state.contractTemplates[0] ||
       INITIAL_CONTRACT_TEMPLATES[0];
 
+    const repPool = getEligibleSchoolRepresentatives({
+      colaboradores: state.colaboradores,
+      userAccounts: state.userAccounts,
+      representatives: state.schoolRepresentatives,
+      schoolInfo: state.schoolInfo,
+    });
+    const resolvedRepName =
+      (opts?.schoolRepresentativeName || '').trim() ||
+      repPool.defaultName ||
+      state.schoolInfo.directorName ||
+      '';
     const defaultRep =
-      state.schoolRepresentatives.find((r) => r.isDefault) || state.schoolRepresentatives[0];
+      state.schoolRepresentatives.find((r) => r.name === resolvedRepName) ||
+      state.schoolRepresentatives.find((r) => r.isDefault) ||
+      state.schoolRepresentatives[0];
+
     const defaultWits = (state.defaultWitnesses || []).filter((w) => w.isDefault).slice(0, 2);
     const fallbackWits = defaultWits.length >= 2 ? defaultWits : (state.defaultWitnesses || []).slice(0, 2);
 
-    const installments = Math.max(1, Number(opts?.installments || course?.durationMonths || 12));
+    const effectiveCourses =
+      opts?.contractedCourses && opts.contractedCourses.length > 0
+        ? normalizeCourseEnrollmentStatuses(opts.contractedCourses)
+        : resolveStudentEnrolledCourses(student, state.classes, state.courses);
+    const courseSummary =
+      effectiveCourses.length > 0 ? summarizeContractedCourses(effectiveCourses) : null;
+
+    const installments = Math.max(
+      1,
+      Number(
+        opts?.installments ||
+          (effectiveCourses.length > 1 && courseSummary
+            ? courseSummary.totalDurationMonths
+            : course?.durationMonths || 12)
+      )
+    );
     const enrollmentFee = Math.max(0, Number(opts?.enrollmentFee ?? student.enrollmentFee ?? 0));
     const hasOverrideTotal =
       typeof opts?.totalAmountOverride === 'number' && opts.totalAmountOverride > 0;
+    const isMulti = effectiveCourses.length > 1 && Boolean(courseSummary);
+
     const installmentValue = hasOverrideTotal
       ? Number((Math.max(0, opts!.totalAmountOverride! - enrollmentFee) / installments).toFixed(2))
+      : isMulti && courseSummary
+      ? Number((courseSummary.totalTuitionAmount / installments).toFixed(2))
       : Number(student.monthlyFee || course?.monthlyFee || 0);
     const totalAmount = hasOverrideTotal
       ? Number(opts!.totalAmountOverride!.toFixed(2))
-      : installmentValue * installments + enrollmentFee;
+      : isMulti && courseSummary
+      ? Number((courseSummary.totalTuitionAmount + enrollmentFee).toFixed(2))
+      : Number((installmentValue * installments + enrollmentFee).toFixed(2));
+
     const effectiveEntry =
       (opts?.entryPaymentDate || student.enrollmentDate || new Date().toISOString().split('T')[0]).split('T')[0];
     const startDate = effectiveEntry;
@@ -3054,11 +3152,25 @@ export const SchoolStore = {
     const contractNum =
       opts?.contractNumber?.trim() || this.allocateNextContractNumber();
     const splitsList = opts?.saleSplits && opts.saleSplits.length > 0 ? opts.saleSplits : undefined;
-    const sellerName =
-      opts?.sellerName ||
-      (splitsList ? splitsList.map((s) => s.name).join(' / ') : undefined) ||
-      state.currentUser?.name ||
-      'Secretaria';
+    const rawSeller =
+      opts?.sellerName !== undefined
+        ? opts.sellerName
+        : splitsList
+        ? splitsList.map((s) => s.name).join(' / ')
+        : '';
+    const sellerName = isGenericSellerPlaceholder(rawSeller) ? '' : rawSeller.trim();
+
+    const combinedCourseName =
+      (courseSummary?.combinedCourseNames ? courseSummary.combinedCourseNames : '') ||
+      student.individualCourseName ||
+      student.courseName ||
+      course?.name ||
+      '';
+    const combinedClassName =
+      (courseSummary?.combinedActiveClassNames ? courseSummary.combinedActiveClassNames : '') ||
+      student.className ||
+      cls?.name ||
+      '';
 
     const dataMap = {
       schoolInfo: state.schoolInfo,
@@ -3077,6 +3189,9 @@ export const SchoolStore = {
       endDate,
       sellerName,
       representative: defaultRep,
+      schoolRepresentativeName: resolvedRepName,
+      contractedCourses: effectiveCourses.length > 0 ? effectiveCourses : undefined,
+      courseDeliveryMode: courseSummary?.deliveryMode,
       studentProfession: student.profession || 'Estudante',
       paymentMethod: opts?.paymentMethod || 'PIX / Boleto',
       entryPaymentDate: effectiveEntry,
@@ -3085,23 +3200,27 @@ export const SchoolStore = {
       workbooksCount: 0,
       materialPaymentMethod: 'Isento',
       materialInstallments: 0,
+      customCourseName: combinedCourseName,
+      customClassName: combinedClassName,
     };
     const isManualSigned = Boolean(opts?.manualSigned);
     const repMap = buildDataReplacementMap(dataMap);
     const renderedText =
       !isManualSigned && template ? renderContractFromTemplate(template, repMap, dataMap) : undefined;
 
-    const hasResponsible = Boolean(student.parent?.isFinancialResponsible && student.parent?.name);
+    const contratante = getEffectiveContratanteFromStudent(student);
     const newContract: Contract = {
       id: `ct-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       contractNumber: contractNum,
       studentId: student.id,
       studentName: student.name,
       studentCpf: student.cpf,
-      responsibleName: hasResponsible ? student.parent?.name : undefined,
-      responsibleCpf: hasResponsible ? student.parent?.cpf : undefined,
-      courseName: student.courseName || course?.name || '',
-      className: student.className || cls?.name || '',
+      responsibleName: contratante.name || student.name,
+      responsibleCpf: contratante.cpf || student.cpf,
+      courseName: combinedCourseName,
+      className: combinedClassName,
+      contractedCourses: effectiveCourses.length > 0 ? effectiveCourses : undefined,
+      courseDeliveryMode: courseSummary?.deliveryMode,
       totalAmount,
       enrollmentFee,
       enrollmentDueDate,
@@ -3122,7 +3241,7 @@ export const SchoolStore = {
       sellerName,
       saleSplits: splitsList,
       leadId: opts?.leadId,
-      schoolRepresentativeName: defaultRep?.name || state.schoolInfo.directorName,
+      schoolRepresentativeName: resolvedRepName,
       witnessSnapshots: isManualSigned
         ? undefined
         : fallbackWits.map((w) => ({
@@ -3133,7 +3252,7 @@ export const SchoolStore = {
           })),
       selectedWitnessIds: isManualSigned ? undefined : fallbackWits.map((w) => w.id),
       renderedText,
-      signedByName: isManualSigned ? (hasResponsible ? student.parent?.name : student.name) : undefined,
+      signedByName: isManualSigned ? contratante.name || student.name : undefined,
       signedAt: isManualSigned ? startDate : undefined,
       notes: isManualSigned ? 'Contrato assinado manualmente fora do sistema (legado).' : undefined,
       createdAt: new Date().toISOString(),
@@ -3159,6 +3278,8 @@ export const SchoolStore = {
       entryPaymentDate?: string;
       paymentMethod?: string;
       sellerName?: string;
+      schoolRepresentativeName?: string;
+      contractedCourses?: StudentCourseEnrollment[];
       saleSplits?: SaleParticipantSplit[];
       leadId?: string;
       totalAmountOverride?: number;
@@ -3170,23 +3291,58 @@ export const SchoolStore = {
     const manualMatricula = (studentData.enrollmentNumber || '').trim();
     const enrollmentNumber = manualMatricula || this.allocateNextEnrollmentNumber();
 
-    const resolvedClass = resolveClassForStudent(
-      { ...studentData, id, academicHistory: [] } as Student,
-      state.classes
-    );
+    const rawEnrolledCourses =
+      options?.contractedCourses && options.contractedCourses.length > 0
+        ? options.contractedCourses
+        : studentData.enrolledCourses;
+    const normalizedEnrolledCourses =
+      Array.isArray(rawEnrolledCourses) && rawEnrolledCourses.length > 0
+        ? normalizeCourseEnrollmentStatuses(rawEnrolledCourses)
+        : undefined;
+    const primaryCourse =
+      normalizedEnrolledCourses?.find((ec) => ec.status === 'Em andamento' && ec.isPrimary) ||
+      normalizedEnrolledCourses?.find((ec) => ec.status === 'Em andamento') ||
+      normalizedEnrolledCourses?.[0];
+
+    const seededStudent = {
+      ...studentData,
+      id,
+      academicHistory: [],
+      ...(primaryCourse
+        ? {
+            classId: primaryCourse.classId || studentData.classId,
+            className: primaryCourse.className || studentData.className,
+            courseId: primaryCourse.courseId || studentData.courseId,
+            courseName: primaryCourse.courseName || studentData.courseName,
+            individualCourseName: primaryCourse.courseName || studentData.individualCourseName,
+            currentModule: primaryCourse.currentModule || primaryCourse.initialModule || studentData.currentModule,
+            customScheduleDays: primaryCourse.scheduleDays || studentData.customScheduleDays,
+            customScheduleTime: primaryCourse.scheduleTime || studentData.customScheduleTime,
+            customRoom: primaryCourse.room || studentData.customRoom,
+          }
+        : {}),
+    } as Student;
+
+    const resolvedClass = resolveClassForStudent(seededStudent, state.classes);
     const enrollmentPaymentStatus =
       options?.enrollmentPaymentStatus ?? studentData.enrollmentPaymentStatus;
+
+    const courseSummary = normalizedEnrolledCourses
+      ? summarizeContractedCourses(normalizedEnrolledCourses)
+      : null;
+
     const newStudent: Student = {
-      ...studentData,
+      ...seededStudent,
+      enrolledCourses: normalizedEnrolledCourses,
       enrollmentPaymentStatus,
-      classId: resolvedClass?.id || studentData.classId,
-      className: resolvedClass?.name || studentData.className,
+      classId: resolvedClass?.id || seededStudent.classId,
+      className: resolvedClass?.name || seededStudent.className,
       enrollmentNumber,
       id,
       academicHistory: [
         {
           semester,
-          courseName: studentData.courseName,
+          courseName: courseSummary?.combinedCourseNames || seededStudent.courseName,
           finalGrade: 0,
           attendancePercentage: 100,
           status: 'Em curso',
@@ -3210,7 +3366,15 @@ export const SchoolStore = {
     );
     const totalInstallments = Math.max(
       1,
-      Math.min(48, Number(options?.installments || course?.durationMonths || 12))
+      Math.min(
+        72,
+        Number(
+          options?.installments ||
+            (normalizedEnrolledCourses && normalizedEnrolledCourses.length > 1 && courseSummary
+              ? courseSummary.totalDurationMonths
+              : course?.durationMonths || 12)
+        )
+      )
     );
     const enrollmentFee = Math.max(0, Number(options?.enrollmentFee ?? newStudent.enrollmentFee ?? 0));
 
@@ -3222,6 +3386,8 @@ export const SchoolStore = {
         entryPaymentDate: options?.entryPaymentDate || newStudent.enrollmentDate,
         paymentMethod: options?.paymentMethod,
         sellerName: options?.sellerName,
+        schoolRepresentativeName: options?.schoolRepresentativeName,
+        contractedCourses: normalizedEnrolledCourses,
         saleSplits: options?.saleSplits,
         leadId: options?.leadId,
         totalAmountOverride: options?.totalAmountOverride,
@@ -3249,8 +3415,8 @@ export const SchoolStore = {
           studentId: id,
           studentName: newStudent.name,
           studentCpf: newStudent.cpf,
-          courseName: newStudent.courseName,
-          className: newStudent.className,
+          courseName: courseSummary?.combinedCourseNames || newStudent.courseName,
+          className: courseSummary?.combinedActiveClassNames || newStudent.className,
           amount: enrollmentFee,
           dueDate: matDue,
           status: isMatPaid ? 'Pago' : matDue < todayStr ? 'Vencido' : 'Aberto',
@@ -3263,9 +3429,16 @@ export const SchoolStore = {
         });
       }
 
-      if (newStudent.monthlyFee > 0) {
+      const installmentBilletAmount =
+        typeof options?.totalAmountOverride === 'number' && options.totalAmountOverride > 0
+          ? Number((Math.max(0, options.totalAmountOverride - enrollmentFee) / totalInstallments).toFixed(2))
+          : normalizedEnrolledCourses && normalizedEnrolledCourses.length > 1 && courseSummary
+          ? Number((courseSummary.totalTuitionAmount / totalInstallments).toFixed(2))
+          : Number(newStudent.monthlyFee || 0);
+
+      if (installmentBilletAmount > 0) {
         const dueDay = Math.max(1, Math.min(31, Number(newStudent.dueDay || 10)));
-        const amountCents = String(Math.round(newStudent.monthlyFee * 100)).padStart(14, '0');
+        const amountCents = String(Math.round(installmentBilletAmount * 100)).padStart(14, '0');
         const entryBase = (options?.entryPaymentDate || newStudent.enrollmentDate || todayStr).split('T')[0];
         const parsedMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(entryBase);
         const baseYear = parsedMatch ? Number(parsedMatch[1]) : today.getFullYear();
@@ -3286,9 +3459,9 @@ export const SchoolStore = {
             studentId: id,
             studentName: newStudent.name,
             studentCpf: newStudent.cpf,
-            courseName: newStudent.courseName,
-            className: newStudent.className,
-            amount: newStudent.monthlyFee,
+            courseName: courseSummary?.combinedCourseNames || newStudent.courseName,
+            className: courseSummary?.combinedActiveClassNames || newStudent.className,
+            amount: installmentBilletAmount,
             dueDate: dueDateStr,
             status: dueDateStr < todayStr ? 'Vencido' : 'Aberto',
             barcode: `23791${Math.floor(1000000000 + Math.random() * 9000000000)}${Math.floor(1000000000 + Math.random() * 9000000000)}`,
@@ -3318,9 +3491,42 @@ export const SchoolStore = {
     const prev = state.students.find((s) => s.id === id);
     let finalUpdates: Partial<Student> = { ...updates };
 
-    if (prev && updates.classId && updates.classId !== prev.classId && !updates.classTransferHistory) {
+    if (updates.enrolledCourses && updates.enrolledCourses.length > 0) {
+      const normalized = normalizeCourseEnrollmentStatuses(updates.enrolledCourses);
+      const primary =
+        normalized.find((ec) => ec.status === 'Em andamento' && ec.isPrimary) ||
+        normalized.find((ec) => ec.status === 'Em andamento') ||
+        normalized[0];
+      finalUpdates = {
+        ...finalUpdates,
+        enrolledCourses: normalized,
+        ...(primary
+          ? {
+              classId: primary.classId || updates.classId || prev?.classId,
+              className: primary.className || updates.className || prev?.className,
+              courseId: primary.courseId || updates.courseId || prev?.courseId,
+              courseName: primary.courseName || updates.courseName || prev?.courseName,
+              individualCourseName:
+                primary.courseName || updates.individualCourseName || prev?.individualCourseName,
+              currentModule:
+                primary.currentModule ||
+                primary.initialModule ||
+                updates.currentModule ||
+                prev?.currentModule,
+              customScheduleDays:
+                primary.scheduleDays && primary.scheduleDays.length > 0
+                  ? primary.scheduleDays
+                  : updates.customScheduleDays,
+              customScheduleTime: primary.scheduleTime || updates.customScheduleTime,
+              customRoom: primary.room || updates.customRoom,
+            }
+          : {}),
+      };
+    }
+
+    if (prev && finalUpdates.classId && finalUpdates.classId !== prev.classId && !finalUpdates.classTransferHistory) {
       const fromCls = state.classes.find((c) => c.id === prev.classId || c.name === prev.className);
-      const toCls = state.classes.find((c) => c.id === updates.classId);
+      const toCls = state.classes.find((c) => c.id === finalUpdates.classId);
       if (toCls) {
         const nowIso = new Date().toISOString();
         const actor = state.currentUser?.name || 'Secretaria';
@@ -3332,8 +3538,8 @@ export const SchoolStore = {
           fromCourseName: prev.individualCourseName || prev.courseName,
           toClassId: toCls.id,
           toClassName: toCls.name,
-          toCourseName: updates.individualCourseName || updates.courseName || toCls.courseName,
-          reason: 'Alteração de turma na ficha do aluno',
+          toCourseName: finalUpdates.individualCourseName || finalUpdates.courseName || toCls.courseName,
+          reason: 'Alteração de turma / curso na ficha do aluno',
           transferredBy: actor,
         };
         const evt: StudentLifecycleEvent = {
@@ -3365,21 +3571,27 @@ export const SchoolStore = {
 
     const updatedStudent = state.students.find((s) => s.id === id);
     if (updatedStudent) {
-      const targetRespName =
-        updatedStudent.parent?.isFinancialResponsible && updatedStudent.parent?.name
-          ? updatedStudent.parent.name
-          : updatedStudent.name;
-      const targetRespCpf =
-        updatedStudent.parent?.isFinancialResponsible && updatedStudent.parent?.cpf
-          ? updatedStudent.parent.cpf
-          : updatedStudent.cpf;
+      const contratante = getEffectiveContratanteFromStudent(updatedStudent);
+      const targetRespName = contratante.name || updatedStudent.name;
+      const targetRespCpf = contratante.cpf || updatedStudent.cpf;
+      const courseSummary =
+        updatedStudent.enrolledCourses && updatedStudent.enrolledCourses.length > 0
+          ? summarizeContractedCourses(updatedStudent.enrolledCourses)
+          : null;
 
       const todayStr = new Date().toISOString().split('T')[0];
       let billetsChanged = false;
       state.billets = state.billets.map((b) => {
         if (b.studentId === id && b.status !== 'Cancelado') {
-          const nextClass = updatedStudent.className || b.className;
-          const nextCourse = updatedStudent.individualCourseName || updatedStudent.courseName || b.courseName;
+          const nextClass =
+            (courseSummary?.combinedActiveClassNames ? courseSummary.combinedActiveClassNames : '') ||
+            updatedStudent.className ||
+            b.className;
+          const nextCourse =
+            (courseSummary?.combinedCourseNames ? courseSummary.combinedCourseNames : '') ||
+            updatedStudent.individualCourseName ||
+            updatedStudent.courseName ||
+            b.courseName;
           const isMatBillet =
             b.id.endsWith('-mat') || (b.referenceMonth || '').toLowerCase().includes('matr');
 
@@ -3466,8 +3678,20 @@ export const SchoolStore = {
             studentCpf: updatedStudent.cpf,
             responsibleName: targetRespName,
             responsibleCpf: targetRespCpf,
-            className: updatedStudent.className || c.className,
-            courseName: updatedStudent.individualCourseName || updatedStudent.courseName || c.courseName,
+            className:
+              (courseSummary?.combinedActiveClassNames ? courseSummary.combinedActiveClassNames : '') ||
+              updatedStudent.className ||
+              c.className,
+            courseName:
+              (courseSummary?.combinedCourseNames ? courseSummary.combinedCourseNames : '') ||
+              updatedStudent.individualCourseName ||
+              updatedStudent.courseName ||
+              c.courseName,
+            contractedCourses:
+              updatedStudent.enrolledCourses && updatedStudent.enrolledCourses.length > 0
+                ? updatedStudent.enrolledCourses
+                : c.contractedCourses,
+            courseDeliveryMode: courseSummary?.deliveryMode || c.courseDeliveryMode,
             studentProfession: updatedStudent.profession ?? c.studentProfession,
             dueDay: updatedStudent.dueDay ?? c.dueDay,
             enrollmentFee: updatedStudent.enrollmentFee ?? c.enrollmentFee,

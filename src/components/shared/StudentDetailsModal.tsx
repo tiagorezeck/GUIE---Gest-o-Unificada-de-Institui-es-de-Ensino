@@ -30,6 +30,10 @@ import {
   getCertificateReleaseStatus,
   getEnrollmentFeeStatusInfo,
 } from '../../utils/contractEngine';
+import {
+  isStudentSelfResponsible,
+  summarizeContractedCourses,
+} from '../../utils/staffHelpers';
 
 interface Props {
   student: Student | null;
@@ -106,7 +110,19 @@ export const StudentDetailsModal: React.FC<Props> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-300">
-                CPF: {student.cpf} • Turma: <span className="font-semibold text-white">{student.className}</span> ({student.courseName})
+                CPF: {student.cpf} • Turma:{' '}
+                <span className="font-semibold text-white">
+                  {student.enrolledCourses && student.enrolledCourses.length > 1
+                    ? summarizeContractedCourses(student.enrolledCourses).combinedActiveClassNames ||
+                      student.className
+                    : student.className}
+                </span>{' '}
+                (
+                {student.enrolledCourses && student.enrolledCourses.length > 1
+                  ? summarizeContractedCourses(student.enrolledCourses).combinedCourseNames ||
+                    student.courseName
+                  : student.courseName}
+                )
               </p>
             </div>
           </div>
@@ -377,6 +393,53 @@ export const StudentDetailsModal: React.FC<Props> = ({
                 </div>
               </div>
 
+              {student.enrolledCourses && student.enrolledCourses.length > 0 && (
+                <div className="p-4 bg-indigo-50/40 border border-indigo-200 rounded-xl space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-indigo-950 text-xs uppercase tracking-wider">
+                      Cursos, Turmas e Horários Contratados ({student.enrolledCourses.length})
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                      {summarizeContractedCourses(student.enrolledCourses).deliveryMode === 'sequencial'
+                        ? 'Modo Sequencial (Turma Vigente Ativa)'
+                        : 'Modo Simultâneo'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {student.enrolledCourses.map((ec, idx) => (
+                      <div
+                        key={ec.id || idx}
+                        className="p-3 bg-white border border-slate-200 rounded-lg space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900">{ec.courseName}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              ec.status === 'Em andamento'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : ec.status === 'Concluído'
+                                ? 'bg-slate-200 text-slate-700'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {ec.status === 'Em andamento' ? 'Vigente / Em andamento' : ec.status}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-700">
+                          Turma: <strong>{ec.className || 'A definir'}</strong>
+                          {ec.initialModule ? ` • Módulo: ${ec.initialModule}` : ''}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {(ec.scheduleDays || []).join(', ') || 'Dias da turma'} •{' '}
+                          {ec.scheduleTime || 'Horário da turma'}
+                          {ec.room ? ` • Sala: ${ec.room}` : ''}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {student.notes && (
                 <div className="p-4 bg-indigo-50/60 border border-indigo-100 rounded-lg">
                   <span className="font-semibold text-indigo-900 block mb-1">Observações da Secretaria / Pedagógicas:</span>
@@ -389,41 +452,58 @@ export const StudentDetailsModal: React.FC<Props> = ({
           {/* TAB 2: RESPONSÁVEIS */}
           {activeTab === 'parents' && (
             <div className="space-y-4 text-xs text-slate-700">
-              <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg max-w-xl">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-200 mb-3">
-                  <h4 className="font-bold text-slate-900 text-sm">{student.parent.name}</h4>
-                  <span className="px-2 py-0.5 bg-indigo-100 text-indigo-700 rounded text-[11px] font-semibold">
-                    {student.parent.relationship}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  <div>
-                    <span className="text-slate-400 block">CPF / CNPJ do Responsável</span>
-                    <p className="font-medium text-slate-800">{student.parent.cpf || '—'}</p>
+              {(() => {
+                const selfResp = isStudentSelfResponsible(student.parent, student);
+                return (
+                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg max-w-xl">
+                    <div className="flex items-center justify-between pb-2 border-b border-slate-200 mb-3">
+                      <h4 className="font-bold text-slate-900 text-sm">
+                        {selfResp ? student.name : student.parent.name}
+                      </h4>
+                      <span className="px-2 py-0.5 bg-indigo-100 text-indigo-700 rounded text-[11px] font-semibold">
+                        {selfResp ? 'Próprio Aluno (+18)' : student.parent.relationship}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      <div>
+                        <span className="text-slate-400 block">CPF / CNPJ do Contratante</span>
+                        <p className="font-medium text-slate-800">
+                          {(selfResp ? student.cpf : student.parent.cpf) || '—'}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">Data de Nascimento</span>
+                        <p className="font-medium text-slate-800">
+                          {formatSafeDateBRL(selfResp ? student.birthDate : student.parent.birthDate)}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">Telefone / WhatsApp</span>
+                        <p className="font-medium text-slate-800">
+                          {(selfResp ? student.phone : student.parent.phone) || '—'}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">E-mail</span>
+                        <p className="font-medium text-slate-800">
+                          {(selfResp ? student.email : student.parent.email) || '—'}
+                        </p>
+                      </div>
+                      <div className="col-span-2 sm:col-span-2">
+                        <span className="text-slate-400 block">Responsável Financeiro?</span>
+                        <p className="font-medium text-emerald-700 flex items-center gap-1">
+                          <CheckCircle className="w-3.5 h-3.5" />{' '}
+                          {selfResp
+                            ? 'O aluno é o próprio responsável (+18)'
+                            : student.parent.isFinancialResponsible
+                            ? 'Sim, contratante legal'
+                            : 'Aluno é o próprio contratante'}
+                        </p>
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <span className="text-slate-400 block">Data de Nascimento</span>
-                    <p className="font-medium text-slate-800">
-                      {formatSafeDateBRL(student.parent.birthDate)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block">Telefone / WhatsApp</span>
-                    <p className="font-medium text-slate-800">{student.parent.phone || '—'}</p>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block">E-mail</span>
-                    <p className="font-medium text-slate-800">{student.parent.email || '—'}</p>
-                  </div>
-                  <div className="col-span-2 sm:col-span-2">
-                    <span className="text-slate-400 block">Responsável Financeiro?</span>
-                    <p className="font-medium text-emerald-700 flex items-center gap-1">
-                      <CheckCircle className="w-3.5 h-3.5" />{' '}
-                      {student.parent.isFinancialResponsible ? 'Sim, contratante legal' : 'Aluno é o próprio contratante'}
-                    </p>
-                  </div>
-                </div>
-              </div>
+                );
+              })()}
             </div>
           )}
 

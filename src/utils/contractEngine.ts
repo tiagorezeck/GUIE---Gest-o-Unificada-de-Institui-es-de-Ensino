@@ -1,4 +1,19 @@
-import { ContractTemplate, SchoolInfo, Student, ClassItem, Course, SchoolRepresentative, Billet, Contract } from '../types';
+import {
+  ContractTemplate,
+  SchoolInfo,
+  Student,
+  ClassItem,
+  Course,
+  SchoolRepresentative,
+  Billet,
+  Contract,
+  StudentCourseEnrollment,
+} from '../types';
+import {
+  getEffectiveContratanteFromStudent,
+  isGenericSellerPlaceholder,
+  summarizeContractedCourses,
+} from './staffHelpers';
 
 export interface PlaceholderInfo {
   tag: string;
@@ -16,7 +31,8 @@ export const CONTRACT_PLACEHOLDERS: PlaceholderInfo[] = [
   { tag: '{{contratante.data_nascimento}}', label: 'Data de Nascimento do Contratante', category: 'contratante', example: '15/05/1980' },
   { tag: '{{aluno.nome}}', label: 'Nome do Aluno', category: 'aluno', example: 'Lucas Gabriel Oliveira' },
   { tag: '{{aluno.matricula}}', label: 'Número da Matrícula do Aluno', category: 'aluno', example: 'MAT-0145' },
-  { tag: '{{curso.nome}}', label: 'Nome do Curso', category: 'curso', example: 'Inglês Básico A1/A2' },
+  { tag: '{{curso.nome}}', label: 'Nome do(s) Curso(s)', category: 'curso', example: 'ADM + Informática' },
+  { tag: '{{contrato.cursos_contratados}}', label: 'Cursos Contratados (Detalhado)', category: 'curso', example: 'ADM (Seg 19h) + Informática (Qua 19h)' },
   { tag: '{{plano.nome}}', label: 'Nome da Turma / Modalidade', category: 'turma', example: 'ING-A1-NOTURNO' },
   { tag: '{{contrato.valor_total}}', label: 'Valor Total Contratado', category: 'contrato', example: 'R$ 3.360,00' },
   { tag: '{{contrato.valor_matricula}}', label: 'Valor da Matrícula', category: 'contrato', example: 'R$ 99,90' },
@@ -340,6 +356,9 @@ export interface ContractDataMap {
   endDate: string;
   sellerName?: string;
   representative?: SchoolRepresentative;
+  schoolRepresentativeName?: string;
+  contractedCourses?: StudentCourseEnrollment[];
+  courseDeliveryMode?: 'simultaneo' | 'sequencial' | 'misto';
   studentProfession?: string;
   paymentMethod?: string;
   entryPaymentDate?: string;
@@ -356,45 +375,98 @@ export interface ContractDataMap {
 }
 
 export function buildDataReplacementMap(data: ContractDataMap): Record<string, string> {
-  const isParentContract = data.student.parent && data.student.parent.isFinancialResponsible && data.student.parent.name;
-  const contratanteName = isParentContract ? data.student.parent.name : data.student.name;
-  const contratanteCpf = isParentContract ? data.student.parent.cpf : data.student.cpf;
-  const contratanteBirthDate = isParentContract
-    ? data.student.parent?.birthDate || ''
-    : data.student.birthDate || '';
+  const contratante = getEffectiveContratanteFromStudent(data.student);
+  const contratanteName = contratante.name || data.student.name;
+  const contratanteCpf = contratante.cpf || data.student.cpf;
+  const contratanteBirthDate = contratante.birthDate || '';
+
+  const effectiveCoursesList: StudentCourseEnrollment[] =
+    data.contractedCourses && data.contractedCourses.length > 0
+      ? data.contractedCourses
+      : data.student.enrolledCourses && data.student.enrolledCourses.length > 0
+      ? data.student.enrolledCourses
+      : [];
+  const hasMultiCourse = effectiveCoursesList.length > 1;
+  const courseSummary =
+    effectiveCoursesList.length > 0 ? summarizeContractedCourses(effectiveCoursesList) : null;
 
   const effectiveDays =
     data.student.customScheduleDays && data.student.customScheduleDays.length > 0
       ? data.student.customScheduleDays
       : data.classItem?.scheduleDays;
-  const scheduleDays = effectiveDays?.join(' e ') || 'Conforme calendário da turma';
+  const singleScheduleDays = effectiveDays?.join(' e ') || 'Conforme calendário da turma';
   const effectiveTimeStr = data.student.customScheduleTime || data.classItem?.scheduleTime || '19:00 - 20:30';
   const times = effectiveTimeStr.split('-');
   const startTime = times[0]?.trim() || '19:00';
   const endTime = times[1]?.trim() || '20:30';
-  const scheduleDisplay =
+  const singleScheduleDisplay =
     data.customScheduleTime?.trim() ||
     data.student.customScheduleTime?.trim() ||
     `${startTime} às ${endTime} horas`;
+
+  const scheduleDays =
+    hasMultiCourse && courseSummary
+      ? effectiveCoursesList
+          .filter((c) => c.status === 'Em andamento' || c.mode === 'simultaneo')
+          .map((c) => `${c.courseName}: ${(c.scheduleDays || []).join('/') || 'A definir'}`)
+          .join(' | ') || singleScheduleDays
+      : singleScheduleDays;
+
+  const scheduleDisplay =
+    hasMultiCourse && courseSummary
+      ? data.customScheduleTime?.trim() || courseSummary.combinedSchedulesSummary || singleScheduleDisplay
+      : singleScheduleDisplay;
 
   const addr = data.student.address;
   const studentAddress = addr?.street
     ? `${addr.street}${addr.number ? `, Nº ${addr.number}` : ''}${addr.complement ? ` (${addr.complement})` : ''}${addr.neighborhood ? `, ${addr.neighborhood}` : ''}${addr.city ? ` / ${addr.city}` : ''}${addr.state ? ` - ${addr.state}` : ''}`
     : 'Não informado';
 
-  const durationText = data.course?.durationMonths
-    ? data.course.durationMonths === 12
+  const resolvedMonths =
+    courseSummary && effectiveCoursesList.length > 0
+      ? courseSummary.totalDurationMonths
+      : data.course?.durationMonths;
+
+  const durationText = resolvedMonths
+    ? resolvedMonths === 12
       ? '1 ano'
-      : `${data.course.durationMonths} meses`
+      : `${resolvedMonths} meses`
     : data.course?.workloadHours
     ? `${data.course.workloadHours}h`
     : '1 ano';
+
+  const coursesDetailedText =
+    effectiveCoursesList.length > 0
+      ? effectiveCoursesList
+          .map((c, idx) => {
+            const modeTxt = c.mode === 'sequencial' ? 'Sequencial' : 'Simultâneo';
+            const statusTxt =
+              c.mode === 'sequencial'
+                ? c.status === 'Em andamento'
+                  ? 'Vigente'
+                  : c.status === 'Concluído'
+                  ? 'Concluído'
+                  : `${idx + 1}º na fila`
+                : 'Ativo';
+            const daysTxt = (c.scheduleDays || []).join('/') || 'Dia a definir';
+            const timeTxt = c.scheduleTime || 'Horário a definir';
+            const classTxt = c.className || 'Turma a definir';
+            return `${c.courseName} [${modeTxt} - ${statusTxt}] — Turma: ${classTxt} (${daysTxt} ${timeTxt})`;
+          })
+          .join('; ')
+      : data.customCourseName || data.student.courseName || data.course?.name || 'Curso Regular';
 
   const punctuality = data.punctualityDiscountPercent ?? 10;
   const enrollmentFeeVal = data.enrollmentFee ?? data.student.enrollmentFee ?? 0;
   const enrollmentDueVal =
     data.enrollmentDueDate || data.student.enrollmentDueDate || data.enrollmentDate || data.student.enrollmentDate || data.startDate;
   const effectiveDueDay = Math.max(1, Math.min(31, Number(data.dueDay || data.student.dueDay || 10)));
+  const cleanSeller = isGenericSellerPlaceholder(data.sellerName) ? '' : (data.sellerName || '').trim();
+  const resolvedRepName =
+    (data.schoolRepresentativeName || '').trim() ||
+    data.representative?.name ||
+    data.schoolInfo.directorName ||
+    '';
 
   return {
     '{{contrato.numero}}': data.contractNumber,
@@ -405,8 +477,19 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
     '{{contratante.data_nascimento}}': formatDateBRL(contratanteBirthDate) || 'Não informada',
     '{{aluno.nome}}': data.student.name,
     '{{aluno.matricula}}': data.student.enrollmentNumber || data.student.id,
-    '{{curso.nome}}': data.customCourseName || data.student.courseName || data.course?.name || 'Curso Regular',
-    '{{plano.nome}}': data.customClassName || data.student.className || data.classItem?.name || 'Turma Regular',
+    '{{curso.nome}}':
+      data.customCourseName ||
+      (courseSummary?.combinedCourseNames ? courseSummary.combinedCourseNames : '') ||
+      data.student.courseName ||
+      data.course?.name ||
+      'Curso Regular',
+    '{{contrato.cursos_contratados}}': coursesDetailedText,
+    '{{plano.nome}}':
+      data.customClassName ||
+      (courseSummary?.combinedActiveClassNames ? courseSummary.combinedActiveClassNames : '') ||
+      data.student.className ||
+      data.classItem?.name ||
+      'Turma Regular',
     '{{contrato.valor_total}}': formatBRL(data.totalAmount),
     '{{contrato.valor_matricula}}': formatBRL(enrollmentFeeVal),
     '{{contrato.vencimento_matricula}}': formatDateBRL(enrollmentDueVal) || 'Não informado',
@@ -418,8 +501,8 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
     '{{turma.dias_semana}}': scheduleDays,
     '{{turma.horario_inicio}}': startTime,
     '{{turma.horario_termino}}': endTime,
-    '{{vendedor.nome}}': data.sellerName || 'Departamento Comercial',
-    '{{representante_escola.nome}}': data.representative?.name || data.schoolInfo.directorName,
+    '{{vendedor.nome}}': cleanSeller,
+    '{{representante_escola.nome}}': resolvedRepName,
 
     // Marcadores complementares
     '{{empresa.fantasia}}': data.schoolInfo.name || data.schoolInfo.razaoSocial,
@@ -501,6 +584,62 @@ export function renderFichaMatriculaHtml(
     .map((w) => w[0]?.toUpperCase() || '')
     .join('');
 
+  const contratanteInfo = getEffectiveContratanteFromStudent(data.student);
+  const fichaCourses: StudentCourseEnrollment[] =
+    data.contractedCourses && data.contractedCourses.length > 0
+      ? data.contractedCourses
+      : data.student.enrolledCourses && data.student.enrolledCourses.length > 0
+      ? data.student.enrolledCourses
+      : [];
+  const courseHeaderLabel =
+    fichaCourses.length > 1 && courseTitle === 'CURSO CONTRATADO' ? 'CURSOS CONTRATADOS' : courseTitle;
+
+  const coursesHtmlBlock =
+    fichaCourses.length > 0
+      ? fichaCourses
+          .map((item, idx) => {
+            const modeTag =
+              item.mode === 'sequencial'
+                ? item.status === 'Em andamento'
+                  ? 'Sequencial • Turma Vigente'
+                  : item.status === 'Concluído'
+                  ? 'Sequencial • Concluído'
+                  : `Sequencial • ${idx + 1}º (Aguardando)`
+                : 'Simultâneo';
+            const durTxt = item.durationMonths
+              ? item.durationMonths === 12
+                ? '1 ano'
+                : `${item.durationMonths} meses`
+              : '';
+            const feeTxt =
+              item.monthlyFee && item.monthlyFee > 0 ? ` • ${formatBRL(item.monthlyFee)}/mês` : '';
+            const daysTxt = (item.scheduleDays || []).join(' e ') || 'A definir';
+            const timeTxt = item.scheduleTime || 'A definir';
+            const roomTxt = item.room ? ` • Sala: ${escapeHtml(item.room)}` : '';
+            const modTxt =
+              item.initialModule || item.currentModule
+                ? ` • Módulo Inicial: ${escapeHtml(item.initialModule || item.currentModule || '')}`
+                : '';
+
+            return `<div class="rounded border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 space-y-0.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-semibold">( X ) ${escapeHtml(item.courseName)}${durTxt ? ` (${escapeHtml(durTxt)}${escapeHtml(feeTxt)})` : ''}</span>
+                <span class="text-[9.5px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded border border-slate-300 bg-white text-slate-700">${escapeHtml(modeTag)}</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-x-5 gap-y-0.5 text-[10.5px] text-slate-700">
+                <span><strong>Turma:</strong> ${escapeHtml(item.className || 'A definir')}</span>
+                <span><strong>Dias:</strong> ${escapeHtml(daysTxt)}</span>
+                <span><strong>Horário:</strong> <span class="font-mono tabular-nums">${escapeHtml(timeTxt)}</span>${roomTxt}${modTxt}</span>
+              </div>
+            </div>`;
+          })
+          .join('\n')
+      : `<div class="font-semibold">( X ) ${e('{{curso.nome}}')} (${e('{{curso.duracao}}')})</div>
+        <div class="flex flex-wrap items-center gap-x-8 gap-y-1">
+          <div><strong>Turma:</strong> ${e('{{plano.nome}}')}</div>
+          <div><strong>Horário:</strong> <span class="font-mono tabular-nums">${e('{{turma.horario}}')}</span></div>
+        </div>`;
+
   return `<div data-ficha-matricula="true" data-contract-header="v2" class="border border-slate-400 text-[11px] text-slate-900 mb-5 bg-white">
   <div class="text-center font-extrabold uppercase tracking-wide py-2 px-3 border-b border-slate-400 bg-slate-900 text-white text-xs">${titleUpper}</div>
   <div class="grid grid-cols-1 sm:grid-cols-12 border-b border-slate-400 p-3.5 gap-3 items-center bg-gradient-to-r from-slate-50 via-white to-slate-50">
@@ -534,7 +673,7 @@ export function renderFichaMatriculaHtml(
   <div class="text-center font-extrabold uppercase tracking-wide py-1 px-3 border-b border-slate-400 bg-slate-100">${studentTitle}</div>
   <div class="p-2.5 border-b border-slate-400 leading-relaxed space-y-0.5">
     <div class="flex flex-wrap gap-x-6 gap-y-0.5">
-      <span><strong>Contratante / Responsável Legal:</strong> ${e('{{contratante.nome}}')}</span>
+      <span><strong>Contratante / Responsável Legal:</strong> ${e('{{contratante.nome}}')}${contratanteInfo.isSelfResponsible ? ' <span class="text-[9.5px] font-semibold text-indigo-700">(Próprio Aluno +18)</span>' : ''}</span>
       <span><strong>CPF/CNPJ do Contratante:</strong> <span class="font-mono tabular-nums">${e('{{contratante.cpf_cnpj}}')}</span></span>
       <span><strong>Data de Nasc. Contratante:</strong> <span class="font-mono tabular-nums">${e('{{contratante.data_nascimento}}')}</span></span>
     </div>
@@ -547,6 +686,7 @@ export function renderFichaMatriculaHtml(
       <span><strong>Profissão:</strong> ${e('{{aluno.profissao}}')}</span>
       ${data.student.rg ? `<span><strong>RG:</strong> <span class="font-mono tabular-nums">${e('{{aluno.rg}}')}</span></span>` : ''}
       <span><strong>Telefone:</strong> <span class="font-mono tabular-nums">${e('{{aluno.telefone}}')}</span></span>
+      ${contratanteInfo.email ? `<span><strong>E-mail:</strong> ${escapeHtml(contratanteInfo.email)}</span>` : ''}
     </div>
     <div class="flex flex-wrap gap-x-6 gap-y-0.5">
       <span><strong>Endereço:</strong> ${e('{{aluno.endereco}}')}</span>
@@ -554,13 +694,14 @@ export function renderFichaMatriculaHtml(
     </div>
   </div>
 
-  <div class="text-center font-extrabold uppercase tracking-wide py-1 px-3 border-b border-slate-400 bg-slate-100">${courseTitle}</div>
-  <div class="p-2.5 border-b border-slate-400 space-y-1">
-    <div class="font-semibold">( X ) ${e('{{curso.nome}}')} (${e('{{curso.duracao}}')})</div>
-    <div class="flex flex-wrap items-center gap-x-8 gap-y-1">
-      <div><strong>Turma:</strong> ${e('{{plano.nome}}')}</div>
-      <div><strong>Horário:</strong> <span class="font-mono tabular-nums">${e('{{turma.horario}}')}</span></div>
-    </div>
+  <div class="text-center font-extrabold uppercase tracking-wide py-1 px-3 border-b border-slate-400 bg-slate-100">${courseHeaderLabel}</div>
+  <div class="p-2.5 border-b border-slate-400 space-y-1.5">
+    ${coursesHtmlBlock}
+    ${
+      fichaCourses.length > 1
+        ? `<div class="text-[10px] font-semibold text-slate-600 pt-0.5">Carga/Duração Total Contratada: <span class="text-slate-900">${e('{{curso.duracao}}')}</span> • Turmas Ativas: <span class="text-slate-900">${e('{{plano.nome}}')}</span></div>`
+        : ''
+    }
     ${data.customNotes ? `<div class="text-[10.5px] text-slate-700 pt-0.5"><strong>Pormenores / Observações:</strong> ${escapeHtml(data.customNotes)}</div>` : ''}
   </div>
 
@@ -644,11 +785,12 @@ export interface MissingFieldAlert {
 
 export function checkMissingContractData(dataMap: ContractDataMap): MissingFieldAlert[] {
   const alerts: MissingFieldAlert[] = [];
+  const contratante = getEffectiveContratanteFromStudent(dataMap.student);
 
-  if (!dataMap.student.cpf && (!dataMap.student.parent?.isFinancialResponsible || !dataMap.student.parent?.cpf)) {
+  if (!contratante.cpf) {
     alerts.push({
       field: 'CPF/CNPJ do Contratante',
-      message: 'O CPF do aluno ou do responsável financeiro não foi cadastrado.',
+      message: 'O CPF do contratante (aluno ou responsável financeiro) não foi cadastrado.',
       source: `Cadastro do Aluno #${dataMap.student.name}`,
     });
   }

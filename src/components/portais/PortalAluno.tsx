@@ -44,6 +44,7 @@ import { toast } from 'sonner';
 import { DriveFileEntry } from '../../services/driveDatabase';
 import { googleAppsScriptService } from '../../services/googleAppsScriptService';
 import { getGradeAssessmentEntries } from '../../utils/gradingConfig';
+import { getActiveClassEnrollments, summarizeContractedCourses } from '../../utils/staffHelpers';
 import { downloadFileSmart, useResolvedMediaUrl } from '../../services/offlineStorage';
 
 interface Props {
@@ -173,15 +174,27 @@ export const PortalAluno: React.FC<Props> = ({
     }
   };
 
+  const activeEnrollments = getActiveClassEnrollments(student, classes);
+  const activeClassIds = new Set(
+    [
+      student.classId,
+      ...activeEnrollments.map((ec) => ec.classId),
+    ].filter(Boolean) as string[]
+  );
+  const enrolledSummary =
+    student.enrolledCourses && student.enrolledCourses.length > 0
+      ? summarizeContractedCourses(student.enrolledCourses)
+      : null;
+
   const studentDocRequests = documentRequests.filter((d) => d.studentId === student.id);
   const studentClass = classes.find((c) => c.id === student.classId);
   const studentGrades = grades.filter((g) => g.studentId === student.id);
   const studentBillets = billets.filter((b) => b.studentId === student.id);
-  const classMaterials = materials.filter((m) => m.classId === student.classId);
-  const classAssignments = assignments.filter((a) => a.classId === student.classId);
+  const classMaterials = materials.filter((m) => activeClassIds.has(m.classId));
+  const classAssignments = assignments.filter((a) => activeClassIds.has(a.classId));
   const studentContract = contracts.find((c) => c.studentId === student.id);
   const classLessonLogs = lessonLogs
-    .filter((l) => l.classId === student.classId)
+    .filter((l) => activeClassIds.has(l.classId))
     .sort((a, b) => b.date.localeCompare(a.date));
   const studentOccurrences = occurrences
     .filter((o) => o.studentId === student.id && o.showInParentsPortalAndHistory !== false)
@@ -212,7 +225,7 @@ export const PortalAluno: React.FC<Props> = ({
 
   attendance.forEach((att) => {
     const entry = att.entries.find((e) => e.studentId === student.id);
-    if (entry && (att.classId === student.classId || !student.classId)) {
+    if (entry && (activeClassIds.has(att.classId) || activeClassIds.size === 0)) {
       totalClasses++;
       if (entry.status === 'P') attendedClasses++;
       else if (entry.status === 'FJ') {
@@ -295,7 +308,11 @@ export const PortalAluno: React.FC<Props> = ({
             </div>
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight mt-1">{student.name}</h1>
             <p className="text-xs text-indigo-300 mt-0.5">
-              Turma: <strong className="text-white">{student.className}</strong> • {student.courseName}
+              Turma:{' '}
+              <strong className="text-white">
+                {enrolledSummary?.combinedActiveClassNames || student.className}
+              </strong>{' '}
+              • {enrolledSummary?.combinedCourseNames || student.courseName}
             </p>
           </div>
         </div>

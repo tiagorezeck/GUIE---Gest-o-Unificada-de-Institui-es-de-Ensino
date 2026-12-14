@@ -903,6 +903,7 @@ export default function App() {
             courses={store.courses}
             teachers={store.teachers}
             colaboradores={store.colaboradores}
+            userAccounts={store.userAccounts}
             rooms={store.rooms}
             preEnrollments={store.preEnrollments}
             schoolInfo={store.schoolInfo}
@@ -1308,6 +1309,9 @@ export default function App() {
           contracts={store.contracts}
           billets={store.billets}
           schoolInfo={store.schoolInfo}
+          colaboradores={store.colaboradores}
+          userAccounts={store.userAccounts}
+          representatives={store.schoolRepresentatives}
           onClose={() => setSelectedStudentForEdit(null)}
           onSave={(id, updates) => store.updateStudent(id, updates)}
           onUpdateClass={(classId, updates) => store.updateClass(classId, updates)}

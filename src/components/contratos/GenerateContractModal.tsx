@@ -9,6 +9,7 @@ import {
   SchoolInfo,
   SchoolRepresentative,
   Colaborador,
+  UserAccount,
   DefaultWitness,
 } from '../../types';
 import {
@@ -18,6 +19,14 @@ import {
   checkMissingContractData,
   formatBRL,
 } from '../../utils/contractEngine';
+import {
+  getEligibleConsultores,
+  getEligibleSchoolRepresentatives,
+  getEffectiveContratanteFromStudent,
+  isGenericSellerPlaceholder,
+  resolveStudentEnrolledCourses,
+  summarizeContractedCourses,
+} from '../../utils/staffHelpers';
 import { useResolvedMediaUrl } from '../../services/offlineStorage';
 import { previewNextContractNumber } from '../../services/store';
 import {
@@ -47,6 +56,7 @@ interface Props {
   templates: ContractTemplate[];
   representatives: SchoolRepresentative[];
   colaboradores?: Colaborador[];
+  userAccounts?: UserAccount[];
   defaultWitnesses?: DefaultWitness[];
   onRandomizeWitnesses?: () => DefaultWitness[];
   preSelectedStudentId?: string;
@@ -65,6 +75,7 @@ export const GenerateContractModal: React.FC<Props> = ({
   templates,
   representatives,
   colaboradores = [],
+  userAccounts = [],
   defaultWitnesses = [],
   onRandomizeWitnesses,
   preSelectedStudentId,
@@ -84,32 +95,43 @@ export const GenerateContractModal: React.FC<Props> = ({
       templates[0]?.id ||
       ''
   );
-  const [selectedRepId, setSelectedRepId] = useState<string>(
-    representatives.find((r) => r.name === editingContract?.schoolRepresentativeName)?.id ||
-      representatives.find((r) => r.isDefault)?.id ||
-      representatives[0]?.id ||
-      ''
-  );
 
-  const eligibleSellers = useMemo(
+  const consultorOptions = useMemo(
     () =>
-      colaboradores.filter(
-        (c) => c.status === 'Ativo' && (c.role === 'comercial' || c.department === 'Comercial' || Boolean(c.signatureEnabled))
-      ),
-    [colaboradores]
+      getEligibleConsultores({
+        colaboradores,
+        userAccounts,
+        representatives,
+        schoolInfo,
+      }),
+    [colaboradores, userAccounts, representatives, schoolInfo]
   );
 
-  const enabledSellers = useMemo(
-    () => eligibleSellers.filter((c) => Boolean(c.signatureEnabled && c.signatureDataUrl)),
-    [eligibleSellers]
-  );
-
-  const [selectedSellerId, setSelectedSellerId] = useState<string>(
+  const representativePool = useMemo(
     () =>
-      eligibleSellers.find((s) => s.name === editingContract?.sellerName)?.id ||
-      enabledSellers[0]?.id ||
-      eligibleSellers[0]?.id ||
-      ''
+      getEligibleSchoolRepresentatives({
+        colaboradores,
+        userAccounts,
+        representatives,
+        schoolInfo,
+      }),
+    [colaboradores, userAccounts, representatives, schoolInfo]
+  );
+
+  const [selectedRepName, setSelectedRepName] = useState<string>(
+    () => editingContract?.schoolRepresentativeName || representativePool.defaultName || ''
+  );
+
+  useEffect(() => {
+    if (!selectedRepName && representativePool.defaultName) {
+      setSelectedRepName(representativePool.defaultName);
+    }
+  }, [representativePool.defaultName, selectedRepName]);
+
+  const [selectedSellerName, setSelectedSellerName] = useState<string>(() =>
+    isGenericSellerPlaceholder(editingContract?.sellerName)
+      ? ''
+      : editingContract?.sellerName?.trim() || ''
   );
   const [witness1Id, setWitness1Id] = useState<string>(
     () => editingContract?.selectedWitnessIds?.[0] || defaultWitnesses[0]?.id || ''
@@ -135,19 +157,34 @@ export const GenerateContractModal: React.FC<Props> = ({
     [courses, selectedStudent]
   );
 
+  const studentCourses = useMemo(
+    () => (selectedStudent ? resolveStudentEnrolledCourses(selectedStudent, classes, courses) : []),
+    [selectedStudent, classes, courses]
+  );
+
+  const studentCoursesSummary = useMemo(
+    () => summarizeContractedCourses(studentCourses),
+    [studentCourses]
+  );
+
   const selectedTemplate = useMemo(
     () => templates.find((t) => t.id === selectedTemplateId) || templates[0],
     [templates, selectedTemplateId]
   );
 
-  const selectedRep = useMemo(
-    () => representatives.find((r) => r.id === selectedRepId) || representatives[0],
-    [representatives, selectedRepId]
+  const selectedRepOpt = useMemo(
+    () =>
+      representativePool.options.find((r) => r.name === selectedRepName) ||
+      representativePool.options[0],
+    [representativePool.options, selectedRepName]
   );
 
-  const selectedSeller = useMemo(
-    () => eligibleSellers.find((s) => s.id === selectedSellerId) || enabledSellers[0] || eligibleSellers[0],
-    [eligibleSellers, enabledSellers, selectedSellerId]
+  const selectedSellerOpt = useMemo(
+    () =>
+      consultorOptions.find(
+        (s) => s.name.trim().toLowerCase() === selectedSellerName.trim().toLowerCase()
+      ),
+    [consultorOptions, selectedSellerName]
   );
 
   const selectedWitnesses = useMemo(() => {
@@ -204,17 +241,42 @@ export const GenerateContractModal: React.FC<Props> = ({
 
   useEffect(() => {
     if (!editingContract && selectedStudent) {
-      setInstallmentValue(selectedStudent.monthlyFee || 280);
+      if (studentCourses.length > 1) {
+        setInstallments(studentCoursesSummary.totalDurationMonths);
+        setInstallmentValue(studentCoursesSummary.equivalentMonthlyFee || selectedStudent.monthlyFee || 280);
+        setCustomClassName(
+          studentCoursesSummary.combinedActiveClassNames ||
+            selectedStudent.className ||
+            selectedClass?.name ||
+            'Turma Regular'
+        );
+        setCustomScheduleTime(
+          studentCoursesSummary.combinedSchedulesSummary ||
+            (selectedClass?.scheduleTime
+              ? `${selectedClass.scheduleTime.replace('-', ' às ')} horas`
+              : '19:00 às 20:30 horas')
+        );
+      } else {
+        setInstallments(studentCourses[0]?.durationMonths || selectedCourse?.durationMonths || 12);
+        setInstallmentValue(selectedStudent.monthlyFee || selectedCourse?.monthlyFee || 280);
+        setCustomClassName(selectedStudent.className || selectedClass?.name || 'Turma Regular');
+        setCustomScheduleTime(
+          selectedClass?.scheduleTime
+            ? `${selectedClass.scheduleTime.replace('-', ' às ')} horas`
+            : '19:00 às 20:30 horas'
+        );
+      }
+      if (typeof selectedStudent.enrollmentFee === 'number') {
+        setEnrollmentFee(selectedStudent.enrollmentFee);
+      }
+      if (selectedStudent.enrollmentDate) {
+        setStartDate(selectedStudent.enrollmentDate);
+        setEntryPaymentDate(selectedStudent.enrollmentDate);
+      }
       setDueDay(selectedStudent.dueDay || 10);
       setStudentProfession(selectedStudent.profession || 'Estudante');
-      setCustomClassName(selectedStudent.className || selectedClass?.name || 'Turma Regular');
-      setCustomScheduleTime(
-        selectedClass?.scheduleTime
-          ? `${selectedClass.scheduleTime.replace('-', ' às ')} horas`
-          : '19:00 às 20:30 horas'
-      );
     }
-  }, [selectedStudent, selectedClass, editingContract]);
+  }, [selectedStudent, selectedClass, selectedCourse, studentCourses, studentCoursesSummary, editingContract]);
 
   useEffect(() => {
     if (selectedTemplate && !customizeTextsHere) {
@@ -278,8 +340,12 @@ export const GenerateContractModal: React.FC<Props> = ({
       dueDay,
       startDate,
       endDate,
-      sellerName: selectedSeller?.name || 'Departamento Comercial',
-      representative: selectedRep,
+      sellerName: selectedSellerName.trim(),
+      representative: selectedRepOpt?.representativeRef,
+      schoolRepresentativeName: selectedRepName || selectedRepOpt?.name || schoolInfo.directorName || '',
+      contractedCourses: studentCourses.length > 0 ? studentCourses : undefined,
+      courseDeliveryMode: studentCourses.length > 0 ? studentCoursesSummary.deliveryMode : undefined,
+      customCourseName: studentCoursesSummary.combinedCourseNames || selectedStudent.courseName || undefined,
       studentProfession,
       paymentMethod,
       entryPaymentDate,
@@ -298,6 +364,8 @@ export const GenerateContractModal: React.FC<Props> = ({
     selectedStudent,
     selectedClass,
     selectedCourse,
+    studentCourses,
+    studentCoursesSummary,
     contractNumber,
     totalAmount,
     enrollmentFee,
@@ -306,8 +374,9 @@ export const GenerateContractModal: React.FC<Props> = ({
     dueDay,
     startDate,
     endDate,
-    selectedRep,
-    selectedSeller,
+    selectedRepName,
+    selectedRepOpt,
+    selectedSellerName,
     studentProfession,
     paymentMethod,
     entryPaymentDate,
@@ -363,16 +432,21 @@ export const GenerateContractModal: React.FC<Props> = ({
       toast.warning('Corrija os dados pendentes no cadastro do aluno antes de disponibilizar para assinatura.');
     }
 
-    const isParentContract = selectedStudent.parent && selectedStudent.parent.isFinancialResponsible;
-    const contratanteCpf = isParentContract ? selectedStudent.parent.cpf : selectedStudent.cpf;
+    const contratante = getEffectiveContratanteFromStudent(selectedStudent);
 
-    if (!manualSigned && selectedSeller && (!selectedSeller.signatureEnabled || !selectedSeller.signatureDataUrl)) {
+    if (
+      !manualSigned &&
+      selectedSellerOpt &&
+      selectedSellerOpt.source === 'colaborador' &&
+      (!selectedSellerOpt.signatureEnabled || !selectedSellerOpt.signatureDataUrl)
+    ) {
       toast.warning(
-        `O vendedor ${selectedSeller.name} ainda não possui assinatura habilitada no RH. Cadastre a assinatura no perfil para habilitar.`
+        `O consultor ${selectedSellerOpt.name} ainda não possui assinatura habilitada no RH. Cadastre a assinatura no perfil se desejar assinatura digital.`
       );
     }
 
     const finalStatus: Contract['status'] = manualSigned ? 'Assinado' : status;
+    const effectiveRepName = selectedRepName || selectedRepOpt?.name || schoolInfo.directorName || '';
 
     const contractPayload: Contract = {
       ...(editingContract || {}),
@@ -380,21 +454,32 @@ export const GenerateContractModal: React.FC<Props> = ({
       contractNumber: trimmedContractNumber,
       studentId: selectedStudent.id,
       studentName: selectedStudent.name,
-      studentCpf: selectedStudent.cpf || contratanteCpf,
-      responsibleName: isParentContract ? selectedStudent.parent.name : undefined,
-      responsibleCpf: isParentContract ? selectedStudent.parent.cpf : undefined,
-      courseName: selectedStudent.courseName || selectedCourse?.name || 'Curso Regular',
-      className: customClassName.trim() || selectedStudent.className || selectedClass?.name || 'Turma Regular',
+      studentCpf: selectedStudent.cpf || contratante.cpf,
+      responsibleName: contratante.name || selectedStudent.name,
+      responsibleCpf: contratante.cpf || selectedStudent.cpf,
+      courseName:
+        studentCoursesSummary.combinedCourseNames ||
+        selectedStudent.courseName ||
+        selectedCourse?.name ||
+        'Curso Regular',
+      className:
+        customClassName.trim() ||
+        studentCoursesSummary.combinedActiveClassNames ||
+        selectedStudent.className ||
+        selectedClass?.name ||
+        'Turma Regular',
+      contractedCourses: studentCourses.length > 0 ? studentCourses : undefined,
+      courseDeliveryMode: studentCourses.length > 0 ? studentCoursesSummary.deliveryMode : undefined,
       classScheduleOverride: customScheduleTime.trim() || undefined,
-      sellerName: selectedSeller?.name || 'Departamento Comercial',
+      sellerName: selectedSellerName.trim(),
       sellerSignatureDataUrl:
-        selectedSeller?.signatureEnabled && selectedSeller?.signatureDataUrl
-          ? selectedSeller.signatureDataUrl
+        selectedSellerOpt?.signatureEnabled && selectedSellerOpt?.signatureDataUrl
+          ? selectedSellerOpt.signatureDataUrl
           : undefined,
-      schoolRepresentativeName: selectedRep?.name || schoolInfo.directorName,
-      schoolSignatureDataUrl: selectedRep?.signatureDataUrl,
-      schoolSignedByName: selectedRep?.signatureDataUrl ? selectedRep.name : undefined,
-      schoolSignedAt: selectedRep?.signatureDataUrl
+      schoolRepresentativeName: effectiveRepName,
+      schoolSignatureDataUrl: selectedRepOpt?.signatureDataUrl,
+      schoolSignedByName: selectedRepOpt?.signatureDataUrl ? effectiveRepName : undefined,
+      schoolSignedAt: selectedRepOpt?.signatureDataUrl
         ? editingContract?.schoolSignedAt || new Date().toISOString()
         : undefined,
       selectedWitnessIds: selectedWitnesses.map((w) => w.id),
@@ -431,7 +516,7 @@ export const GenerateContractModal: React.FC<Props> = ({
       manualSigned: manualSigned || undefined,
       signedAt: manualSigned ? editingContract?.signedAt || `${startDate}T12:00:00.000Z` : editingContract?.signedAt,
       signedByName: manualSigned
-        ? editingContract?.signedByName || (isParentContract ? selectedStudent.parent.name : selectedStudent.name)
+        ? editingContract?.signedByName || contratante.name || selectedStudent.name
         : editingContract?.signedByName,
       templateId: manualSigned ? undefined : effectiveTemplate?.id,
       templateVersion: manualSigned ? undefined : effectiveTemplate?.version,
@@ -582,16 +667,19 @@ export const GenerateContractModal: React.FC<Props> = ({
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                    Representante da Escola
+                    Representante Autorizado da Escola
                   </label>
                   <select
-                    value={selectedRepId}
-                    onChange={(e) => setSelectedRepId(e.target.value)}
+                    value={selectedRepName}
+                    onChange={(e) => setSelectedRepName(e.target.value)}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"
                   >
-                    {representatives.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.name} ({r.title}) {r.signatureDataUrl ? '✓ Assinatura' : ''}
+                    {representativePool.options.length === 0 && (
+                      <option value="">Nenhum Diretor/Comercial/Secretária cadastrado</option>
+                    )}
+                    {representativePool.options.map((r) => (
+                      <option key={r.id} value={r.name}>
+                        {r.name} ({r.roleLabel}) {r.signatureDataUrl ? '✓ Assinatura' : ''}
                       </option>
                     ))}
                   </select>
@@ -645,19 +733,17 @@ export const GenerateContractModal: React.FC<Props> = ({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-indigo-50/50 p-4 rounded-2xl border border-indigo-200/80 text-xs">
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1 flex items-center gap-1">
-                  <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" /> Vendedor / Consultor
+                  <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" /> Consultor / Vendedor Responsável
                 </label>
                 <select
-                  value={selectedSellerId}
-                  onChange={(e) => setSelectedSellerId(e.target.value)}
+                  value={selectedSellerName}
+                  onChange={(e) => setSelectedSellerName(e.target.value)}
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"
                 >
-                  {eligibleSellers.length === 0 && (
-                    <option value="">Departamento Comercial (Sem vendedor vinculado)</option>
-                  )}
-                  {eligibleSellers.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.signatureEnabled && s.signatureDataUrl ? 'Habilitado ✓' : 'Assinatura Pendente'})
+                  <option value="">— Em branco (não atribuído) —</option>
+                  {consultorOptions.map((s) => (
+                    <option key={s.id} value={s.name}>
+                      {s.name} ({s.roleLabel}{s.signatureEnabled && s.signatureDataUrl ? ' • Assinatura ✓' : ''})
                     </option>
                   ))}
                 </select>
@@ -1040,7 +1126,7 @@ export const GenerateContractModal: React.FC<Props> = ({
             {manualSigned ? (
               <span>Modo: <strong>Contrato já assinado manualmente</strong></span>
             ) : (
-              <span>Representante: <strong>{selectedRep?.name}</strong></span>
+              <span>Representante: <strong>{selectedRepName || selectedRepOpt?.name || '—'}</strong></span>
             )}
           </div>
 

@@ -16,6 +16,32 @@ export interface ParentInfo {
   phone: string;
   email: string;
   isFinancialResponsible: boolean;
+  isSelfResponsible?: boolean;
+}
+
+export type CourseStudyMode = 'simultaneo' | 'sequencial';
+export type StudentCourseEnrollmentStatus = 'Em andamento' | 'Aguardando' | 'Concluído';
+
+export interface StudentCourseEnrollment {
+  id: string;
+  courseId?: string;
+  courseName: string;
+  classId?: string;
+  className?: string;
+  initialModule?: string;
+  currentModule?: string;
+  mode: CourseStudyMode;
+  sequenceOrder: number;
+  status: StudentCourseEnrollmentStatus;
+  scheduleDays?: string[];
+  scheduleTime?: string;
+  room?: string;
+  durationMonths?: number;
+  monthlyFee?: number;
+  totalCourseAmount?: number;
+  startDate?: string;
+  endDate?: string;
+  isPrimary?: boolean;
 }
 
 export interface AcademicRecord {
@@ -109,6 +135,7 @@ export interface Student {
   customScheduleDays?: string[];
   customScheduleTime?: string;
   customRoom?: string;
+  enrolledCourses?: StudentCourseEnrollment[];
   enrolledModules?: {
     id: string;
     moduleName: string;
@@ -502,6 +529,8 @@ export interface Contract {
   responsibleCpf?: string;
   courseName: string;
   className: string;
+  contractedCourses?: StudentCourseEnrollment[];
+  courseDeliveryMode?: 'simultaneo' | 'sequencial' | 'misto';
   sellerName?: string;
   saleSplits?: SaleParticipantSplit[];
   leadId?: string;
