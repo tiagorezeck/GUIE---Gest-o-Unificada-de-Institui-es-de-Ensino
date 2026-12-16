@@ -73,6 +73,8 @@ import {
   disconnectDesktopFolder,
   downloadFileSmart,
   flushOfflineQueue,
+  LocalArtifactFileEntry,
+  LocalArtifactFolder,
   LocalBackupRecord,
   OFFLINE_CATEGORIES,
   pickLocalDesktopFolder,
@@ -184,11 +186,15 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
   const [profileLabelInput, setProfileLabelInput] = useState('');
   const [serverReadOnlyNotice, setServerReadOnlyNotice] = useState<string | null>(null);
   const [localBackups, setLocalBackups] = useState<LocalBackupRecord[]>([]);
+  const [localArtifacts, setLocalArtifacts] = useState<LocalArtifactFileEntry[]>([]);
   const [isLoadingLocalBackups, setIsLoadingLocalBackups] = useState(false);
+  const [isSyncingLocalSheets, setIsSyncingLocalSheets] = useState(false);
   const [isRestoringLocalBackup, setIsRestoringLocalBackup] = useState(false);
   const [pendingLocalRestoreId, setPendingLocalRestoreId] = useState<string | null>(null);
+  const [pendingArtifactRestore, setPendingArtifactRestore] = useState<string | null>(null);
   const [pendingDeleteLocalId, setPendingDeleteLocalId] = useState<string | null>(null);
   const [localBackupLabelInput, setLocalBackupLabelInput] = useState('');
+  const [localCheckpointLabelInput, setLocalCheckpointLabelInput] = useState('');
   const [localBackupPushToCloud, setLocalBackupPushToCloud] = useState(true);
 
   React.useEffect(() => {
@@ -215,8 +221,12 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
   const refreshLocalBackups = React.useCallback(async () => {
     setIsLoadingLocalBackups(true);
     try {
-      const list = await store.listLocalBackups();
+      const [list, artifacts] = await Promise.all([
+        store.listLocalBackups(),
+        store.listLocalFolderArtifacts(),
+      ]);
       setLocalBackups(list);
+      setLocalArtifacts(artifacts);
     } finally {
       setIsLoadingLocalBackups(false);
     }
@@ -226,7 +236,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
     if (isMaster) {
       void refreshLocalBackups();
     }
-  }, [isMaster, activeTab, store.cloudState.lastSyncTimestamp, refreshLocalBackups]);
+  }, [isMaster, activeTab, store.cloudState.lastSyncTimestamp, offlineStatus.lastXlsxWriteTimestamp, refreshLocalBackups]);
 
   // System Modules Toggles State (for testing feature visibility)
   const [modules, setModules] = useState<ModuleToggle[]>([
@@ -592,27 +602,130 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
     }
   };
 
-  const handleImportJSON = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportJSON = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      try {
-        const parsed = JSON.parse(event.target?.result as string);
-        const applied = store.applyDatabaseSnapshot(parsed);
-        if (applied > 0) {
-          void store.createManualLocalBackup('Backup salvo após importar JSON').then(() => refreshLocalBackups());
-          showNotification(`Backup restaurado com sucesso (${applied} coleções carregadas)!`);
-        } else {
-          showNotification('Formato JSON inválido ou sem coleções reconhecidas.', 'error');
-        }
-      } catch {
-        showNotification('Erro ao ler arquivo de backup JSON.', 'error');
+    setIsRestoringLocalBackup(true);
+    try {
+      const wantCloud = localBackupPushToCloud && Boolean(urlCheck?.valid);
+      const res = await store.importSnapshotFromFile(file, { syncCloud: wantCloud });
+      if ((sessionRole || store.currentUser.role) === 'master' && res.cloudSynced) {
+        syncAuthStoreToDrive().catch(() => {});
       }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
+      await refreshLocalBackups();
+      if (res.cloudSynced) {
+        await handleRefreshFiles().catch(() => {});
+      }
+      const fmtLabel = res.format === 'xlsx' ? `Planilha Excel (${res.tabsCount || res.appliedCount} abas)` : 'JSON';
+      if (res.warning) {
+        showNotification(
+          `Arquivo ${fmtLabel} importado (${res.appliedCount} coleções)! ${res.warning}`,
+          'info'
+        );
+      } else {
+        showNotification(
+          `Backup ${fmtLabel} restaurado com sucesso (${res.appliedCount} coleções carregadas${
+            res.cloudSynced ? ' + enviado ao Drive & Sheets' : ''
+          })!`,
+          'success'
+        );
+      }
+    } catch (err: any) {
+      showNotification(
+        err?.message || 'Erro ao importar arquivo (.json ou .xlsx). Verifique se é um espelho do GUIE.',
+        'error'
+      );
+    } finally {
+      setIsRestoringLocalBackup(false);
+    }
+  };
+
+  const handleDownloadLocalSheetsMirrorXlsx = () => {
+    try {
+      const snap = store.getFullDatabaseSnapshot();
+      const { tabsExported, rowsExported } = exportSnapshotToExcel(snap, {
+        fileName: `GUIE_ESCOLAR_DATABASE_SHEETS_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      });
+      showNotification(
+        `Planilha espelho (.xlsx) baixada com ${tabsExported} abas do Google Sheets (${rowsExported} linhas)!`,
+        'success'
+      );
+    } catch (err: any) {
+      showNotification(err?.message || 'Erro ao gerar planilha .xlsx local.', 'error');
+    }
+  };
+
+  const handleSyncLocalSheetsAndCheckpointNow = async (withCheckpoint = true) => {
+    setIsSyncingLocalSheets(true);
+    try {
+      const sheetsRes = await store.syncLocalSheetsXlsxNow();
+      let cpFile = '';
+      if (withCheckpoint) {
+        const cpRes = await store.createLocalCheckpointNow(localCheckpointLabelInput.trim() || 'checkpoint_manual');
+        cpFile = cpRes?.checkpointResult?.xlsxFileName || cpRes?.checkpointResult?.jsonFileName || '';
+        setLocalCheckpointLabelInput('');
+      }
+      await refreshLocalBackups();
+      if (sheetsRes?.ok || cpFile) {
+        showNotification(
+          `Banco local espelhado em Planilhas/ (${sheetsRes?.tabsExported || 53} abas .xlsx)${
+            cpFile ? ` + Checkpoint salvo em Checkpoints/${cpFile}` : ''
+          }!`,
+          'success'
+        );
+      } else {
+        showNotification(
+          'Espelho gerado no navegador. Para gravar arquivos reais no disco, vincule uma pasta no PC ou use um navegador com OPFS.',
+          'info'
+        );
+      }
+    } catch (err: any) {
+      showNotification(err?.message || 'Falha ao gravar planilhas e checkpoint no banco local.', 'error');
+    } finally {
+      setIsSyncingLocalSheets(false);
+    }
+  };
+
+  const handleDownloadLocalArtifact = async (folder: LocalArtifactFolder, fileName: string) => {
+    const ok = await store.downloadLocalArtifact(folder, fileName);
+    if (!ok) {
+      showNotification(`Não foi possível baixar ${folder}/${fileName}.`, 'error');
+    }
+  };
+
+  const handleRestoreLocalArtifact = async (folder: LocalArtifactFolder, fileName: string) => {
+    setPendingArtifactRestore(null);
+    setIsRestoringLocalBackup(true);
+    try {
+      const wantCloud = localBackupPushToCloud && Boolean(urlCheck?.valid);
+      const res = await store.restoreFromLocalArtifact(folder, fileName, { syncCloud: wantCloud });
+      if ((sessionRole || store.currentUser.role) === 'master' && res.cloudSynced) {
+        syncAuthStoreToDrive().catch(() => {});
+      }
+      await refreshLocalBackups();
+      if (res.cloudSynced) {
+        await handleRefreshFiles().catch(() => {});
+      }
+      if (res.warning) {
+        showNotification(
+          `Restaurado de ${folder}/${fileName} (${res.appliedCount} coleções). ${res.warning}`,
+          'info'
+        );
+      } else {
+        showNotification(
+          `Banco restaurado de ${folder}/${fileName} (${res.appliedCount} coleções${
+            res.cloudSynced ? ' + reenviado ao Drive & Sheets' : ''
+          })!`,
+          'success'
+        );
+      }
+    } catch (err: any) {
+      showNotification(err?.message || `Erro ao restaurar de ${folder}/${fileName}.`, 'error');
+    } finally {
+      setIsRestoringLocalBackup(false);
+    }
   };
 
   const urlCheck = appsScriptUrl.trim() ? validateGasUrlClient(appsScriptUrl) : null;
@@ -741,7 +854,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
     store.leads.length === 0 &&
     store.colaboradores.length === 0;
 
-  const executeRawPushNow = async () => {
+  const executeRawPushNow = async (allowEmptyOverwrite = false) => {
     const validation = validateGasUrlClient(appsScriptUrl);
     if (!validation.valid) {
       showNotification(validation.error || 'Configure uma URL /exec válida antes de enviar.', 'error');
@@ -751,7 +864,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
     saveDriveConfig({ webappUrl: validation.normalizedUrl, apiToken: apiTokenInput.trim() });
     setIsSyncingSheets(true);
     try {
-      const res = await store.pushToCloud({ silent: false });
+      const res = await store.pushToCloud({ silent: false, allowEmptyOverwrite });
       showNotification(
         `Sincronizado! ${res?.collectionsSynced || 42} abas (${res?.rowsWritten || 0} linhas) espelhadas no Drive e Google Sheets.`,
         'success'
@@ -774,7 +887,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
       setIsEmptyPushPromptOpen(true);
       return;
     }
-    await executeRawPushNow();
+    await executeRawPushNow(false);
   };
 
   const handleDownloadDemoExcel = () => {
@@ -802,6 +915,45 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
       );
     } catch (err: any) {
       showNotification(err?.message || 'Falha ao baixar dados da nuvem.', 'error');
+    } finally {
+      setIsSyncingSheets(false);
+    }
+  };
+
+  const handleRecoverFromSheets = async () => {
+    const validation = validateGasUrlClient(appsScriptUrl);
+    if (!validation.valid) {
+      showNotification(validation.error || 'Configure uma URL /exec válida primeiro.', 'error');
+      return;
+    }
+    setIsPullConfirmOpen(false);
+    setIsSyncingSheets(true);
+    try {
+      const res = await store.pullFromSheetsRecovery();
+      await refreshLocalBackups();
+      await handleRefreshFiles(validation.normalizedUrl, apiTokenInput.trim());
+      if (res?.source === 'sheets-empty' || (res?.appliedCount || 0) === 0) {
+        showNotification(
+          res?.message ||
+            'A planilha Google Sheets conectada não possui linhas de dados preenchidas (ou o histórico anterior precisa ser restaurado no Google Sheets).',
+          'info'
+        );
+      } else {
+        showNotification(
+          `Recuperado da Planilha Sheets! ${res?.appliedCount || 0} coleções reconstruídas diretamente das abas (${res?.spreadsheetName || 'GUIE_ESCOLAR_DATABASE_SHEETS'}).`,
+          'success'
+        );
+      }
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (/desconhecida|unknown/i.test(msg)) {
+        showNotification(
+          'Atualize o código Code.gs no Google Apps Script para v2.5-Cloud (Implantar > Gerenciar implantações > Nova versão) para liberar a reconstrução direta pela planilha e a trava anti-perda.',
+          'error'
+        );
+      } else {
+        showNotification(msg || 'Falha ao reconstruir dados pela planilha Google Sheets.', 'error');
+      }
     } finally {
       setIsSyncingSheets(false);
     }
@@ -1482,14 +1634,14 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-bold text-base text-white tracking-tight">
-                      Motor Google Drive & Sheets v2.4-Cloud
+                      Motor Google Drive & Sheets v2.5-Cloud
                     </h3>
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                      Direto Sem Limite 4,5 MB
+                      Trava Anti-Wipe + Auto-Sheets
                     </span>
                   </div>
                   <p className="text-xs text-slate-300 mt-1">
-                    Leitura e gravação diretas no Google Drive (<code className="text-emerald-300">database_root.json</code>) + Transferência em blocos sem trava de 4,5 MB + Espelhamento completo no Google Sheets.
+                    Leitura e gravação diretas no Google Drive (<code className="text-emerald-300">database_root.json</code>) com trava contra sobrescrita vazia + Reconstrução automática da planilha com dados.
                   </p>
                 </div>
               </div>
@@ -1717,15 +1869,27 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                 </button>
 
                 {!isPullConfirmOpen ? (
-                  <button
-                    type="button"
-                    disabled={isSyncingSheets || isSeedingDemo || !urlCheck?.valid}
-                    onClick={() => setIsPullConfirmOpen(true)}
-                    className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl text-xs flex items-center gap-2 transition whitespace-nowrap shrink-0 disabled:opacity-50"
-                  >
-                    <CloudDownload className="w-4 h-4" />
-                    <span>Puxar da Nuvem (Sem Cache)</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={isSyncingSheets || isSeedingDemo || !urlCheck?.valid}
+                      onClick={() => setIsPullConfirmOpen(true)}
+                      className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl text-xs flex items-center gap-2 transition whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      <CloudDownload className="w-4 h-4" />
+                      <span>Puxar da Nuvem (Sem Cache)</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSyncingSheets || isSeedingDemo || !urlCheck?.valid}
+                      onClick={handleRecoverFromSheets}
+                      className="px-3.5 py-2.5 bg-cyan-600 hover:bg-cyan-500 text-white font-semibold rounded-xl text-xs flex items-center gap-1.5 transition whitespace-nowrap shrink-0 disabled:opacity-50"
+                      title="Procura a planilha GUIE_ESCOLAR_DATABASE_SHEETS com dados no Google Drive e reconstrói o banco diretamente dela"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      <span>Recuperar da Planilha Sheets</span>
+                    </button>
+                  </>
                 ) : (
                   <div className="flex items-center gap-1.5 bg-slate-800 px-3 py-1.5 rounded-xl border border-indigo-500/40">
                     <span className="text-[11px] text-slate-200">Sobrescrever cache local?</span>
@@ -1754,7 +1918,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                       Seu banco local está vazio — sem dados, o Sheets exibe “Sem registros” nas abas.
                     </p>
                     <p className="text-[11px] text-amber-100/90">
-                      Deseja subir os <strong>Dados Demo completos</strong> agora para preencher todas as abas e visualizar todos os cabeçalhos para importação?
+                      Deseja subir os <strong>Dados Demo completos</strong> agora ou enviar vazio intencionalmente? Se sua planilha já tiver dados, clique em Cancelar e use <strong>Recuperar da Planilha Sheets</strong>.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1770,7 +1934,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                     <button
                       type="button"
                       disabled={isSeedingDemo || isSyncingSheets}
-                      onClick={executeRawPushNow}
+                      onClick={() => void executeRawPushNow(true)}
                       className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 font-semibold rounded-lg text-xs transition"
                     >
                       Enviar Vazio Mesmo
@@ -1955,8 +2119,8 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
               </div>
             </div>
 
-            {/* 4 Metrics Strip */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            {/* 5 Metrics Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
                   Modo de Gravação Local
@@ -1972,10 +2136,30 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
 
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                  Arquivos &amp; Mídias Locais
+                  Tabelas Sheets (.xlsx)
                 </span>
-                <p className="text-lg font-black text-slate-900 font-mono tabular-nums mt-0.5">
-                  {offlineStatus.cachedMediaCount}
+                <p className="font-bold text-slate-900 mt-1 flex items-center gap-1.5">
+                  {offlineStatus.hasLocalSheetsXlsx ? (
+                    <>
+                      <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="text-emerald-700">Espelhado (53 abas)</span>
+                    </>
+                  ) : (
+                    <span className="text-amber-700">Ainda não gravado</span>
+                  )}
+                </p>
+              </div>
+
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                  Checkpoints &amp; Mídias
+                </span>
+                <p className="text-base font-black text-slate-900 font-mono tabular-nums mt-0.5">
+                  {offlineStatus.localCheckpointsCount}{' '}
+                  <span className="text-[11px] font-semibold text-slate-500 font-sans">cp</span>
+                  {' • '}
+                  {offlineStatus.cachedMediaCount}{' '}
+                  <span className="text-[11px] font-semibold text-slate-500 font-sans">mídias</span>
                 </p>
               </div>
 
@@ -2030,6 +2214,133 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                   {isFlushingOffline || offlineStatus.isFlushing ? 'Enviando...' : 'Sincronizar Fila'}
                 </button>
               </div>
+            </div>
+
+            {/* Tabelas Sheets Locais (.xlsx) & Checkpoints para Recuperação Offline */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                    <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>Espelho Local de Planilhas Sheets (.xlsx) &amp; Checkpoints</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Salva automaticamente todas as 53 abas em{' '}
+                    <code className="font-mono text-slate-700">Planilhas/GUIE_ESCOLAR_DATABASE_SHEETS.xlsx</code> e pontos de restauração em{' '}
+                    <code className="font-mono text-slate-700">Checkpoints/</code> (.json e .xlsx) para recuperação mesmo sem nuvem.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <input
+                    type="text"
+                    placeholder="Nome do checkpoint local..."
+                    value={localCheckpointLabelInput}
+                    onChange={(e) => setLocalCheckpointLabelInput(e.target.value)}
+                    className="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs w-44 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={isSyncingLocalSheets}
+                    onClick={() => handleSyncLocalSheetsAndCheckpointNow(true)}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{isSyncingLocalSheets ? 'Gravando...' : 'Gravar Planilha .xlsx + Checkpoint'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadLocalSheetsMirrorXlsx}
+                    className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Baixar .xlsx</span>
+                  </button>
+                </div>
+              </div>
+
+              {localArtifacts.length > 0 ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-56 overflow-y-auto subtle-scrollbar pt-1">
+                  {localArtifacts.map((item) => {
+                    const keyId = `${item.folder}/${item.fileName}`;
+                    const folderColor =
+                      item.folder === 'Planilhas'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : item.folder === 'Checkpoints'
+                        ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                        : item.folder === 'BackupsLocais'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-slate-100 text-slate-700 border-slate-200';
+                    const sizeKb = Math.max(1, Math.round((item.size || 0) / 1024));
+                    return (
+                      <div
+                        key={keyId}
+                        className="px-3 py-2 bg-white rounded-lg border border-slate-200 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold shrink-0 ${folderColor}`}>
+                              {item.folder === 'root' ? 'Raiz' : item.folder}
+                            </span>
+                            <span className="font-mono font-semibold text-slate-800 truncate" title={item.fileName}>
+                              {item.fileName}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-slate-400 font-mono tabular-nums mt-0.5">
+                            {sizeKb} KB • {item.lastModified ? new Date(item.lastModified).toLocaleString('pt-BR') : '-'}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadLocalArtifact(item.folder, item.fileName)}
+                            className="p-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-600 rounded-md"
+                            title="Baixar arquivo do banco local"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+
+                          {pendingArtifactRestore === keyId ? (
+                            <div className="flex items-center gap-1 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
+                              <button
+                                type="button"
+                                disabled={isRestoringLocalBackup}
+                                onClick={() => handleRestoreLocalArtifact(item.folder, item.fileName)}
+                                className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10px] font-bold"
+                              >
+                                OK
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPendingArtifactRestore(null)}
+                                className="text-[10px] text-slate-500 px-1"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isRestoringLocalBackup}
+                              onClick={() => setPendingArtifactRestore(keyId)}
+                              className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-md text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+                              title="Restaurar banco de dados a partir deste arquivo"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Restaurar</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-400">
+                  Clique em &quot;Gravar Planilha .xlsx + Checkpoint&quot; (ou vincule uma pasta no PC acima) para visualizar os arquivos espelhados aqui.
+                </p>
+              )}
             </div>
 
             {/* 4 Separated Root Structure Folders (v2.3-Cloud) */}
@@ -2422,27 +2733,37 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
             <div className="p-5 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-4">
               <div className="flex items-center gap-2 text-slate-900 font-bold text-sm">
                 <FileSpreadsheet className="w-5 h-5 text-indigo-600" />
-                <span>Exportar & Importar Backup JSON Local</span>
+                <span>Exportar &amp; Importar Backup Local (.json / .xlsx)</span>
               </div>
               <p className="text-xs text-slate-500 leading-relaxed">
-                Baixe todas as 36 coleções do banco de dados em um único arquivo `.json` ou importe um backup anterior para restaurar o sistema imediatamente.
+                Baixe todas as 53 tabelas em JSON ou Excel (.xlsx no padrão do Google Sheets) ou importe qualquer arquivo <code className="font-mono">.json</code> / <code className="font-mono">.xlsx</code> para restaurar o banco inteiro.
               </p>
 
-              <div className="flex flex-col sm:flex-row gap-2 pt-2">
+              <div className="flex flex-col sm:flex-row flex-wrap gap-2 pt-2">
                 <button
+                  type="button"
                   onClick={handleExportFullJSON}
-                  className="flex-1 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 shadow-2xs"
+                  className="flex-1 px-3.5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap"
                 >
                   <Download className="w-4 h-4" />
-                  <span>Exportar Backup Completo (.json)</span>
+                  <span>Exportar .json</span>
                 </button>
 
-                <label className="flex-1 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer">
+                <button
+                  type="button"
+                  onClick={handleDownloadLocalSheetsMirrorXlsx}
+                  className="flex-1 px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  <span>Baixar Planilha (.xlsx)</span>
+                </button>
+
+                <label className="flex-1 px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap">
                   <Upload className="w-4 h-4 text-slate-600" />
-                  <span>Importar JSON</span>
+                  <span>Importar JSON / .xlsx</span>
                   <input
                     type="file"
-                    accept=".json"
+                    accept=".json,.xlsx,.xls"
                     onChange={handleImportJSON}
                     className="hidden"
                   />
@@ -2951,10 +3272,10 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                 </div>
                 <div>
                   <h3 className="font-bold text-base text-slate-900">
-                    Código Completo do Google Apps Script (v2.4-Cloud)
+                    Código Completo do Google Apps Script (v2.5-Cloud)
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Leitura direta do Drive, Transferência em blocos (sem limite de 4,5 MB), Pastas separadas, Reset Total e Espelhamento no Sheets
+                    Proteção anti-wipe no Drive/Sheets, busca automática da planilha com dados, blocos ilimitados e reconstrução pelo Sheets
                   </p>
                 </div>
               </div>
@@ -2969,14 +3290,13 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
 
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2 text-xs text-slate-700">
               <span className="font-bold text-slate-900 uppercase text-[10px] tracking-wider block">
-                Como publicar em 3 minutos:
+                Como publicar ou atualizar para v2.5-Cloud:
               </span>
               <ol className="list-decimal pl-4 space-y-1 text-slate-600 text-[11px]">
-                <li>Acesse <strong>script.new</strong> logado na sua conta Google.</li>
-                <li>Substitua todo o conteúdo de <code className="font-mono">Code.gs</code> pelo código copiado abaixo e salve.</li>
-                <li>Clique em <strong>Implantar</strong> &gt; <strong>Nova implantação</strong> &gt; Tipo: <strong>App da Web</strong>.</li>
-                <li>Em <em>Executar como</em> escolha <strong>Eu</strong> e em <em>Quem tem acesso</em> selecione <strong>Qualquer pessoa</strong>.</li>
-                <li>Copie a URL terminada em <code className="font-mono">/exec</code> e cole no painel acima (ou em <code className="font-mono">GAS_WEBAPP_URL</code> na Vercel).</li>
+                <li>Abra seu projeto atual no Google Apps Script (ou acesse <strong>script.new</strong> se for criar do zero).</li>
+                <li>Substitua todo o conteúdo de <code className="font-mono">Code.gs</code> pelo código copiado abaixo e salve (Ctrl+S).</li>
+                <li>Se já tinha URL, clique em <strong>Implantar</strong> &gt; <strong>Gerenciar implantações</strong> &gt; lápis (Editar) &gt; <strong>Nova versão</strong> &gt; <strong>Implantar</strong> (mantém a mesma URL!). Se for novo, clique em <strong>Nova implantação</strong> &gt; <strong>App da Web</strong> &gt; <strong>Qualquer pessoa</strong>.</li>
+                <li>Confira se a URL terminada em <code className="font-mono">/exec</code> está salva no painel acima (ou em <code className="font-mono">GAS_WEBAPP_URL</code> na Vercel).</li>
               </ol>
             </div>
 
@@ -2987,7 +3307,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                   type="button"
                   onClick={() => {
                     navigator.clipboard.writeText(APPS_SCRIPT_SOURCE_CODE);
-                    showNotification('Código completo Code.gs (v2.4-Cloud) copiado para a área de transferência!', 'success');
+                    showNotification('Código completo Code.gs (v2.5-Cloud) copiado para a área de transferência!', 'success');
                   }}
                   className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs flex items-center gap-1.5"
                 >

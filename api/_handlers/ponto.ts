@@ -4,6 +4,8 @@ import {
   checkRateLimit,
   ensurePersistentSessionSigningKey,
   getClientIpAddress,
+  resolveApiTokenFromRequest,
+  resolveTargetUrlFromRequest,
   timingSafeEqualStr,
   verifyRequestSession,
 } from '../_sessionUtils.js';
@@ -55,6 +57,10 @@ export default async function pontoHandler(req: any, res: any) {
     res.setHeader('Retry-After', String(rl.retryAfterSec));
     return res.status(429).json({ status: 'error', message: 'Limite de requisições excedido.' });
   }
+
+  const preTargetUrl = resolveTargetUrlFromRequest(req, req.body?.targetUrl || req.query?.targetUrl);
+  const preApiToken = resolveApiTokenFromRequest(req, req.body?.apiToken || req.query?.apiToken);
+  await ensurePersistentSessionSigningKey(preTargetUrl, preApiToken);
 
   const session = verifyRequestSession(req);
   if (!session) {

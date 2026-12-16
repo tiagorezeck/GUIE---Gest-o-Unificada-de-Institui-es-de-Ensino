@@ -37,3 +37,18 @@ export function forwardToGoogleAppsScript(params: {
   extraBody?: Record<string, unknown>;
   authHeader?: string;
 }): Promise<{ status: number; body: Record<string, unknown> }>;
+export function fetchFullDatabaseSnapshotFromGas(params: {
+  targetUrl?: string;
+  apiToken?: string;
+  token?: string;
+  nocache?: boolean;
+  authHeader?: string;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  hasDatabase: boolean;
+  rev: number;
+  data: Record<string, any> | null;
+  body?: Record<string, unknown>;
+  error?: string;
+}>;

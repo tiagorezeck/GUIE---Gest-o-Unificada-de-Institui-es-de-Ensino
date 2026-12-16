@@ -8,6 +8,11 @@ import {
   uploadFileToGoogleDrive,
   validateGasUrlClient,
 } from './driveDatabase';
+import {
+  buildExcelBufferFromSnapshot,
+  GOOGLE_SHEETS_TAB_MAP,
+  parseSnapshotFromExcelBuffer,
+} from '../utils/sheetsTemplateExport';
 
 export type OfflineMediaCategory = Exclude<DriveFolderCategory, 'midia'>;
 
@@ -117,7 +122,22 @@ export interface OfflineStorageStatus {
   isFlushing: boolean;
   lastFlushTimestamp: number | null;
   lastLocalWriteTimestamp: number | null;
+  lastXlsxWriteTimestamp: number | null;
+  hasLocalSheetsXlsx: boolean;
+  localCheckpointsCount: number;
   lastError: string | null;
+}
+
+export const LOCAL_SHEETS_XLSX_FILENAME = 'GUIE_ESCOLAR_DATABASE_SHEETS.xlsx';
+export const LOCAL_SHEETS_JSON_FILENAME = 'tabelas_sheets.json';
+export type LocalArtifactFolder = 'Planilhas' | 'Checkpoints' | 'BackupsLocais' | 'root';
+
+export interface LocalArtifactFileEntry {
+  folder: LocalArtifactFolder;
+  fileName: string;
+  kind: 'xlsx' | 'json';
+  size: number;
+  lastModified: number;
 }
 
 const IDB_NAME = 'sistema_escolar_offline_db';
@@ -213,6 +233,9 @@ let statusSnapshot: OfflineStorageStatus = {
     }
   })(),
   lastLocalWriteTimestamp: null,
+  lastXlsxWriteTimestamp: null,
+  hasLocalSheetsXlsx: false,
+  localCheckpointsCount: 0,
   lastError: null,
 };
 
@@ -451,10 +474,17 @@ async function ensureOfflineRootDirectory(baseDir: any): Promise<any> {
   for (const cat of OFFLINE_CATEGORIES) {
     await targetDir.getDirectoryHandle(cat.id, { create: true });
   }
+  await targetDir.getDirectoryHandle('Planilhas', { create: true });
+  await targetDir.getDirectoryHandle('Checkpoints', { create: true });
+  await targetDir.getDirectoryHandle('BackupsLocais', { create: true });
   return targetDir;
 }
 
-async function writeFileInDirectory(dirHandle: any, fileName: string, content: Blob | string) {
+async function writeFileInDirectory(
+  dirHandle: any,
+  fileName: string,
+  content: Blob | string | Uint8Array
+) {
   const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
   const writable = await fileHandle.createWritable();
   await writable.write(content);
@@ -577,8 +607,11 @@ export async function pickLocalDesktopFolder(): Promise<{
         `Criada/atualizada em: ${new Date().toLocaleString('pt-BR')}`,
         '',
         'Estrutura automatica:',
-        '- database_root.json : Espelho completo das 36 tabelas do sistema offline',
+        '- database_root.json : Espelho completo das tabelas do sistema offline',
         '- sync_queue.json    : Fila pendente aguardando retorno da internet',
+        '- Planilhas/         : Planilha Excel (.xlsx) espelho com todas as 53 abas do Google Sheets + tabelas_sheets.json',
+        '- Checkpoints/       : Pontos de restauracao completos (.json e .xlsx) gerados no banco local',
+        '- BackupsLocais/     : Ultimo backup local em .json e .xlsx',
         '- imagens/           : Fotos de colaboradores, alunos e logo da escola',
         '- documentos/        : Declaracoes e documentos escolares',
         '- contratos/         : Contratos educacionais',
@@ -589,9 +622,9 @@ export async function pickLocalDesktopFolder(): Promise<{
       ].join('\n')
     );
 
-    // Immediately mirror current DB + cached media to the newly chosen Desktop folder
+    // Immediately mirror current DB + Planilhas (.xlsx) + cached media to the newly chosen Desktop folder
     if (syncBridge) {
-      await writeDatabaseSnapshotToLocal(syncBridge.getSnapshot());
+      await flushDatabaseSnapshotMirrorNow(syncBridge.getSnapshot());
     }
     const allMedia = await idbGetAll<StoredMediaEntry>(STORE_MEDIA);
     for (const item of allMedia) {
@@ -630,7 +663,7 @@ export async function reauthorizeDesktopFolder(): Promise<boolean> {
   const perm = await queryHandlePermission(handle, true);
   if (perm === 'granted') {
     if (syncBridge) {
-      await writeDatabaseSnapshotToLocal(syncBridge.getSnapshot());
+      await flushDatabaseSnapshotMirrorNow(syncBridge.getSnapshot());
     }
     await mirrorQueueJsonToDisk();
     await refreshOfflineStorageStatus();
@@ -646,20 +679,191 @@ export async function disconnectDesktopFolder(): Promise<void> {
 }
 
 // =========================================================================
-// Database & Sync Queue Disk Mirroring (Pasta Local / OPFS -> database_root.json)
+// Database & Sync Queue Disk Mirroring (Pasta Local / OPFS -> database_root.json + Planilhas/.xlsx + Checkpoints/)
 // =========================================================================
 let dbWriteTimer: ReturnType<typeof setTimeout> | null = null;
+let xlsxWriteTimer: ReturnType<typeof setTimeout> | null = null;
+let lastCheckpointAutoAt = 0;
+let latestPendingSnapshot: Record<string, any> | null = null;
 let latestPendingMetaExtra: { dirtyCollections?: string[]; deletedIds?: Record<string, string[]> } | undefined;
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+function formatFileTimestamp(ts = Date.now()): string {
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(
+    d.getHours()
+  )}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+}
+
+function buildSheetsTablesJson(snapshot: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {
+    _meta: {
+      exportedAt: new Date().toISOString(),
+      tabsCount: Object.keys(GOOGLE_SHEETS_TAB_MAP).length,
+    },
+  };
+  for (const [sysKey, tabName] of Object.entries(GOOGLE_SHEETS_TAB_MAP)) {
+    const val = snapshot?.[sysKey];
+    out[tabName] = val !== undefined ? val : [];
+  }
+  return out;
+}
+
+export async function writePlanilhasToLocal(
+  snapshot: Record<string, any>,
+  explicitRootDir?: any
+): Promise<{ ok: boolean; tabsExported: number; rowsExported: number }> {
+  try {
+    const rootDir = explicitRootDir || (await getActiveWritableRoot()).rootDir;
+    if (!rootDir) return { ok: false, tabsExported: 0, rowsExported: 0 };
+
+    const planilhasDir = await rootDir.getDirectoryHandle('Planilhas', { create: true });
+    const { buffer, tabsExported, rowsExported } = buildExcelBufferFromSnapshot(snapshot);
+    await writeFileInDirectory(
+      planilhasDir,
+      LOCAL_SHEETS_XLSX_FILENAME,
+      new Blob([new Uint8Array(buffer).buffer], { type: XLSX_MIME })
+    );
+    await writeFileInDirectory(
+      planilhasDir,
+      LOCAL_SHEETS_JSON_FILENAME,
+      JSON.stringify(buildSheetsTablesJson(snapshot))
+    );
+
+    statusSnapshot = {
+      ...statusSnapshot,
+      hasLocalSheetsXlsx: true,
+      lastXlsxWriteTimestamp: Date.now(),
+    };
+    notifyStatusListeners();
+    return { ok: true, tabsExported, rowsExported };
+  } catch (err) {
+    console.warn('[OfflineStorage] Falha ao gravar Planilhas locais (.xlsx):', err);
+    return { ok: false, tabsExported: 0, rowsExported: 0 };
+  }
+}
+
+export async function writeLocalCheckpointFiles(
+  snapshot: Record<string, any>,
+  options?: {
+    reason?: string;
+    label?: string;
+    includeXlsx?: boolean;
+    explicitRootDir?: any;
+  }
+): Promise<{
+  ok: boolean;
+  jsonFileName?: string;
+  xlsxFileName?: string;
+  tabsExported?: number;
+  rowsExported?: number;
+}> {
+  try {
+    const rootDir = options?.explicitRootDir || (await getActiveWritableRoot()).rootDir;
+    if (!rootDir) return { ok: false };
+
+    const checkpointsDir = await rootDir.getDirectoryHandle('Checkpoints', { create: true });
+    const stamp = formatFileTimestamp(Date.now());
+    const slug = options?.reason
+      ? `_${String(options.reason).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24)}`
+      : '';
+    const baseName = `checkpoint_${stamp}${slug}`;
+    const jsonFileName = `${baseName}.json`;
+    const xlsxFileName = `${baseName}.xlsx`;
+
+    const jsonPayload = {
+      _checkpointMeta: {
+        createdAt: new Date().toISOString(),
+        reason: options?.reason || 'manual',
+        label: options?.label || 'Checkpoint Local',
+        sourceUrl: getEffectiveDriveUrl() || undefined,
+      },
+      ...snapshot,
+    };
+    await writeFileInDirectory(checkpointsDir, jsonFileName, JSON.stringify(jsonPayload));
+
+    let tabsExported = 0;
+    let rowsExported = 0;
+    if (options?.includeXlsx !== false) {
+      const built = buildExcelBufferFromSnapshot(snapshot);
+      tabsExported = built.tabsExported;
+      rowsExported = built.rowsExported;
+      await writeFileInDirectory(
+        checkpointsDir,
+        xlsxFileName,
+        new Blob([new Uint8Array(built.buffer).buffer], { type: XLSX_MIME })
+      );
+    }
+
+    // Prune older checkpoint files keeping newest ~24 files (~12 json + 12 xlsx)
+    try {
+      const entries: { name: string; lastModified: number }[] = [];
+      for await (const [name, handle] of checkpointsDir.entries()) {
+        if (handle.kind === 'file') {
+          const f = await handle.getFile();
+          entries.push({ name, lastModified: f.lastModified || 0 });
+        }
+      }
+      const jsons = entries
+        .filter((e) => e.name.endsWith('.json'))
+        .sort((a, b) => b.lastModified - a.lastModified);
+      const xlsxs = entries
+        .filter((e) => e.name.endsWith('.xlsx'))
+        .sort((a, b) => b.lastModified - a.lastModified);
+      for (const old of jsons.slice(12)) {
+        await checkpointsDir.removeEntry(old.name).catch(() => {});
+      }
+      for (const old of xlsxs.slice(12)) {
+        await checkpointsDir.removeEntry(old.name).catch(() => {});
+      }
+      statusSnapshot = {
+        ...statusSnapshot,
+        localCheckpointsCount: Math.min(jsons.length, 12) + Math.min(xlsxs.length, 12),
+      };
+      notifyStatusListeners();
+    } catch {
+      // ignore pruning errors on browsers without entries iterator
+    }
+
+    return {
+      ok: true,
+      jsonFileName,
+      xlsxFileName: options?.includeXlsx !== false ? xlsxFileName : undefined,
+      tabsExported,
+      rowsExported,
+    };
+  } catch (err) {
+    console.warn('[OfflineStorage] Falha ao gravar checkpoint local:', err);
+    return { ok: false };
+  }
+}
+
+function schedulePlanilhasWrite(snapshot: Record<string, any>) {
+  latestPendingSnapshot = snapshot;
+  if (xlsxWriteTimer) clearTimeout(xlsxWriteTimer);
+  xlsxWriteTimer = setTimeout(() => {
+    xlsxWriteTimer = null;
+    if (latestPendingSnapshot) {
+      writePlanilhasToLocal(latestPendingSnapshot).catch(() => {});
+    }
+  }, 2500);
+}
 
 export function scheduleDatabaseSnapshotMirror(
   snapshot: Record<string, any>,
   metaExtra?: { dirtyCollections?: string[]; deletedIds?: Record<string, string[]> }
 ) {
+  latestPendingSnapshot = snapshot;
   latestPendingMetaExtra = metaExtra;
   if (dbWriteTimer) clearTimeout(dbWriteTimer);
   dbWriteTimer = setTimeout(() => {
     dbWriteTimer = null;
-    writeDatabaseSnapshotToLocal(snapshot, latestPendingMetaExtra).catch(() => {});
+    if (latestPendingSnapshot) {
+      writeDatabaseSnapshotToLocal(latestPendingSnapshot, latestPendingMetaExtra).catch(() => {});
+      schedulePlanilhasWrite(latestPendingSnapshot);
+    }
   }, 200);
 }
 
@@ -671,16 +875,22 @@ export async function flushDatabaseSnapshotMirrorNow(
     clearTimeout(dbWriteTimer);
     dbWriteTimer = null;
   }
+  if (xlsxWriteTimer) {
+    clearTimeout(xlsxWriteTimer);
+    xlsxWriteTimer = null;
+  }
+  latestPendingSnapshot = snapshot;
   latestPendingMetaExtra = metaExtra;
   await Promise.all([
     writeDatabaseSnapshotToLocal(snapshot, metaExtra).catch(() => {}),
+    writePlanilhasToLocal(snapshot).catch(() => {}),
     mirrorQueueJsonToDisk().catch(() => {}),
   ]);
 }
 
 export async function writeDatabaseSnapshotToLocal(
   snapshot: Record<string, any>,
-  metaExtra?: { dirtyCollections?: string[]; deletedIds?: Record<string, string[]> }
+  metaExtra?: { dirtyCollections?: string[]; deletedIds?: Record<string, string[]>; includeXlsxNow?: boolean }
 ): Promise<void> {
   try {
     const target = await getActiveWritableRoot();
@@ -702,8 +912,146 @@ export async function writeDatabaseSnapshotToLocal(
       lastLocalWriteTimestamp: Date.now(),
     };
     notifyStatusListeners();
+
+    if (metaExtra?.includeXlsxNow) {
+      await writePlanilhasToLocal(snapshot, target.rootDir);
+    } else {
+      schedulePlanilhasWrite(snapshot);
+    }
   } catch (err: any) {
     console.warn('[OfflineStorage] Falha ao gravar database_root.json local:', err);
+  }
+}
+
+export async function listLocalArtifactFiles(): Promise<LocalArtifactFileEntry[]> {
+  const results: LocalArtifactFileEntry[] = [];
+  try {
+    const target = await getActiveWritableRoot();
+    if (!target.rootDir) return results;
+
+    const readJsonOrXlsxFromFolder = async (
+      dirHandle: any,
+      folder: LocalArtifactFolder
+    ) => {
+      if (!dirHandle || typeof dirHandle.entries !== 'function') return;
+      for await (const [name, handle] of dirHandle.entries()) {
+        if (handle.kind !== 'file') continue;
+        const lower = String(name).toLowerCase();
+        if (!lower.endsWith('.xlsx') && !lower.endsWith('.json')) continue;
+        if (folder === 'root' && name !== 'database_root.json') continue;
+        try {
+          const f = await handle.getFile();
+          results.push({
+            folder,
+            fileName: name,
+            kind: lower.endsWith('.xlsx') ? 'xlsx' : 'json',
+            size: f.size || 0,
+            lastModified: f.lastModified || 0,
+          });
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    await readJsonOrXlsxFromFolder(target.rootDir, 'root');
+    for (const sub of ['Planilhas', 'Checkpoints', 'BackupsLocais'] as const) {
+      try {
+        const subDir = await target.rootDir.getDirectoryHandle(sub, { create: false });
+        await readJsonOrXlsxFromFolder(subDir, sub);
+      } catch {
+        // folder doesn't exist yet
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return results.sort((a, b) => (b.lastModified || 0) - (a.lastModified || 0));
+}
+
+async function resolveFolderHandle(rootDir: any, folder: LocalArtifactFolder): Promise<any> {
+  if (folder === 'root') return rootDir;
+  return rootDir.getDirectoryHandle(folder, { create: false });
+}
+
+export async function readLocalArtifactSnapshot(
+  folder: LocalArtifactFolder,
+  fileName: string
+): Promise<{
+  snapshot: Record<string, any>;
+  tabsCount?: number;
+  rowsCount?: number;
+  meta?: Record<string, any>;
+} | null> {
+  try {
+    const target = await getActiveWritableRoot();
+    if (!target.rootDir) return null;
+    const dir = await resolveFolderHandle(target.rootDir, folder);
+    const fileHandle = await dir.getFileHandle(fileName);
+    const file = await fileHandle.getFile();
+    const lower = fileName.toLowerCase();
+
+    if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+      const buf = await file.arrayBuffer();
+      const parsed = parseSnapshotFromExcelBuffer(buf);
+      return {
+        snapshot: parsed.snapshot,
+        tabsCount: parsed.tabsImported,
+        rowsCount: parsed.rowsImported,
+      };
+    }
+
+    const text = await file.text();
+    if (!text) return null;
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object') return null;
+
+    // If reading tabelas_sheets.json (keyed by Sheets tab names), translate back to system keys
+    if (fileName === LOCAL_SHEETS_JSON_FILENAME) {
+      const reverseMap: Record<string, string> = {};
+      Object.entries(GOOGLE_SHEETS_TAB_MAP).forEach(([sysKey, tabName]) => {
+        reverseMap[tabName] = sysKey;
+      });
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (k === '_meta') continue;
+        out[reverseMap[k] || k] = v;
+      }
+      return { snapshot: out, meta: (parsed as any)._meta };
+    }
+
+    const { _meta, _backupMeta, _checkpointMeta, ...snapshot } = parsed;
+    return {
+      snapshot,
+      meta: _meta || _backupMeta || _checkpointMeta,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function downloadLocalArtifactFile(
+  folder: LocalArtifactFolder,
+  fileName: string
+): Promise<boolean> {
+  if (typeof document === 'undefined') return false;
+  try {
+    const target = await getActiveWritableRoot();
+    if (!target.rootDir) return false;
+    const dir = await resolveFolderHandle(target.rootDir, folder);
+    const fileHandle = await dir.getFileHandle(fileName);
+    const file = await fileHandle.getFile();
+    const url = URL.createObjectURL(file);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -720,14 +1068,36 @@ export async function readDatabaseSnapshotFromLocal(): Promise<{
   try {
     const target = await getActiveWritableRoot();
     if (!target.rootDir) return null;
-    const fileHandle = await target.rootDir.getFileHandle('database_root.json');
-    const file = await fileHandle.getFile();
-    const text = await file.text();
-    if (!text) return null;
-    const parsed = JSON.parse(text);
-    if (!parsed || typeof parsed !== 'object') return null;
-    const { _meta, ...snapshot } = parsed;
-    return { snapshot, meta: _meta };
+
+    // 1) Fonte principal local: database_root.json
+    try {
+      const fileHandle = await target.rootDir.getFileHandle('database_root.json');
+      const file = await fileHandle.getFile();
+      const text = await file.text();
+      if (text) {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === 'object') {
+          const { _meta, ...snapshot } = parsed;
+          return { snapshot, meta: _meta };
+        }
+      }
+    } catch {
+      // Fall back to BackupsLocais -> Checkpoints -> Planilhas .xlsx
+    }
+
+    // 2) Fallback: BackupsLocais/backup_local_latest.json
+    const latestJson = await readLocalArtifactSnapshot('BackupsLocais', 'backup_local_latest.json');
+    if (latestJson?.snapshot && Object.keys(latestJson.snapshot).length > 0) {
+      return { snapshot: latestJson.snapshot, meta: latestJson.meta as any };
+    }
+
+    // 3) Fallback: Planilhas/GUIE_ESCOLAR_DATABASE_SHEETS.xlsx
+    const latestXlsx = await readLocalArtifactSnapshot('Planilhas', LOCAL_SHEETS_XLSX_FILENAME);
+    if (latestXlsx?.snapshot && Object.keys(latestXlsx.snapshot).length > 0) {
+      return { snapshot: latestXlsx.snapshot };
+    }
+
+    return null;
   } catch {
     return null;
   }
@@ -793,6 +1163,35 @@ export async function refreshOfflineStorageStatus(): Promise<OfflineStorageStatu
       ? 'opfs-vault'
       : 'indexeddb';
 
+  let hasLocalSheetsXlsx = statusSnapshot.hasLocalSheetsXlsx;
+  let localCheckpointsCount = statusSnapshot.localCheckpointsCount;
+  try {
+    const active = await getActiveWritableRoot();
+    if (active.rootDir) {
+      try {
+        const planDir = await active.rootDir.getDirectoryHandle('Planilhas', { create: false });
+        await planDir.getFileHandle(LOCAL_SHEETS_XLSX_FILENAME);
+        hasLocalSheetsXlsx = true;
+      } catch {
+        hasLocalSheetsXlsx = false;
+      }
+      try {
+        const cpDir = await active.rootDir.getDirectoryHandle('Checkpoints', { create: false });
+        if (typeof cpDir.entries === 'function') {
+          let count = 0;
+          for await (const [name, h] of cpDir.entries()) {
+            if (h.kind === 'file' && String(name).endsWith('.xlsx')) count++;
+          }
+          localCheckpointsCount = count;
+        }
+      } catch {
+        localCheckpointsCount = 0;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
   statusSnapshot = {
     ...statusSnapshot,
     isOnline: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
@@ -804,6 +1203,8 @@ export async function refreshOfflineStorageStatus(): Promise<OfflineStorageStatu
       typeof localStorage !== 'undefined' && localStorage.getItem(DB_DIRTY_KEY) === '1',
     cachedMediaCount: media.length,
     categoryCounts,
+    hasLocalSheetsXlsx,
+    localCheckpointsCount,
   };
   notifyStatusListeners();
   return statusSnapshot;
@@ -1440,7 +1841,7 @@ export async function saveLocalBackupSnapshot(
       }
     }
 
-    // Espelha também um arquivo protegido em BackupsLocais/ na Pasta PC ou OPFS
+    // Espelha também em BackupsLocais/ (.json + .xlsx), Planilhas/ (.xlsx) e Checkpoints/ (.json + .xlsx) na Pasta PC ou OPFS
     try {
       const target = await getActiveWritableRoot();
       if (target.rootDir) {
@@ -1460,6 +1861,26 @@ export async function saveLocalBackupSnapshot(
             ...safeClone,
           })
         );
+        const latestXlsx = buildExcelBufferFromSnapshot(safeClone);
+        await writeFileInDirectory(
+          bkpDir,
+          'backup_local_latest.xlsx',
+          new Blob([new Uint8Array(latestXlsx.buffer).buffer], { type: XLSX_MIME })
+        );
+
+        await writePlanilhasToLocal(safeClone, target.rootDir);
+
+        const isForcedCheckpoint = options.reason === 'manual' || options.reason === 'pre_reset';
+        const now = Date.now();
+        if (isForcedCheckpoint || now - lastCheckpointAutoAt > 60000) {
+          lastCheckpointAutoAt = now;
+          await writeLocalCheckpointFiles(safeClone, {
+            reason: options.reason,
+            label: record.label,
+            includeXlsx: true,
+            explicitRootDir: target.rootDir,
+          });
+        }
       }
     } catch {
       // ignore folder mirror errors

@@ -1,4 +1,8 @@
-import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from '../_driveUtils.js';
+import {
+  fetchFullDatabaseSnapshotFromGas,
+  forwardToGoogleAppsScript,
+  resolveEffectiveServerConfig,
+} from '../_driveUtils.js';
 import { applySameOriginCors, checkRateLimit, getClientIpAddress } from '../_sessionUtils.js';
 
 export default async function handler(req: any, res: any) {
@@ -25,12 +29,11 @@ export default async function handler(req: any, res: any) {
     }
 
     try {
-      const dbRes = await forwardToGoogleAppsScript({
+      const dbRes = await fetchFullDatabaseSnapshotFromGas({
         targetUrl: effective.webappUrl,
-        action: 'get',
         nocache: false,
       });
-      const raw = (dbRes.body?.data || {}) as Record<string, any>;
+      const raw = (dbRes.ok && dbRes.data ? dbRes.data : {}) as Record<string, any>;
       const rawSchool = raw.schoolInfo && typeof raw.schoolInfo === 'object' ? raw.schoolInfo : null;
       const safeSchoolInfo = rawSchool
         ? {
@@ -123,16 +126,12 @@ export default async function handler(req: any, res: any) {
 
       let driveSynced = false;
       if (effective.webappUrl) {
-        const freshDb = await forwardToGoogleAppsScript({
+        const freshDb = await fetchFullDatabaseSnapshotFromGas({
           targetUrl: effective.webappUrl,
-          action: 'get',
           nocache: true,
         });
-        if (freshDb.status === 200) {
-          const base =
-            freshDb.body?.data && typeof freshDb.body.data === 'object'
-              ? { ...(freshDb.body.data as Record<string, any>) }
-              : {};
+        if (freshDb.ok && freshDb.data && typeof freshDb.data === 'object') {
+          const base = { ...freshDb.data };
           const existingPre = Array.isArray(base.preEnrollments) ? base.preEnrollments : [];
           base.preEnrollments = [newPre, ...existingPre];
           const existingNotifs = Array.isArray(base.notifications) ? base.notifications : [];
@@ -152,6 +151,7 @@ export default async function handler(req: any, res: any) {
             targetUrl: effective.webappUrl,
             action: 'save',
             data: base,
+            extraBody: { mergeOnly: true },
           });
           driveSynced = saveRes.status === 200 && saveRes.body?.status === 'success';
         }

@@ -11,6 +11,7 @@ import {
   checkRateLimit,
   ensurePersistentSessionSigningKey,
   getClientIpAddress,
+  resolveApiTokenFromRequest,
   verifyRequestSession,
 } from '../_sessionUtils.js';
 
@@ -64,7 +65,11 @@ export default async function handler(req: any, res: any) {
           : Array.isArray(headerTarget)
           ? headerTarget[0]
           : headerTarget;
-      await ensurePersistentSessionSigningKey(candidateSecretUrl);
+      const candidateApiToken = resolveApiTokenFromRequest(
+        req,
+        typeof body.apiToken === 'string' ? body.apiToken : undefined
+      );
+      await ensurePersistentSessionSigningKey(candidateSecretUrl, candidateApiToken);
       const session = verifyRequestSession(req);
       const effective = resolveEffectiveServerConfig();
       const isAlreadyConfigured = Boolean(effective.webappUrl);

@@ -468,14 +468,14 @@ export default function App() {
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        void store.saveAllNow({ reason: 'hide', keepalive: true, forceCloud: true });
+        void store.saveAllNow({ reason: 'hide', keepalive: true });
       } else if (document.visibilityState === 'visible') {
         keepSessionAlive();
       }
     };
 
     const handlePageHide = () => {
-      void store.saveAllNow({ reason: 'exit', keepalive: true, forceCloud: true });
+      void store.saveAllNow({ reason: 'exit', keepalive: true });
     };
 
     const handleBeforeUnload = () => {
@@ -761,7 +761,7 @@ export default function App() {
     }
     try {
       await Promise.race([
-        store.saveAllNow({ reason: 'logout', forceCloud: true }),
+        store.saveAllNow({ reason: 'logout' }),
         new Promise<void>((resolve) => setTimeout(resolve, 6000)),
       ]);
     } catch {

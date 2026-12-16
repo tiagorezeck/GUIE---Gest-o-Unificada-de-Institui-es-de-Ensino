@@ -13,14 +13,57 @@ export const SESSION_SECRET_CRED_KEY = '__session_signing_secret_v1';
 
 const PERSISTENT_DISK_SECRET_FILE = path.resolve(process.cwd(), '.data', '.session_secret');
 const TMP_SECRET_FILE = path.resolve('/tmp', '.guie_data', '.session_secret');
+const TMP_PREV_SECRETS_FILE = path.resolve('/tmp', '.guie_data', '.session_secret_prev');
 const SECRET_FILE_CANDIDATES = [PERSISTENT_DISK_SECRET_FILE, TMP_SECRET_FILE];
 
 const g = globalThis;
 if (!g.__guieRateLimitBuckets) {
   g.__guieRateLimitBuckets = new Map();
 }
+if (!Array.isArray(g.__learnupPrevSecrets)) {
+  g.__learnupPrevSecrets = [];
+}
+if (!(g.__learnupSecretsByUrl instanceof Map)) {
+  g.__learnupSecretsByUrl = new Map();
+}
+
+function rememberPreviousSecret(oldSecret) {
+  const clean = String(oldSecret || '').trim();
+  if (clean.length < 32) return;
+  const list = Array.isArray(g.__learnupPrevSecrets) ? g.__learnupPrevSecrets : [];
+  if (!list.includes(clean)) {
+    list.unshift(clean);
+    if (list.length > 8) list.length = 8;
+    g.__learnupPrevSecrets = list;
+  }
+  try {
+    fs.mkdirSync(path.dirname(TMP_PREV_SECRETS_FILE), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(TMP_PREV_SECRETS_FILE, list.join('\n'), { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // ignore
+  }
+}
+
+function readPreviousSecretsFromFile() {
+  try {
+    if (fs.existsSync(TMP_PREV_SECRETS_FILE)) {
+      return fs
+        .readFileSync(TMP_PREV_SECRETS_FILE, 'utf8')
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 32);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
 
 function writeSecretToFiles(secret) {
+  const existing = readSecretFromFiles();
+  if (existing && existing !== secret) {
+    rememberPreviousSecret(existing);
+  }
   for (const filePath of SECRET_FILE_CANDIDATES) {
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
@@ -83,6 +126,17 @@ function getAllCandidateSigningKeys() {
   for (const filePath of SECRET_FILE_CANDIDATES) {
     push(readSecretFromFiles([filePath]));
   }
+  if (Array.isArray(g.__learnupPrevSecrets)) {
+    for (const prev of g.__learnupPrevSecrets) push(prev);
+  }
+  for (const prevFileKey of readPreviousSecretsFromFile()) {
+    push(prevFileKey);
+  }
+  if (g.__learnupSecretsByUrl instanceof Map) {
+    for (const urlKey of g.__learnupSecretsByUrl.values()) {
+      push(urlKey);
+    }
+  }
   if (keys.length === 0) {
     push(getSessionSigningKey());
   }
@@ -98,11 +152,18 @@ export function resolveTargetUrlFromRequest(req, explicitCandidate) {
   return check.valid ? check.normalizedUrl : undefined;
 }
 
+export function resolveApiTokenFromRequest(req, explicitCandidate) {
+  const fromHeader = req?.headers?.['x-guie-api-token'];
+  const headerToken = Array.isArray(fromHeader) ? fromHeader[0] : fromHeader;
+  const candidate = String(explicitCandidate || headerToken || '').trim();
+  return candidate || undefined;
+}
+
 /**
  * Garante em ambientes serverless (Vercel/Cloud Run) sem SESSION_SECRET configurado
  * que todos os workers/instâncias compartilhem a mesma chave de assinatura via store privado do servidor.
  */
-export async function ensurePersistentSessionSigningKey(candidateTargetUrl) {
+export async function ensurePersistentSessionSigningKey(candidateTargetUrl, candidateApiToken) {
   const envKey = process.env.SESSION_SECRET || process.env.DRIVE_API_SECRET;
   if (envKey) return envKey;
 
@@ -118,6 +179,18 @@ export async function ensurePersistentSessionSigningKey(candidateTargetUrl) {
 
   if (!driveUrl) {
     return getSessionSigningKey();
+  }
+
+  const cachedForUrl =
+    g.__learnupSecretsByUrl instanceof Map ? g.__learnupSecretsByUrl.get(driveUrl) : '';
+  if (cachedForUrl && String(cachedForUrl).length >= 32) {
+    if (g.__learnupAuthSecret && g.__learnupAuthSecret !== cachedForUrl) {
+      rememberPreviousSecret(g.__learnupAuthSecret);
+    }
+    g.__learnupAuthSecret = cachedForUrl;
+    g.__learnupAuthSecretSyncedUrl = driveUrl;
+    g.__learnupAuthSecretCloudSynced = true;
+    return String(cachedForUrl);
   }
 
   if (
@@ -145,16 +218,20 @@ export async function ensurePersistentSessionSigningKey(candidateTargetUrl) {
     return String(g.__learnupAuthSecret);
   }
 
-  if (g.__learnupAuthSecretPromise) {
-    return g.__learnupAuthSecretPromise;
+  if (g.__learnupAuthSecretPromiseByUrl?.[driveUrl]) {
+    return g.__learnupAuthSecretPromiseByUrl[driveUrl];
+  }
+  if (!g.__learnupAuthSecretPromiseByUrl) {
+    g.__learnupAuthSecretPromiseByUrl = {};
   }
 
   g.__learnupAuthSecretLastCloudAttempt = now;
-  g.__learnupAuthSecretPromise = (async () => {
+  g.__learnupAuthSecretPromiseByUrl[driveUrl] = (async () => {
     try {
       const credRes = await forwardToGoogleAppsScript({
         targetUrl: driveUrl,
         action: 'get_credentials',
+        apiToken: candidateApiToken,
       });
       if (credRes.status === 200 && credRes.body && typeof credRes.body === 'object') {
         const creds =
@@ -167,9 +244,13 @@ export async function ensurePersistentSessionSigningKey(candidateTargetUrl) {
             : '';
 
         if (cloudSecret.length >= 32) {
+          if (g.__learnupAuthSecret && g.__learnupAuthSecret !== cloudSecret) {
+            rememberPreviousSecret(g.__learnupAuthSecret);
+          }
           g.__learnupAuthSecret = cloudSecret;
           g.__learnupAuthSecretSyncedUrl = driveUrl;
           g.__learnupAuthSecretCloudSynced = true;
+          g.__learnupSecretsByUrl.set(driveUrl, cloudSecret);
           writeSecretToFiles(cloudSecret);
           return cloudSecret;
         }
@@ -179,23 +260,25 @@ export async function ensurePersistentSessionSigningKey(candidateTargetUrl) {
         await forwardToGoogleAppsScript({
           targetUrl: driveUrl,
           action: 'save_credentials',
+          apiToken: candidateApiToken,
           data: creds,
         }).catch(() => {});
         g.__learnupAuthSecret = localKey;
         g.__learnupAuthSecretSyncedUrl = driveUrl;
         g.__learnupAuthSecretCloudSynced = true;
+        g.__learnupSecretsByUrl.set(driveUrl, localKey);
         writeSecretToFiles(localKey);
         return localKey;
       }
     } catch {
       // Fallback para chave local em disco/memória; mantém __learnupAuthSecretCloudSynced false para tentar novamente depois
     } finally {
-      g.__learnupAuthSecretPromise = null;
+      delete g.__learnupAuthSecretPromiseByUrl[driveUrl];
     }
     return getSessionSigningKey();
   })();
 
-  return g.__learnupAuthSecretPromise;
+  return g.__learnupAuthSecretPromiseByUrl[driveUrl];
 }
 
 export function timingSafeEqualStr(a, b) {
@@ -313,11 +396,11 @@ export function getRequestHost(req) {
 
 export function isSameOriginRequest(req) {
   const origin = req?.headers?.origin ? String(req.headers.origin).trim() : '';
-  const host = getRequestHost(req);
+  const host = getRequestHost(req).toLowerCase();
   if (!origin || !host) return true;
   try {
     const parsed = new URL(origin);
-    return parsed.host === host;
+    return parsed.host.toLowerCase() === host;
   } catch {
     return false;
   }
@@ -328,7 +411,10 @@ export function applySameOriginCors(req, res, methods = 'GET, POST, OPTIONS') {
   const allowed = isSameOriginRequest(req);
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', methods);
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Guie-Session, X-Guie-Target-Url');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-Guie-Session, X-Guie-Target-Url, X-Guie-Api-Token'
+  );
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   if (origin && allowed) {
     res.setHeader('Access-Control-Allow-Origin', origin);

@@ -72,7 +72,8 @@ export function notifySessionExpired(reason?: string): void {
  * ou o token de sessão válido, diferenciando 401 real de falhas temporárias de rede/offline.
  */
 export async function tryRenewSessionTokenDetailed(
-  targetUrl?: string
+  targetUrl?: string,
+  apiToken?: string
 ): Promise<SessionRenewResult> {
   if (typeof fetch === 'undefined') return 'transient_error';
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -86,6 +87,7 @@ export async function tryRenewSessionTokenDetailed(
       const cleanTarget = String(targetUrl || '').trim();
       if (cleanTarget) qs.set('targetUrl', cleanTarget);
 
+      const cleanToken = String(apiToken || '').trim();
       const res = await fetch(`/api/auth?${qs.toString()}`, {
         method: 'GET',
         credentials: 'include',
@@ -93,6 +95,7 @@ export async function tryRenewSessionTokenDetailed(
         headers: buildAuthHeaders({
           Accept: 'application/json',
           ...(cleanTarget ? { 'X-Guie-Target-Url': cleanTarget } : {}),
+          ...(cleanToken ? { 'X-Guie-Api-Token': cleanToken } : {}),
         }),
       });
 
@@ -121,6 +124,9 @@ export async function tryRenewSessionTokenDetailed(
   return pendingRenewDetailedPromise;
 }
 
-export async function tryRenewSessionToken(targetUrl?: string): Promise<boolean> {
-  return (await tryRenewSessionTokenDetailed(targetUrl)) === 'renewed';
+export async function tryRenewSessionToken(
+  targetUrl?: string,
+  apiToken?: string
+): Promise<boolean> {
+  return (await tryRenewSessionTokenDetailed(targetUrl, apiToken)) === 'renewed';
 }

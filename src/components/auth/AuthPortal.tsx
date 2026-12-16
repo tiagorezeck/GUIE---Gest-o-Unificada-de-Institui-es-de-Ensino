@@ -36,7 +36,12 @@ import {
 import { PortalAppKey, getPortalAppMeta } from '../../utils/portalApps';
 import { UserAvatar, ROLE_DISPLAY_LABELS } from '../shared/UserAvatar';
 import { PortalAppsInstallerSection } from '../pwa/PortalAppsInstallerSection';
-import { getEffectiveDriveUrl } from '../../services/driveDatabase';
+import {
+  getDriveConfig,
+  getEffectiveDriveUrl,
+  saveDriveConfig,
+  validateGasUrlClient,
+} from '../../services/driveDatabase';
 import { ColaboradorPublicOnboarding } from './ColaboradorPublicOnboarding';
 
 interface AuthPortalProps {
@@ -119,6 +124,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const isDatabaseInstalled = Boolean(
     authStatus?.driveConnected || gasLinkedFromUrl || getEffectiveDriveUrl()
   );
+
+  // Pre-login multi-tenant Google Drive connector
+  const [showDriveConnect, setShowDriveConnect] = useState(false);
+  const [driveUrlInput, setDriveUrlInput] = useState(() => getEffectiveDriveUrl() || '');
+  const [driveTokenInput, setDriveTokenInput] = useState(() => getDriveConfig().apiToken || '');
+  const [connectingDrive, setConnectingDrive] = useState(false);
 
   const [showPassword, setShowPassword] = useState(false);
   const [rememberDevice, setRememberDevice] = useState(true);
@@ -328,6 +339,126 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     setFeedback(null);
   };
 
+  const handleConnectPreLoginDrive = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    const check = validateGasUrlClient(driveUrlInput.trim());
+    if (!check.valid) {
+      setFeedback({
+        type: 'error',
+        text: check.error || 'Informe uma URL válida do Google Apps Script terminada em /exec.',
+      });
+      return;
+    }
+
+    setConnectingDrive(true);
+    try {
+      const tokenClean = driveTokenInput.trim();
+      const pingUrl = new URL(check.normalizedUrl);
+      pingUrl.searchParams.set('action', 'ping');
+      if (tokenClean) pingUrl.searchParams.set('token', tokenClean);
+      pingUrl.searchParams.set('t', String(Date.now()));
+
+      let pingMeta: any = null;
+      try {
+        const res = await fetch('/api/server-config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            bootstrapInstall: true,
+            action: 'test_bootstrap',
+            webappUrl: check.normalizedUrl,
+            apiToken: tokenClean || undefined,
+          }),
+        });
+        const text = await res.text();
+        const parsed = text ? JSON.parse(text) : null;
+        if (res.ok && parsed && parsed.status !== 'error') {
+          pingMeta = parsed;
+        } else if (res.status === 401 || res.status === 403 || !parsed) {
+          const directRes = await fetch(pingUrl.toString(), {
+            method: 'GET',
+            redirect: 'follow',
+            headers: { Accept: 'application/json, text/plain, */*' },
+          });
+          const directText = await directRes.text();
+          const directJson = JSON.parse(directText);
+          if (!directRes.ok || directJson.status === 'error' || directJson.status === 'unauthorized') {
+            throw new Error(
+              directJson.message || 'O Google Apps Script recusou a conexão. Verifique a URL e o token.'
+            );
+          }
+          pingMeta = directJson;
+        } else {
+          throw new Error(parsed.message || 'Falha ao validar a conexão com o Google Drive.');
+        }
+      } catch (innerErr: any) {
+        if (innerErr?.message) throw innerErr;
+        const directRes = await fetch(pingUrl.toString(), {
+          method: 'GET',
+          redirect: 'follow',
+          headers: { Accept: 'application/json, text/plain, */*' },
+        });
+        const directJson = await directRes.json();
+        if (!directRes.ok || directJson.status === 'error' || directJson.status === 'unauthorized') {
+          throw new Error(
+            directJson.message || 'Não foi possível conectar ao Google Apps Script informado.'
+          );
+        }
+        pingMeta = directJson;
+      }
+
+      saveDriveConfig({
+        webappUrl: pingMeta?.normalizedUrl || check.normalizedUrl,
+        apiToken: tokenClean,
+        autoSync: true,
+        manualOverride: true,
+        syncStatus: 'connected',
+        lastSyncTimestamp: Date.now(),
+        lastMessage: 'Banco conectado na tela de login',
+        spreadsheetName: pingMeta?.spreadsheetName,
+        spreadsheetUrl: pingMeta?.spreadsheetUrl,
+        spreadsheetId: pingMeta?.spreadsheetId,
+        exportXlsxUrl: pingMeta?.exportXlsxUrl,
+        folders: pingMeta?.folders,
+        securedWithToken: Boolean(pingMeta?.securedWithToken),
+        version: pingMeta?.version || 'v2.5-Cloud',
+      });
+
+      await onRefreshStatus(inviteCode);
+      setShowDriveConnect(false);
+      setFeedback({
+        type: 'success',
+        text: `Banco conectado (${pingMeta?.spreadsheetName || 'Google Drive & Sheets'}). Agora entre com seu usuário e senha.`,
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || 'Erro ao conectar a URL do Google Drive.',
+      });
+    } finally {
+      setConnectingDrive(false);
+    }
+  };
+
+  const handleDisconnectPreLoginDrive = async () => {
+    saveDriveConfig({
+      webappUrl: '',
+      apiToken: '',
+      manualOverride: false,
+      syncStatus: 'disconnected',
+      lastMessage: 'Banco desconectado neste navegador',
+    });
+    setDriveUrlInput('');
+    setDriveTokenInput('');
+    await onRefreshStatus(inviteCode);
+    setFeedback({
+      type: 'success',
+      text: 'Conexão local do Google Drive limpa neste navegador.',
+    });
+  };
+
   if (
     !loadingStatus &&
     !bypassColabOnboarding &&
@@ -395,24 +526,88 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               </p>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-start gap-2.5 text-xs">
-              {isDatabaseInstalled ? (
-                <Cloud className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-              ) : (
-                <Database className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-              )}
-              <div>
-                <p className={`font-semibold ${isDatabaseInstalled ? 'text-emerald-400' : 'text-slate-200'}`}>
-                  {isDatabaseInstalled
-                    ? 'Google Drive & Sheets conectado'
-                    : 'Configuração inicial simples'}
-                </p>
-                <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                  {isDatabaseInstalled
-                    ? 'Dados e usuários sincronizados automaticamente na nuvem.'
-                    : 'Após entrar como administrador, o assistente ajuda a conectar o banco de dados e finalizar seu cadastro.'}
-                </p>
+            <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2.5 text-xs">
+              <div className="flex items-start gap-2.5">
+                {isDatabaseInstalled ? (
+                  <Cloud className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <Database className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className={`font-semibold ${isDatabaseInstalled ? 'text-emerald-400' : 'text-slate-200'}`}>
+                    {isDatabaseInstalled
+                      ? 'Google Drive & Sheets conectado'
+                      : 'Nenhum banco conectado neste navegador'}
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                    {isDatabaseInstalled
+                      ? 'Dados e usuários sincronizados com o banco da instituição.'
+                      : 'Se sua escola já possui banco no Drive, conecte a URL abaixo antes de entrar (ou use admin/admin).'}
+                  </p>
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={() => setShowDriveConnect((v) => !v)}
+                className="w-full py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-200 flex items-center justify-between transition"
+              >
+                <span>
+                  {isDatabaseInstalled ? 'Trocar / configurar banco (Drive URL)' : 'Conectar banco existente (Drive URL)'}
+                </span>
+                {showDriveConnect ? (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                )}
+              </button>
+
+              {showDriveConnect && (
+                <form onSubmit={handleConnectPreLoginDrive} className="pt-1.5 space-y-2 border-t border-slate-800">
+                  <div>
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                      URL do Apps Script (/exec)
+                    </label>
+                    <input
+                      type="url"
+                      required
+                      value={driveUrlInput}
+                      onChange={(e) => setDriveUrlInput(e.target.value)}
+                      placeholder="https://script.google.com/macros/s/.../exec"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 text-[11px] focus:outline-none focus:ring-1 focus:ring-emerald-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                      Token Secreto (se configurado no script)
+                    </label>
+                    <input
+                      type="password"
+                      value={driveTokenInput}
+                      onChange={(e) => setDriveTokenInput(e.target.value)}
+                      placeholder="Opcional"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 text-[11px] focus:outline-none focus:ring-1 focus:ring-emerald-400"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={connectingDrive}
+                      className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition disabled:opacity-50"
+                    >
+                      {connectingDrive ? 'Conectando...' : 'Conectar Banco'}
+                    </button>
+                    {getEffectiveDriveUrl() && (
+                      <button
+                        type="button"
+                        onClick={handleDisconnectPreLoginDrive}
+                        className="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-rose-900/70 text-slate-300 text-[11px] font-semibold transition"
+                      >
+                        Limpar
+                      </button>
+                    )}
+                  </div>
+                </form>
+              )}
             </div>
           </div>
 

@@ -1,5 +1,5 @@
 // =========================================================================
-// MOTOR DE BANCO DE DADOS GOOGLE v2.3-CLOUD: GUIE - SISTEMA ESCOLAR
+// MOTOR DE BANCO DE DADOS GOOGLE v2.5-CLOUD: GUIE - SISTEMA ESCOLAR
 // Arquitetura Apps Script + Google Drive + Google Sheets (Multi-Dispositivo)
 // =========================================================================
 // Estrutura de Pastas Separadas no Google Drive:
@@ -159,7 +159,7 @@ function doGet(e) {
         status: "success",
         success: true,
         statusCode: 200,
-        hasDatabase: Boolean(rootFile),
+        hasDatabase: Boolean(rootFile) || hasPopulatedSheetsData(ss),
         securedWithToken: Boolean(scriptSecret),
         rootFolder: ROOT_FOLDER_NAME,
         folder: ROOT_FOLDER_NAME + "/" + DATA_FOLDER_NAME,
@@ -172,9 +172,58 @@ function doGet(e) {
         lockEnabled: true,
         supportsFullReset: true,
         supportsChunkedTransfer: true,
-        version: "2.4-Cloud",
+        supportsAntiWipeGuard: true,
+        supportsSheetsReconstruct: true,
+        version: "2.5-Cloud",
         timestamp: new Date().getTime(),
-        message: "Conexao ativa! Motor GUIE v2.4-Cloud pronto (" + ss.getName() + ")."
+        message: "Conexao ativa! Motor GUIE v2.5-Cloud pronto (" + ss.getName() + ")."
+      });
+    }
+
+    // A2) FORCAR RECONSTRUCAO DIRETA DA PLANILHA GOOGLE SHEETS
+    if (action === "reconstruct_from_sheets") {
+      var ssRec = getOrCreateSpreadsheet(folders, true);
+      var reconstructedResult = forceReconstructFromSpreadsheet(dataFolder, ssRec);
+      var exportUrlRec = "https://docs.google.com/spreadsheets/d/" + ssRec.getId() + "/export?format=xlsx";
+      var serializedRec = reconstructedResult.jsonString;
+
+      if (serializedRec.length > DIRECT_GET_MAX_CHARS) {
+        var reqRecChunkSize = Number(params.chunkSize || SAFE_PROXY_CHUNK_CHARS);
+        if (!reqRecChunkSize || reqRecChunkSize < 200000 || reqRecChunkSize > DIRECT_GET_MAX_CHARS) {
+          reqRecChunkSize = SAFE_PROXY_CHUNK_CHARS;
+        }
+        var totalRecChunks = Math.ceil(serializedRec.length / reqRecChunkSize) || 1;
+        return jsonResponse({
+          status: "chunked",
+          source: reconstructedResult.source,
+          hasDatabase: reconstructedResult.hasDatabase,
+          rev: reconstructedResult.rev,
+          totalLength: serializedRec.length,
+          chunkSize: reqRecChunkSize,
+          chunkIndex: 0,
+          totalChunks: totalRecChunks,
+          chunk: serializedRec.substring(0, reqRecChunkSize),
+          spreadsheetName: ssRec.getName(),
+          spreadsheetUrl: ssRec.getUrl(),
+          spreadsheetId: ssRec.getId(),
+          exportXlsxUrl: exportUrlRec,
+          folders: buildFoldersUrlMap(folders),
+          message: reconstructedResult.message
+        });
+      }
+
+      return jsonResponse({
+        status: "success",
+        source: reconstructedResult.source,
+        hasDatabase: reconstructedResult.hasDatabase,
+        rev: reconstructedResult.rev,
+        spreadsheetName: ssRec.getName(),
+        spreadsheetUrl: ssRec.getUrl(),
+        spreadsheetId: ssRec.getId(),
+        exportXlsxUrl: exportUrlRec,
+        folders: buildFoldersUrlMap(folders),
+        data: reconstructedResult.parsed,
+        message: reconstructedResult.message
       });
     }
 
@@ -288,19 +337,21 @@ function doGet(e) {
         var cachedRaw = readChunkedCache();
         if (cachedRaw && cachedRaw.length <= DIRECT_GET_MAX_CHARS) {
           var cachedData = JSON.parse(cachedRaw);
-          var cachedRev = Number((cachedData && cachedData._meta && cachedData._meta.rev) || 0);
-          return jsonResponse({
-            status: "success",
-            source: "cache-fast",
-            hasDatabase: true,
-            rev: cachedRev,
-            spreadsheetName: ssGet.getName(),
-            spreadsheetUrl: ssGet.getUrl(),
-            spreadsheetId: ssGet.getId(),
-            exportXlsxUrl: exportUrlGet,
-            folders: buildFoldersUrlMap(folders),
-            data: cachedData
-          });
+          if (hasMeaningfulBusinessDataGS(cachedData)) {
+            var cachedRev = Number((cachedData && cachedData._meta && cachedData._meta.rev) || 0);
+            return jsonResponse({
+              status: "success",
+              source: "cache-fast",
+              hasDatabase: true,
+              rev: cachedRev,
+              spreadsheetName: ssGet.getName(),
+              spreadsheetUrl: ssGet.getUrl(),
+              spreadsheetId: ssGet.getId(),
+              exportXlsxUrl: exportUrlGet,
+              folders: buildFoldersUrlMap(folders),
+              data: cachedData
+            });
+          }
         }
       }
 
@@ -434,9 +485,32 @@ function doPost(e) {
     var ss = getOrCreateSpreadsheet(folders);
     var exportUrl = "https://docs.google.com/spreadsheets/d/" + ss.getId() + "/export?format=xlsx";
 
-    // A) SAVE COMPLETO (NO-SQL JSON + CONTROLE DE REVISÃO + ESPELHAMENTO SEGURO NO SHEETS)
+    // A) SAVE COMPLETO (NO-SQL JSON + CONTROLE DE REVISÃO + PROTEÇÃO ANTI-WIPE + ESPELHAMENTO SEGURO NO SHEETS)
     if (action === "save") {
-      return persistFullDatabaseSnapshot(folders, dataFolder, ss, exportUrl, payload.data || payload);
+      return persistFullDatabaseSnapshot(folders, dataFolder, ss, exportUrl, payload.data || payload, {
+        mergeOnly: payload.mergeOnly === true,
+        allowEmptyOverwrite: payload.allowEmptyOverwrite === true
+      });
+    }
+
+    // A1) FORCAR RECONSTRUCAO DA PLANILHA SHEETS PARA O DRIVE ROOT JSON
+    if (action === "reconstruct_from_sheets") {
+      var ssPostRec = getOrCreateSpreadsheet(folders, true);
+      var postRecRes = forceReconstructFromSpreadsheet(dataFolder, ssPostRec);
+      var postExportRec = "https://docs.google.com/spreadsheets/d/" + ssPostRec.getId() + "/export?format=xlsx";
+      return jsonResponse({
+        status: "success",
+        source: postRecRes.source,
+        hasDatabase: postRecRes.hasDatabase,
+        rev: postRecRes.rev,
+        spreadsheetName: ssPostRec.getName(),
+        spreadsheetUrl: ssPostRec.getUrl(),
+        spreadsheetId: ssPostRec.getId(),
+        exportXlsxUrl: postExportRec,
+        folders: buildFoldersUrlMap(folders),
+        data: postRecRes.parsed,
+        message: postRecRes.message
+      });
     }
 
     // A2) SAVE EM BLOCOS (PARA BANCOS ACIMA DE 2 MB PASSANDO PELO PROXY DA VERCEL)
@@ -496,7 +570,10 @@ function doPost(e) {
       }
 
       var parsedChunked = JSON.parse(partsBuffer.join("") || "{}");
-      return persistFullDatabaseSnapshot(folders, dataFolder, ss, exportUrl, parsedChunked);
+      return persistFullDatabaseSnapshot(folders, dataFolder, ss, exportUrl, parsedChunked, {
+        mergeOnly: payload.mergeOnly === true,
+        allowEmptyOverwrite: payload.allowEmptyOverwrite === true
+      });
     }
 
     // B) CRIAR CHECKPOINT IMUTÁVEL NA PASTA SEPARADA Checkpoints/
@@ -947,6 +1024,124 @@ function migrateLegacyCheckpointsToFolder(folders) {
   } catch (eMig) {}
 }
 
+var SEED_AND_AUTH_KEYS = {
+  _meta: true,
+  currentUser: true,
+  cargosRH: true,
+  contractTemplates: true,
+  contractTemplateVersions: true,
+  rbacConfig: true,
+  userAccounts: true,
+  inviteLinks: true
+};
+
+var SEED_AND_AUTH_SHEET_TABS = {
+  "Sheet1": true,
+  "Página1": true,
+  "Pagina1": true,
+  "Time_Cargos": true,
+  "Modelos_Contrato": true,
+  "Versoes_Contrato": true,
+  "Permissoes_RBAC": true,
+  "Usuarios_Acesso": true,
+  "Links_Cadastro": true
+};
+
+function hasMeaningfulBusinessDataGS(dbObj) {
+  if (!dbObj || typeof dbObj !== "object") return false;
+  var keys = Object.keys(dbObj);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (SEED_AND_AUTH_KEYS[k]) continue;
+    var val = dbObj[k];
+    if (Array.isArray(val) && val.length > 0) {
+      return true;
+    }
+    if (k === "schoolInfo" && val && typeof val === "object") {
+      var nm = String(val.name || "").trim();
+      var cnpj = String(val.cnpj || "").trim();
+      if ((nm && nm !== "Minha Escola" && nm !== "GUIE — Nova Instituição") || cnpj.length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function scoreSpreadsheetCandidate(ss) {
+  if (!ss) return 0;
+  var score = 0;
+  try {
+    var sheets = ss.getSheets();
+    for (var i = 0; i < sheets.length; i++) {
+      var sh = sheets[i];
+      var tabName = sh.getName();
+      if (SEED_AND_AUTH_SHEET_TABS[tabName]) continue;
+      var lastRow = sh.getLastRow();
+      if (lastRow <= 1) continue;
+      var firstCell = "";
+      try {
+        firstCell = String(sh.getRange(1, 1).getValue() || "").trim();
+      } catch (eCell) {}
+      if (firstCell === "Sem registros") continue;
+      if (tabName === "Config_Escola") {
+        // Check if Config_Escola actually has customized schoolInfo
+        try {
+          var hdrs = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0];
+          var rowVals = sh.getRange(2, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0];
+          var nmIdx = hdrs.indexOf("name");
+          var cnpjIdx = hdrs.indexOf("cnpj");
+          var nmVal = nmIdx >= 0 ? String(rowVals[nmIdx] || "").trim() : "";
+          var cnpjVal = cnpjIdx >= 0 ? String(rowVals[cnpjIdx] || "").trim() : "";
+          if ((nmVal && nmVal !== "Minha Escola" && nmVal !== "GUIE — Nova Instituição") || cnpjVal) {
+            score += 5;
+          }
+        } catch (eCfg) {}
+      } else {
+        score += (lastRow - 1) * 10;
+      }
+    }
+  } catch (eScore) {
+    return 0;
+  }
+  return score;
+}
+
+function hasPopulatedSheetsData(ss) {
+  return scoreSpreadsheetCandidate(ss) > 0;
+}
+
+function scoreRootFolderCandidate(folder) {
+  var score = 0;
+  try {
+    var dataSubs = folder.getFoldersByName(DATA_FOLDER_NAME);
+    if (dataSubs.hasNext()) {
+      var dSub = dataSubs.next();
+      var rootFiles = dSub.getFilesByName(ROOT_FILE_NAME);
+      if (rootFiles.hasNext()) {
+        var rf = rootFiles.next();
+        score += 50 + Math.min(500, Math.floor((rf.getSize() || 0) / 100));
+      }
+    }
+    var planSubs = folder.getFoldersByName(PLANILHAS_FOLDER_NAME);
+    if (planSubs.hasNext()) {
+      var pSub = planSubs.next();
+      var ssFiles = pSub.getFilesByName(SPREADSHEET_BASE_NAME);
+      if (ssFiles.hasNext()) {
+        var sf = ssFiles.next();
+        if (!sf.isTrashed()) {
+          try {
+            score += scoreSpreadsheetCandidate(SpreadsheetApp.openById(sf.getId())) * 10;
+          } catch (eOpen) {
+            score += 20;
+          }
+        }
+      }
+    }
+  } catch (eFold) {}
+  return score;
+}
+
 function getOrCreateFolderCached(propKey, parentFolder, folderName) {
   var props = PropertiesService.getScriptProperties();
   var cachedId = props.getProperty(propKey);
@@ -963,58 +1158,142 @@ function getOrCreateFolderCached(propKey, parentFolder, folderName) {
     ? parentFolder.getFoldersByName(folderName)
     : DriveApp.getFoldersByName(folderName);
 
-  var folder = search.hasNext()
-    ? search.next()
-    : (parentFolder ? parentFolder.createFolder(folderName) : DriveApp.createFolder(folderName));
+  var folder = null;
+  if (!parentFolder && folderName === ROOT_FOLDER_NAME) {
+    var bestScore = -1;
+    var checked = 0;
+    while (search.hasNext() && checked < 10) {
+      var candidate = search.next();
+      checked++;
+      if (candidate.isTrashed()) continue;
+      var sc = scoreRootFolderCandidate(candidate);
+      if (!folder || sc > bestScore) {
+        bestScore = sc;
+        folder = candidate;
+      }
+    }
+  } else if (search.hasNext()) {
+    while (search.hasNext()) {
+      var cand = search.next();
+      if (!cand.isTrashed()) {
+        folder = cand;
+        break;
+      }
+    }
+  }
+
+  if (!folder) {
+    folder = parentFolder ? parentFolder.createFolder(folderName) : DriveApp.createFolder(folderName);
+  }
 
   props.setProperty(propKey, folder.getId());
   return folder;
 }
 
-function getOrCreateSpreadsheet(folders) {
+function findBestPopulatedSpreadsheetCandidate(folders, currentSs) {
+  var bestSs = currentSs || null;
+  var bestScore = currentSs ? scoreSpreadsheetCandidate(currentSs) : 0;
+  var seenIds = {};
+  if (currentSs) {
+    seenIds[currentSs.getId()] = true;
+  }
+
+  var inspectIterator = function(iter, maxItems) {
+    if (!iter) return;
+    var count = 0;
+    while (iter.hasNext() && count < (maxItems || 10)) {
+      var f = iter.next();
+      count++;
+      try {
+        if (!f || f.isTrashed()) continue;
+        var fid = f.getId();
+        if (seenIds[fid]) continue;
+        seenIds[fid] = true;
+        var candSs = SpreadsheetApp.openById(fid);
+        var sc = scoreSpreadsheetCandidate(candSs);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestSs = candSs;
+        }
+      } catch (eCand) {}
+    }
+  };
+
+  if (folders && folders.planilhas) inspectIterator(folders.planilhas.getFilesByName(SPREADSHEET_BASE_NAME), 8);
+  if (folders && folders.root) inspectIterator(folders.root.getFilesByName(SPREADSHEET_BASE_NAME), 8);
+  if (folders && folders.data) inspectIterator(folders.data.getFilesByName(SPREADSHEET_BASE_NAME), 8);
+  if (bestScore === 0) {
+    inspectIterator(DriveApp.getFilesByName(SPREADSHEET_BASE_NAME), 12);
+  }
+
+  return { ss: bestSs, score: bestScore };
+}
+
+function getOrCreateSpreadsheet(folders, forceBestSearch) {
   var planilhasFolder = folders.planilhas || folders;
   var dataFolder = folders.data || null;
   var props = PropertiesService.getScriptProperties();
   var cachedId = props.getProperty(PROP_SPREADSHEET_ID);
+  var primarySs = null;
+
   if (cachedId) {
     try {
       var fileCheck = DriveApp.getFileById(cachedId);
       if (fileCheck && !fileCheck.isTrashed()) {
-        // Garante que a planilha esteja organizada dentro da pasta Planilhas/
-        if (folders.planilhas) {
-          var alreadyInPlanilhas = false;
-          var ps = fileCheck.getParents();
-          while (ps.hasNext()) {
-            if (ps.next().getId() === planilhasFolder.getId()) {
-              alreadyInPlanilhas = true;
-              break;
-            }
-          }
-          if (!alreadyInPlanilhas) {
-            moveFileSafelyToFolder(fileCheck, planilhasFolder);
-          }
-        }
-        return SpreadsheetApp.openById(cachedId);
+        primarySs = SpreadsheetApp.openById(cachedId);
       }
     } catch (e) {}
   }
 
-  var filesInPlanilhas = planilhasFolder.getFilesByName(SPREADSHEET_BASE_NAME);
-  if (filesInPlanilhas.hasNext()) {
-    var existingFile = filesInPlanilhas.next();
-    props.setProperty(PROP_SPREADSHEET_ID, existingFile.getId());
-    return SpreadsheetApp.openById(existingFile.getId());
+  if (!primarySs) {
+    var filesInPlanilhas = planilhasFolder.getFilesByName(SPREADSHEET_BASE_NAME);
+    if (filesInPlanilhas.hasNext()) {
+      var existingFile = filesInPlanilhas.next();
+      if (!existingFile.isTrashed()) {
+        primarySs = SpreadsheetApp.openById(existingFile.getId());
+      }
+    }
   }
 
-  // Migração automática caso a planilha exista na pasta legada AppDatabase_Data/
-  if (dataFolder) {
+  if (!primarySs && dataFolder) {
     var legacyFiles = dataFolder.getFilesByName(SPREADSHEET_BASE_NAME);
     if (legacyFiles.hasNext()) {
       var legacyFile = legacyFiles.next();
-      moveFileSafelyToFolder(legacyFile, planilhasFolder);
-      props.setProperty(PROP_SPREADSHEET_ID, legacyFile.getId());
-      return SpreadsheetApp.openById(legacyFile.getId());
+      if (!legacyFile.isTrashed()) {
+        moveFileSafelyToFolder(legacyFile, planilhasFolder);
+        primarySs = SpreadsheetApp.openById(legacyFile.getId());
+      }
     }
+  }
+
+  // Se a planilha atual esta vazia ou foi solicitada busca da melhor planilha com dados,
+  // procura outra copia GUIE_ESCOLAR_DATABASE_SHEETS populada no Drive antes de aceitar planilha vazia!
+  if (!primarySs || forceBestSearch || scoreSpreadsheetCandidate(primarySs) === 0) {
+    var bestFound = findBestPopulatedSpreadsheetCandidate(folders, primarySs);
+    if (bestFound.ss && (!primarySs || bestFound.score > scoreSpreadsheetCandidate(primarySs))) {
+      primarySs = bestFound.ss;
+    }
+  }
+
+  if (primarySs) {
+    try {
+      var ssFileObj = DriveApp.getFileById(primarySs.getId());
+      if (folders.planilhas) {
+        var alreadyInPlanilhas = false;
+        var ps = ssFileObj.getParents();
+        while (ps.hasNext()) {
+          if (ps.next().getId() === planilhasFolder.getId()) {
+            alreadyInPlanilhas = true;
+            break;
+          }
+        }
+        if (!alreadyInPlanilhas) {
+          moveFileSafelyToFolder(ssFileObj, planilhasFolder);
+        }
+      }
+    } catch (eMoveSs) {}
+    props.setProperty(PROP_SPREADSHEET_ID, primarySs.getId());
+    return primarySs;
   }
 
   var ss = SpreadsheetApp.create(SPREADSHEET_BASE_NAME);
@@ -1507,16 +1786,101 @@ function handleFileUpload(folders, payload) {
   });
 }
 
-function loadRootJsonOrReconstruct(dataFolder, ssGet) {
+function mergeSeedAndAuthKeysFromExisting(targetObj, existingObj) {
+  if (!existingObj || typeof existingObj !== "object") return targetObj;
+  var preserveKeys = ["userAccounts", "inviteLinks", "rbacConfig", "cargosRH", "contractTemplates", "contractTemplateVersions"];
+  for (var i = 0; i < preserveKeys.length; i++) {
+    var pk = preserveKeys[i];
+    var cur = targetObj[pk];
+    var old = existingObj[pk];
+    var curEmpty = cur === undefined || cur === null || (Array.isArray(cur) && cur.length === 0);
+    var oldHasData = Array.isArray(old) ? old.length > 0 : (old && typeof old === "object" && Object.keys(old).length > 0);
+    if (curEmpty && oldHasData) {
+      targetObj[pk] = old;
+    }
+  }
+  return targetObj;
+}
+
+function forceReconstructFromSpreadsheet(dataFolder, ssRec) {
+  var reconstructed = normalizeDatabasePayload(readDatabaseFromSheets(ssRec) || {});
+  var existingParsed = {};
+  var existingMeta = null;
   var rootJson = findRootJsonFile(dataFolder);
   if (rootJson) {
-    var jsonText = rootJson.getBlob().getDataAsString("UTF-8");
-    var rawParsedRoot = JSON.parse(jsonText || "{}");
-    var rootMeta = rawParsedRoot && rawParsedRoot._meta ? rawParsedRoot._meta : null;
-    var parsedRoot = normalizeDatabasePayload(rawParsedRoot);
-    if (rootMeta) {
-      parsedRoot._meta = rootMeta;
+    try {
+      var rawText = rootJson.getBlob().getDataAsString("UTF-8");
+      var rawParsed = JSON.parse(rawText || "{}");
+      if (rawParsed && rawParsed._meta) existingMeta = rawParsed._meta;
+      existingParsed = normalizeDatabasePayload(rawParsed);
+    } catch (eParseOld) {}
+  }
+
+  mergeSeedAndAuthKeysFromExisting(reconstructed, existingParsed);
+
+  var hasSheetsBusiness = hasMeaningfulBusinessDataGS(reconstructed);
+  var hasAnyKeys = Object.keys(reconstructed).length > 0;
+  var propsRev = PropertiesService.getScriptProperties();
+  var currentRev = Number(propsRev.getProperty("SE_DB_REV") || (existingMeta && existingMeta.rev) || "0");
+  var nextRev = hasSheetsBusiness ? currentRev + 1 : currentRev;
+
+  if (hasSheetsBusiness || (!existingMeta && hasAnyKeys)) {
+    reconstructed._meta = {
+      rev: nextRev,
+      updatedAt: new Date().toISOString(),
+      reconstructedFromSheetsAt: new Date().toISOString(),
+      engine: "GUIE-v2.5-Cloud"
+    };
+    var serialized = JSON.stringify(reconstructed);
+    clearChunkedCache();
+    upsertRootJsonFile(dataFolder, serialized);
+    propsRev.setProperty("SE_DB_REV", String(nextRev));
+    if (serialized.length <= 2000000) {
+      writeChunkedCache(serialized);
     }
+    return {
+      hasDatabase: true,
+      source: "sheets-reconstructed",
+      rev: nextRev,
+      parsed: reconstructed,
+      jsonString: serialized,
+      message: "Banco reconstruido com sucesso diretamente da planilha " + ssRec.getName() + "!"
+    };
+  }
+
+  // Se a planilha tambem nao tinha linhas, devolve o root existente sem apagar nada
+  var fallbackObj = hasAnyKeys ? reconstructed : existingParsed;
+  if (existingMeta) fallbackObj._meta = existingMeta;
+  return {
+    hasDatabase: Object.keys(fallbackObj).length > 0,
+    source: "sheets-empty",
+    rev: currentRev,
+    parsed: fallbackObj,
+    jsonString: JSON.stringify(fallbackObj),
+    message: "A planilha " + ssRec.getName() + " nao possui registros de negocio para reconstrucao."
+  };
+}
+
+function loadRootJsonOrReconstruct(dataFolder, ssGet) {
+  var rootJson = findRootJsonFile(dataFolder);
+  var parsedRoot = null;
+  var rootMeta = null;
+
+  if (rootJson) {
+    try {
+      var jsonText = rootJson.getBlob().getDataAsString("UTF-8");
+      var rawParsedRoot = JSON.parse(jsonText || "{}");
+      rootMeta = rawParsedRoot && rawParsedRoot._meta ? rawParsedRoot._meta : null;
+      parsedRoot = normalizeDatabasePayload(rawParsedRoot);
+      if (rootMeta) {
+        parsedRoot._meta = rootMeta;
+      }
+    } catch (eRootParse) {
+      parsedRoot = null;
+    }
+  }
+
+  if (parsedRoot && hasMeaningfulBusinessDataGS(parsedRoot)) {
     return {
       hasDatabase: true,
       source: "drive-json",
@@ -1526,32 +1890,118 @@ function loadRootJsonOrReconstruct(dataFolder, ssGet) {
     };
   }
 
-  var reconstructed = readDatabaseFromSheets(ssGet);
-  var hasReconstructedKeys = Object.keys(reconstructed).length > 0;
-  var serializedReconstructed = JSON.stringify(reconstructed);
-  if (hasReconstructedKeys) {
+  // Se database_root.json nao existe OU esta sem dados de negocio (ex: sobrescrito por payload vazio),
+  // verifica imediatamente a planilha Google Sheets para recuperar dados automaticamente!
+  var reconstructed = normalizeDatabasePayload(readDatabaseFromSheets(ssGet) || {});
+  var sheetsHaveBusiness = hasMeaningfulBusinessDataGS(reconstructed);
+  if (sheetsHaveBusiness) {
+    if (parsedRoot) {
+      mergeSeedAndAuthKeysFromExisting(reconstructed, parsedRoot);
+    }
+    var propsRev = PropertiesService.getScriptProperties();
+    var nextRev = Math.max(
+      Number(propsRev.getProperty("SE_DB_REV") || "0"),
+      Number((rootMeta && rootMeta.rev) || 0)
+    ) + 1;
+    reconstructed._meta = {
+      rev: nextRev,
+      updatedAt: new Date().toISOString(),
+      reconstructedFromSheetsAt: new Date().toISOString(),
+      engine: "GUIE-v2.5-Cloud"
+    };
+    var serializedReconstructed = JSON.stringify(reconstructed);
+    clearChunkedCache();
     upsertRootJsonFile(dataFolder, serializedReconstructed);
+    propsRev.setProperty("SE_DB_REV", String(nextRev));
+    if (serializedReconstructed.length <= 2000000) {
+      writeChunkedCache(serializedReconstructed);
+    }
+    return {
+      hasDatabase: true,
+      source: "sheets-reconstructed",
+      rev: nextRev,
+      parsed: reconstructed,
+      jsonString: serializedReconstructed
+    };
   }
+
+  if (parsedRoot && Object.keys(parsedRoot).length > 0) {
+    return {
+      hasDatabase: true,
+      source: "drive-json",
+      rev: Number((rootMeta && rootMeta.rev) || 0),
+      parsed: parsedRoot,
+      jsonString: JSON.stringify(parsedRoot)
+    };
+  }
+
   return {
-    hasDatabase: hasReconstructedKeys,
-    source: hasReconstructedKeys ? "sheets-reconstructed" : "empty",
+    hasDatabase: false,
+    source: "empty",
     rev: 0,
-    parsed: reconstructed,
-    jsonString: serializedReconstructed
+    parsed: {},
+    jsonString: "{}"
   };
 }
 
-function persistFullDatabaseSnapshot(folders, dataFolder, ss, exportUrl, rawData) {
+function persistFullDatabaseSnapshot(folders, dataFolder, ss, exportUrl, rawData, options) {
+  var opts = options || {};
   var propsRev = PropertiesService.getScriptProperties();
   var currentRev = Number(propsRev.getProperty("SE_DB_REV") || "0");
   var nextRev = currentRev + 1;
 
   var normalized = normalizeDatabasePayload(rawData || {});
+  var existingRootData = null;
+  var existingRootFile = findRootJsonFile(dataFolder);
+  if (existingRootFile) {
+    try {
+      existingRootData = normalizeDatabasePayload(
+        JSON.parse(existingRootFile.getBlob().getDataAsString("UTF-8") || "{}")
+      );
+    } catch (eExisting) {
+      existingRootData = null;
+    }
+  }
+
+  // Modo mergeOnly (usado por auth/public-enroll): preserva TODAS as colecoes existentes no Drive
+  if (opts.mergeOnly === true && existingRootData && typeof existingRootData === "object") {
+    var merged = {};
+    var eKeys = Object.keys(existingRootData);
+    for (var ei = 0; ei < eKeys.length; ei++) {
+      merged[eKeys[ei]] = existingRootData[eKeys[ei]];
+    }
+    var nKeys = Object.keys(normalized);
+    for (var ni = 0; ni < nKeys.length; ni++) {
+      merged[nKeys[ni]] = normalized[nKeys[ni]];
+    }
+    normalized = merged;
+  }
+
+  // PROTECAO ANTI-WIPE: jamais permite que um snapshot sem dados de negocio zere um Drive/Sheets que ja possui registros reais!
+  var incomingHasBusiness = hasMeaningfulBusinessDataGS(normalized);
+  if (!incomingHasBusiness && opts.allowEmptyOverwrite !== true) {
+    var existingHasBusiness = existingRootData ? hasMeaningfulBusinessDataGS(existingRootData) : false;
+    var sheetHasBusiness = hasPopulatedSheetsData(ss);
+    if (existingHasBusiness || sheetHasBusiness) {
+      return jsonResponse({
+        status: "error",
+        statusCode: 409,
+        code: "PREVENTED_EMPTY_OVERWRITE",
+        spreadsheetName: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        spreadsheetId: ss.getId(),
+        exportXlsxUrl: exportUrl,
+        folders: buildFoldersUrlMap(folders),
+        message: "Protecao anti-perda ativada: gravação bloqueada porque o payload está vazio enquanto o Google Drive/Sheets já possui dados reais."
+      });
+    }
+  }
+
   var updatedAtIso = new Date().toISOString();
   normalized._meta = {
     rev: nextRev,
     updatedAt: updatedAtIso,
-    engine: "GUIE-v2.4-Cloud"
+    engine: "GUIE-v2.5-Cloud"
   };
 
   var jsonString = JSON.stringify(normalized);

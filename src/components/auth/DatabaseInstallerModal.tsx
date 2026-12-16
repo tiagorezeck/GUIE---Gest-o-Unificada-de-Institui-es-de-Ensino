@@ -350,7 +350,7 @@ export const DatabaseInstallerModal: React.FC<DatabaseInstallerModalProps> = ({
         exportXlsxUrl: json.exportXlsxUrl,
         folders: json.folders,
         securedWithToken: Boolean(json.securedWithToken),
-        version: json.version || 'v2.4-Cloud',
+        version: json.version || 'v2.5-Cloud',
       });
 
       await hydrateRuntimeConfig();
@@ -721,7 +721,7 @@ export const DatabaseInstallerModal: React.FC<DatabaseInstallerModalProps> = ({
                 {showCode && (
                   <div className="rounded-xl overflow-hidden border border-slate-800 bg-slate-950">
                     <div className="px-3 py-1.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-[11px] text-slate-400 font-mono">
-                      <span>Code.gs • v2.4-Cloud</span>
+                      <span>Code.gs • v2.5-Cloud</span>
                       <span>{CODE_LINES_COUNT} linhas</span>
                     </div>
                     <pre className="p-3 text-emerald-300 font-mono text-[11px] overflow-auto max-h-48 leading-relaxed select-all">

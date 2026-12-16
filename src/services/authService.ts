@@ -1,6 +1,6 @@
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 import { InviteLinkRecord, UserAccount, UserProfile } from '../types';
-import { getEffectiveDriveUrl, saveDriveConfig, validateGasUrlClient } from './driveDatabase';
+import { getDriveConfig, getEffectiveDriveUrl, saveDriveConfig, validateGasUrlClient } from './driveDatabase';
 
 import {
   buildAuthHeaders,
@@ -94,8 +94,11 @@ async function authFetch(
   queryOrBody: Record<string, any>
 ): Promise<any> {
   const effectiveUrl = getEffectiveDriveUrl();
+  const driveApiToken = String(getDriveConfig().apiToken || '').trim();
   const headers: Record<string, string> = buildAuthHeaders({
     Accept: 'application/json',
+    ...(effectiveUrl ? { 'X-Guie-Target-Url': effectiveUrl } : {}),
+    ...(driveApiToken ? { 'X-Guie-Api-Token': driveApiToken } : {}),
   });
 
   let url = '/api/auth';
@@ -122,6 +125,7 @@ async function authFetch(
     const payload = {
       ...queryOrBody,
       ...(effectiveUrl && !queryOrBody.targetUrl ? { targetUrl: effectiveUrl } : {}),
+      ...(driveApiToken && !queryOrBody.apiToken ? { apiToken: driveApiToken } : {}),
     };
     init.body = JSON.stringify(payload);
   }
@@ -142,13 +146,14 @@ async function authFetch(
     reqAction !== 'me' &&
     reqAction !== 'login'
   ) {
-    const renewed = await tryRenewSessionToken(effectiveUrl);
+    const renewed = await tryRenewSessionToken(effectiveUrl, driveApiToken);
     if (renewed) {
-      const retryHeaders = buildAuthHeaders(
-        method === 'POST'
-          ? { Accept: 'application/json', 'Content-Type': 'application/json' }
-          : { Accept: 'application/json' }
-      );
+      const retryHeaders = buildAuthHeaders({
+        Accept: 'application/json',
+        ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+        ...(effectiveUrl ? { 'X-Guie-Target-Url': effectiveUrl } : {}),
+        ...(driveApiToken ? { 'X-Guie-Api-Token': driveApiToken } : {}),
+      });
       const retryRes = await fetch(url, { ...init, headers: retryHeaders });
       const retryText = await retryRes.text();
       let retryJson: any;

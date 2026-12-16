@@ -11,6 +11,7 @@ import {
   checkRateLimit,
   ensurePersistentSessionSigningKey,
   getClientIpAddress,
+  resolveApiTokenFromRequest,
   resolveTargetUrlFromRequest,
   verifyRequestSession,
 } from '../_sessionUtils.js';
@@ -31,6 +32,8 @@ const ADMIN_ONLY_ACTIONS = new Set([
 ]);
 
 const LOCAL_AUTH_FILE = path.resolve(process.cwd(), 'auth-store.json');
+const TMP_AUTH_FILE = path.resolve('/tmp', '.guie_data', 'auth-store.json');
+const LOCAL_AUTH_FILE_CANDIDATES = [LOCAL_AUTH_FILE, TMP_AUTH_FILE];
 const LOCAL_GUIE_SIGN_PATHS = [
   path.resolve(process.cwd(), '.data', 'guie_sign_store.json'),
   path.resolve('/tmp', '.guie_data', 'guie_sign_store.json'),
@@ -58,19 +61,22 @@ function wipeLocalServerStores(wipeUsers: boolean): {
   }
 
   if (wipeUsers) {
-    try {
-      const emptyAuth = {
-        userAccounts: [],
-        inviteLinks: [],
-        credentials: {},
-        deviceTokens: [],
-        passkeys: [],
-      };
-      g.__learnupAuthStore = emptyAuth;
-      fs.writeFileSync(LOCAL_AUTH_FILE, JSON.stringify(emptyAuth, null, 2), 'utf-8');
-      usersCleared = true;
-    } catch {
-      // Serverless read-only filesystem: ignore
+    const emptyAuth = {
+      userAccounts: [],
+      inviteLinks: [],
+      credentials: {},
+      deviceTokens: [],
+      passkeys: [],
+    };
+    g.__learnupAuthStore = emptyAuth;
+    for (const authFile of LOCAL_AUTH_FILE_CANDIDATES) {
+      try {
+        fs.mkdirSync(path.dirname(authFile), { recursive: true });
+        fs.writeFileSync(authFile, JSON.stringify(emptyAuth, null, 2), 'utf-8');
+        usersCleared = true;
+      } catch {
+        // Serverless read-only filesystem: try next candidate
+      }
     }
   }
 
@@ -127,8 +133,16 @@ export default async function handler(req: any, res: any) {
       req,
       typeof merged.targetUrl === 'string' ? merged.targetUrl : undefined
     );
+    const requestApiToken = resolveApiTokenFromRequest(
+      req,
+      typeof merged.apiToken === 'string'
+        ? merged.apiToken
+        : typeof merged.token === 'string'
+        ? merged.token
+        : undefined
+    );
 
-    await ensurePersistentSessionSigningKey(requestTargetUrl);
+    await ensurePersistentSessionSigningKey(requestTargetUrl, requestApiToken);
 
     const session = verifyRequestSession(req);
     if (!session) {
@@ -155,9 +169,9 @@ export default async function handler(req: any, res: any) {
 
     const effectiveServer = resolveEffectiveServerConfig();
     const resolvedTargetUrl =
-      session.role === 'master'
-        ? requestTargetUrl || merged.targetUrl || effectiveServer.webappUrl
-        : effectiveServer.webappUrl || requestTargetUrl || merged.targetUrl;
+      effectiveServer.source === 'env' && session.role !== 'master'
+        ? effectiveServer.webappUrl
+        : requestTargetUrl || merged.targetUrl || effectiveServer.webappUrl;
 
     if (
       effectiveServer.source === 'none' &&

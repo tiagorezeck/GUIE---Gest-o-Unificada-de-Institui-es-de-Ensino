@@ -125,6 +125,7 @@ import {
   isCloudActive,
   normalizeGasUrl,
   pushToGoogleDrive,
+  reconstructDatabaseFromSheets,
   resetGoogleDriveDatabase,
   saveDriveConfig,
   subscribeDriveConfig,
@@ -132,19 +133,24 @@ import {
 import {
   clearAllOfflineStorage,
   deleteLocalBackupSnapshot,
+  downloadLocalArtifactFile,
   flushDatabaseSnapshotMirrorNow,
   flushOfflineQueue,
   getLocalBackupSnapshot,
   getOfflineStorageStatus,
   initOfflineConnectivityWatcher,
+  listLocalArtifactFiles,
   listLocalBackupSnapshots,
   loadAllCollectionsFromIndexedDB,
   loadAppMetadataFromIndexedDB,
   loadPendingSyncMetaFromIndexedDB,
+  LocalArtifactFileEntry,
+  LocalArtifactFolder,
   LocalBackupRecord,
   markDatabaseSyncDirty,
   PatchRecordTarget,
   readDatabaseSnapshotFromLocal,
+  readLocalArtifactSnapshot,
   registerOfflineSyncBridge,
   saveAppMetadataToIndexedDB,
   saveCollectionToIndexedDB,
@@ -153,7 +159,10 @@ import {
   savePendingSyncMetaToIndexedDB,
   scheduleDatabaseSnapshotMirror,
   writeDatabaseSnapshotToLocal,
+  writeLocalCheckpointFiles,
+  writePlanilhasToLocal,
 } from './offlineStorage';
+import { parseSnapshotFromExcelBuffer } from '../utils/sheetsTemplateExport';
 import {
   buildDataReplacementMap,
   calculateInstallmentEndDate,
@@ -289,6 +298,7 @@ let queuedFollowUpOptions: {
   silent?: boolean;
   skipPreMerge?: boolean;
   keepalive?: boolean;
+  allowEmptyOverwrite?: boolean;
 } | null = null;
 
 const dirtyCollections = new Set<string>();
@@ -952,15 +962,27 @@ function setLastConnectedDbUrl(url: string) {
   void saveAppMetadataToIndexedDB(IDB_LAST_CONNECTED_DB_URL_KEY, inMemoryLastConnectedDbUrl);
 }
 
-function hasMeaningfulCloudData(rawData: any): boolean {
+const SEED_AND_AUTH_COLLECTION_KEYS = new Set<string>([
+  'cargosRH',
+  'contractTemplates',
+  'contractTemplateVersions',
+  'rbacConfig',
+  'userAccounts',
+  'inviteLinks',
+]);
+
+export function hasMeaningfulCloudData(rawData: any): boolean {
   if (!rawData || typeof rawData !== 'object') return false;
   for (const key of PERSISTED_COLLECTIONS) {
+    if (SEED_AND_AUTH_COLLECTION_KEYS.has(key)) continue;
     const candidate = rawData[key] !== undefined ? rawData[key] : rawData[PREFIX + key];
     if (Array.isArray(candidate) && candidate.length > 0) return true;
     if (key === 'schoolInfo' && candidate && typeof candidate === 'object') {
       const name = String(candidate.name || '').trim();
       const cnpj = String(candidate.cnpj || '').trim();
-      if ((name && name !== 'Minha Escola') || Boolean(cnpj)) return true;
+      if ((name && name !== 'Minha Escola' && name !== 'GUIE — Nova Instituição') || Boolean(cnpj)) {
+        return true;
+      }
     }
   }
   return false;
@@ -2626,16 +2648,18 @@ export const SchoolStore = {
           } else if (hasLocalPending) {
             this.mergeRemoteSnapshot(cloudData);
             if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
-            await this.pushToCloud({ silent: true, skipPreMerge: true });
-          } else if (hasMeaningfulLocal && !hasMeaningfulCloudData(cloudData)) {
-            // Nuvem ainda vazia, mas o navegador já possui dados locais reais -> preserva e envia
+            if (hasMeaningfulCloudData(this.getFullDatabaseSnapshot())) {
+              await this.pushToCloud({ silent: true, skipPreMerge: true });
+            }
+          } else if (hasMeaningfulLocal && !hasMeaningfulCloudData(cloudData) && !remoteResetAt) {
+            // Nuvem ainda vazia (sem resetAt), mas o navegador possui dados reais locais -> envia
             if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
             await this.pushToCloud({ silent: true, skipPreMerge: true });
           } else {
             this.applyDatabaseSnapshot(cloudData);
             clearPendingSyncMetadata();
           }
-        } else if (hasLocalPending) {
+        } else if (hasLocalPending && hasMeaningfulLocal) {
           await this.pushToCloud({ silent: true, skipPreMerge: true });
         }
 
@@ -2686,6 +2710,7 @@ export const SchoolStore = {
     silent?: boolean;
     skipPreMerge?: boolean;
     keepalive?: boolean;
+    allowEmptyOverwrite?: boolean;
   }): Promise<any> {
     if (demoSandboxActive) {
       if (options?.silent) return null;
@@ -2698,12 +2723,24 @@ export const SchoolStore = {
       throw new Error('Sem conexão com a internet. Dados salvos localmente e marcados para envio automático.');
     }
 
+    const preCheckSnapshot = this.getFullDatabaseSnapshot();
+    const hasBusinessBeforePush = hasMeaningfulCloudData(preCheckSnapshot);
+    if (!hasBusinessBeforePush && !options?.allowEmptyOverwrite) {
+      if (options?.silent) {
+        return null;
+      }
+      throw new Error(
+        'Envio bloqueado para proteger sua planilha Google Sheets: este navegador não possui dados escolares reais carregados. Clique em "Puxar da Nuvem" ou "Recuperar da Planilha Sheets" primeiro.'
+      );
+    }
+
     if (inFlightPushPromise) {
       queuedFollowUpPush = true;
       queuedFollowUpOptions = {
         silent: queuedFollowUpOptions ? queuedFollowUpOptions.silent && options?.silent : options?.silent,
         skipPreMerge: Boolean(queuedFollowUpOptions?.skipPreMerge && options?.skipPreMerge),
         keepalive: Boolean(queuedFollowUpOptions?.keepalive || options?.keepalive),
+        allowEmptyOverwrite: Boolean(queuedFollowUpOptions?.allowEmptyOverwrite || options?.allowEmptyOverwrite),
       };
       return inFlightPushPromise;
     }
@@ -2731,8 +2768,19 @@ export const SchoolStore = {
         const activeUrl = getEffectiveDriveUrl();
         if (activeUrl) setLastConnectedDbUrl(activeUrl);
         const snapshot = this.getFullDatabaseSnapshot();
+        if (!hasMeaningfulCloudData(snapshot) && !options?.allowEmptyOverwrite) {
+          if (options?.silent) {
+            cloudState = { ...cloudState, syncing: false };
+            notify();
+            return null;
+          }
+          throw new Error(
+            'Envio bloqueado para proteger sua planilha Google Sheets contra apagamento acidental.'
+          );
+        }
         const res = await pushToGoogleDrive(undefined, snapshot, undefined, {
           keepalive: options?.keepalive,
+          allowEmptyOverwrite: options?.allowEmptyOverwrite,
         });
         const nextRev = extractCloudRev(res);
         if (nextRev > 0) {
@@ -2878,10 +2926,12 @@ export const SchoolStore = {
         // segue para tentativa em nuvem mesmo se storage local oscilar
       }
 
-      // 2. Sincronização automática com a nuvem (Google Drive & Sheets) quando online
+      // 2. Sincronização automática com a nuvem (Google Drive & Sheets) somente quando há alterações locais reais
       const offlineStatus = getOfflineStorageStatus();
       const online = typeof navigator === 'undefined' || navigator.onLine !== false;
       const cloudReady = isCloudActive() && online;
+      const currentSnapshot = this.getFullDatabaseSnapshot();
+      const hasMeaningfulSnapshot = hasMeaningfulCloudData(currentSnapshot);
       const hasPendingChanges =
         hadScheduledSync ||
         dirtyCollections.size > 0 ||
@@ -2889,20 +2939,17 @@ export const SchoolStore = {
         offlineStatus.pendingUploadsCount > 0 ||
         (cloudState.lastSyncTimestamp ? lastLocalMutationAt > cloudState.lastSyncTimestamp : lastLocalMutationAt > 0);
 
-      const staleCloudSync =
-        !cloudState.lastSyncTimestamp || Date.now() - cloudState.lastSyncTimestamp > 20000;
-
-      if (cloudReady && (hasPendingChanges || (options?.forceCloud && staleCloudSync) || isInteractive)) {
+      // NUNCA envia snapshot vazio na troca de aba, reload ou logout — evita zerar a planilha Google Sheets!
+      if (cloudReady && hasPendingChanges && (hasMeaningfulSnapshot || dirtyCollections.size > 0)) {
         try {
           if (offlineStatus.pendingUploadsCount > 0) {
             await flushOfflineQueue().catch(() => {});
           }
           const stillNeedsPush =
-            dirtyCollections.size > 0 ||
-            getOfflineStorageStatus().pendingDatabaseSync ||
-            hadScheduledSync ||
-            Boolean(options?.forceCloud) ||
-            isInteractive;
+            (dirtyCollections.size > 0 ||
+              getOfflineStorageStatus().pendingDatabaseSync ||
+              hadScheduledSync) &&
+            hasMeaningfulSnapshot;
 
           if (stillNeedsPush) {
             const pushed = await this.pushToCloud({
@@ -2912,7 +2959,7 @@ export const SchoolStore = {
             });
             cloudSaved = Boolean(pushed);
           } else {
-            cloudSaved = true;
+            cloudSaved = offlineStatus.pendingUploadsCount === 0;
           }
         } catch {
           markDatabaseSyncDirty(true);
@@ -2998,8 +3045,252 @@ export const SchoolStore = {
     }
   },
 
+  async pullFromSheetsRecovery(): Promise<any> {
+    if (demoSandboxActive) {
+      throw new Error('Saia do Modo Demonstração antes de recuperar dados da planilha Google Sheets.');
+    }
+    const activeUrl = getEffectiveDriveUrl();
+    cloudState = { ...cloudState, syncing: true, lastError: null };
+    notify();
+
+    try {
+      const res = await reconstructDatabaseFromSheets();
+      const sheetData = res?.data;
+      const remoteRev = extractCloudRev(res);
+      let appliedCount = 0;
+
+      if (sheetData && typeof sheetData === 'object' && hasMeaningfulCloudData(sheetData)) {
+        dirtyCollections.clear();
+        deletedIdsByCollection.clear();
+        clearPendingSyncMetadata();
+        markDatabaseSyncDirty(false);
+        appliedCount = this.applyDatabaseSnapshot(sheetData);
+        if (activeUrl) setLastConnectedDbUrl(activeUrl);
+        if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
+        const postRecSnap = this.getFullDatabaseSnapshot();
+        persistSnapshotToIndexedDB(postRecSnap);
+        await writeDatabaseSnapshotToLocal(postRecSnap, { dirtyCollections: [], deletedIds: {} });
+        await saveLocalBackupSnapshot(postRecSnap, {
+          reason: 'cloud_pull',
+          label: 'Recuperação direta da Planilha Google Sheets',
+          sourceUrl: activeUrl || undefined,
+        });
+      }
+
+      cloudState = {
+        bootstrapping: false,
+        loadedFromCloud: true,
+        syncing: false,
+        lastSyncTimestamp: Date.now(),
+        lastError: null,
+        source: res?.source || 'sheets-reconstructed',
+        cloudRev: lastKnownCloudRev,
+      };
+      saveDriveConfig({
+        syncStatus: 'connected',
+        lastSyncTimestamp: Date.now(),
+        lastMessage: res?.message,
+      });
+      notify();
+      return { ...res, appliedCount };
+    } catch (err: any) {
+      const msg = err?.message || 'Erro ao reconstruir banco diretamente da planilha Google Sheets.';
+      cloudState = { ...cloudState, syncing: false, lastError: msg };
+      saveDriveConfig({ syncStatus: 'error', lastMessage: msg });
+      notify();
+      throw err;
+    }
+  },
+
   async listLocalBackups(): Promise<LocalBackupRecord[]> {
     return listLocalBackupSnapshots();
+  },
+
+  async listLocalFolderArtifacts(): Promise<LocalArtifactFileEntry[]> {
+    return listLocalArtifactFiles();
+  },
+
+  async syncLocalSheetsXlsxNow(): Promise<{
+    ok: boolean;
+    tabsExported: number;
+    rowsExported: number;
+  }> {
+    const snapshot = this.getFullDatabaseSnapshot();
+    await flushDatabaseSnapshotMirrorNow(snapshot, {
+      dirtyCollections: Array.from(dirtyCollections),
+      deletedIds: serializeDeletedIdsMap(),
+    });
+    return writePlanilhasToLocal(snapshot);
+  },
+
+  async createLocalCheckpointNow(label?: string): Promise<{
+    backupRecord: LocalBackupRecord | null;
+    checkpointResult: {
+      ok: boolean;
+      jsonFileName?: string;
+      xlsxFileName?: string;
+      tabsExported?: number;
+      rowsExported?: number;
+    };
+  }> {
+    const snapshot = this.getFullDatabaseSnapshot();
+    await writeDatabaseSnapshotToLocal(snapshot, {
+      dirtyCollections: Array.from(dirtyCollections),
+      deletedIds: serializeDeletedIdsMap(),
+      includeXlsxNow: true,
+    });
+    const backupRecord = await saveLocalBackupSnapshot(snapshot, {
+      reason: 'manual',
+      label: label?.trim() || 'Checkpoint & Planilha Local Manual',
+      sourceUrl: getEffectiveDriveUrl() || undefined,
+    });
+    const checkpointResult = await writeLocalCheckpointFiles(snapshot, {
+      reason: 'manual',
+      label: label?.trim() || 'Checkpoint Local Manual',
+      includeXlsx: true,
+    });
+    return { backupRecord, checkpointResult };
+  },
+
+  async downloadLocalArtifact(
+    folder: LocalArtifactFolder,
+    fileName: string
+  ): Promise<boolean> {
+    return downloadLocalArtifactFile(folder, fileName);
+  },
+
+  async restoreFromLocalArtifact(
+    folder: LocalArtifactFolder,
+    fileName: string,
+    options?: { syncCloud?: boolean }
+  ): Promise<{
+    appliedCount: number;
+    cloudSynced: boolean;
+    warning?: string;
+    tabsCount?: number;
+  }> {
+    if (demoSandboxActive) {
+      throw new Error('Saia do Modo Demonstração antes de restaurar um arquivo local.');
+    }
+    const readRes = await readLocalArtifactSnapshot(folder, fileName);
+    if (!readRes || !readRes.snapshot || typeof readRes.snapshot !== 'object') {
+      throw new Error(`Não foi possível ler ou interpretar o arquivo "${fileName}".`);
+    }
+
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+
+    dirtyCollections.clear();
+    deletedIdsByCollection.clear();
+    clearPendingSyncMetadata();
+    setStoredLastResetAt('');
+
+    const appliedCount = this.applyDatabaseSnapshot(readRes.snapshot);
+    const snapshot = this.getFullDatabaseSnapshot();
+    await flushDatabaseSnapshotMirrorNow(snapshot, { dirtyCollections: [], deletedIds: {} });
+
+    let cloudSynced = false;
+    let warning: string | undefined;
+    const shouldSync =
+      options?.syncCloud !== false &&
+      isCloudActive() &&
+      hasValidCloudUrl() &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+    if (shouldSync) {
+      try {
+        await this.pushToCloud({ silent: false, skipPreMerge: true });
+        cloudSynced = true;
+      } catch (err: any) {
+        markDatabaseSyncDirty(true);
+        warning =
+          err?.message ||
+          'Restaurado localmente, mas não foi possível enviar agora para a nuvem (ficou na fila).';
+      }
+    } else if (options?.syncCloud !== false && hasValidCloudUrl()) {
+      markDatabaseSyncDirty(true);
+      warning = 'Restaurado localmente. Será sincronizado assim que a internet voltar.';
+    }
+
+    notify();
+    return { appliedCount, cloudSynced, warning, tabsCount: readRes.tabsCount };
+  },
+
+  async importSnapshotFromFile(
+    file: File,
+    options?: { syncCloud?: boolean }
+  ): Promise<{
+    appliedCount: number;
+    cloudSynced: boolean;
+    warning?: string;
+    format: 'xlsx' | 'json';
+    tabsCount?: number;
+  }> {
+    if (demoSandboxActive) {
+      throw new Error('Saia do Modo Demonstração antes de importar um banco local.');
+    }
+    const lower = (file.name || '').toLowerCase();
+    let parsedSnapshot: Record<string, any>;
+    let format: 'xlsx' | 'json' = 'json';
+    let tabsCount: number | undefined;
+
+    if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+      format = 'xlsx';
+      const buf = await file.arrayBuffer();
+      const parsed = parseSnapshotFromExcelBuffer(buf);
+      parsedSnapshot = parsed.snapshot;
+      tabsCount = parsed.tabsImported;
+    } else {
+      const text = await file.text();
+      const raw = JSON.parse(text);
+      if (!raw || typeof raw !== 'object') {
+        throw new Error('Arquivo JSON inválido.');
+      }
+      const { _meta, _backupMeta, _checkpointMeta, ...rest } = raw;
+      parsedSnapshot = rest;
+    }
+
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+
+    dirtyCollections.clear();
+    deletedIdsByCollection.clear();
+    clearPendingSyncMetadata();
+    setStoredLastResetAt('');
+
+    const appliedCount = this.applyDatabaseSnapshot(parsedSnapshot);
+    const snapshot = this.getFullDatabaseSnapshot();
+    await flushDatabaseSnapshotMirrorNow(snapshot, { dirtyCollections: [], deletedIds: {} });
+
+    let cloudSynced = false;
+    let warning: string | undefined;
+    const shouldSync =
+      options?.syncCloud !== false &&
+      isCloudActive() &&
+      hasValidCloudUrl() &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+    if (shouldSync) {
+      try {
+        await this.pushToCloud({ silent: false, skipPreMerge: true });
+        cloudSynced = true;
+      } catch (err: any) {
+        markDatabaseSyncDirty(true);
+        warning =
+          err?.message ||
+          'Importado localmente, mas não foi possível enviar agora para a nuvem (ficou na fila).';
+      }
+    } else if (options?.syncCloud !== false && hasValidCloudUrl()) {
+      markDatabaseSyncDirty(true);
+      warning = 'Importado localmente. Será enviado para a nuvem assim que conectar.';
+    }
+
+    notify();
+    return { appliedCount, cloudSynced, warning, format, tabsCount };
   },
 
   async createManualLocalBackup(label?: string): Promise<LocalBackupRecord | null> {
@@ -9300,15 +9591,32 @@ export function useSchoolStore() {
     bootstrapFromCloud: () => SchoolStore.bootstrapFromCloud(),
     switchDatabaseConnection: (newUrl: string, options?: { mode?: 'pull' | 'auto' | 'keep_local' }) =>
       SchoolStore.switchDatabaseConnection(newUrl, options),
-    pushToCloud: (options?: { silent?: boolean; skipPreMerge?: boolean; keepalive?: boolean }) =>
-      SchoolStore.pushToCloud(options),
+    pushToCloud: (options?: {
+      silent?: boolean;
+      skipPreMerge?: boolean;
+      keepalive?: boolean;
+      allowEmptyOverwrite?: boolean;
+    }) => SchoolStore.pushToCloud(options),
     saveAllNow: (options?: {
       reason?: 'exit' | 'hide' | 'logout' | 'manual';
       keepalive?: boolean;
       forceCloud?: boolean;
     }) => SchoolStore.saveAllNow(options),
     pullFromCloud: (nocache?: boolean) => SchoolStore.pullFromCloud(nocache),
+    pullFromSheetsRecovery: () => SchoolStore.pullFromSheetsRecovery(),
     listLocalBackups: () => SchoolStore.listLocalBackups(),
+    listLocalFolderArtifacts: () => SchoolStore.listLocalFolderArtifacts(),
+    syncLocalSheetsXlsxNow: () => SchoolStore.syncLocalSheetsXlsxNow(),
+    createLocalCheckpointNow: (label?: string) => SchoolStore.createLocalCheckpointNow(label),
+    downloadLocalArtifact: (folder: LocalArtifactFolder, fileName: string) =>
+      SchoolStore.downloadLocalArtifact(folder, fileName),
+    restoreFromLocalArtifact: (
+      folder: LocalArtifactFolder,
+      fileName: string,
+      options?: { syncCloud?: boolean }
+    ) => SchoolStore.restoreFromLocalArtifact(folder, fileName, options),
+    importSnapshotFromFile: (file: File, options?: { syncCloud?: boolean }) =>
+      SchoolStore.importSnapshotFromFile(file, options),
     createManualLocalBackup: (label?: string) => SchoolStore.createManualLocalBackup(label),
     restoreLocalBackup: (backupId: string, options?: { syncCloud?: boolean }) =>
       SchoolStore.restoreLocalBackup(backupId, options),

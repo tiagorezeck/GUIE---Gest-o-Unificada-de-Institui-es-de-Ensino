@@ -41,7 +41,8 @@ async function fetchJsonWithSessionRetry(
 
   if (checkExpired(attempt)) {
     const renewStatus = await tryRenewSessionTokenDetailed(
-      targetUrlForRenewal || getEffectiveDriveUrl()
+      targetUrlForRenewal || getEffectiveDriveUrl(),
+      getDriveConfig().apiToken
     );
     if (renewStatus === 'renewed') {
       attempt = await exec();
@@ -696,6 +697,7 @@ const DIRECT_FALLBACK_GET_ACTIONS = new Set([
   'get',
   'GET_DATABASE',
   'get_chunk',
+  'reconstruct_from_sheets',
   'list_files',
   'get_file',
 ]);
@@ -963,26 +965,18 @@ export const testDriveConnection = async (url?: string, token?: string) => {
   return res;
 };
 
-async function directGasPostFallback(
-  url: string,
-  action: string,
-  data: any,
-  token?: string
-): Promise<any> {
-  return directGasRequestFallback({ url, action, data, token });
-}
-
 // 2. Sincronizar / Salvar no Google Drive e Sheets (com envio automático em blocos acima de 1,8 MB)
 export const pushToGoogleDrive = async (
   url: string | undefined,
   dbData: any,
   token?: string,
-  options?: { keepalive?: boolean }
+  options?: { keepalive?: boolean; allowEmptyOverwrite?: boolean }
 ) => {
   const effectiveUrl = normalizeGasUrl(url || getEffectiveDriveUrl());
   const localCfg = getDriveConfig();
   const effectiveToken = token !== undefined ? token : localCfg.apiToken;
   const serialized = JSON.stringify(dbData || {});
+  const extraSaveFlags = options?.allowEmptyOverwrite ? { allowEmptyOverwrite: true } : undefined;
 
   let res: any;
   if (serialized.length <= DIRECT_PROXY_SAFE_CHARS) {
@@ -992,6 +986,7 @@ export const pushToGoogleDrive = async (
       data: dbData,
       apiToken: effectiveToken,
       keepalive: options?.keepalive,
+      extra: extraSaveFlags,
     });
   } else {
     const totalChunks = Math.ceil(serialized.length / CHUNK_SLICE_CHARS);
@@ -1008,6 +1003,7 @@ export const pushToGoogleDrive = async (
             chunkIndex: i,
             totalChunks,
             chunk,
+            ...(i === totalChunks - 1 && extraSaveFlags ? extraSaveFlags : {}),
           },
         });
         if (i === totalChunks - 1) {
@@ -1022,10 +1018,16 @@ export const pushToGoogleDrive = async (
       if (isLegacyOrProxyLimit) {
         const canDirectBypass = !runtimeConfigState.hasToken || Boolean(effectiveToken);
         if (canDirectBypass) {
-          res = await directGasPostFallback(effectiveUrl, 'save', dbData, effectiveToken || undefined);
+          res = await directGasRequestFallback({
+            url: effectiveUrl,
+            action: 'save',
+            data: dbData,
+            token: effectiveToken || undefined,
+            extra: extraSaveFlags,
+          });
         } else if (/save_chunk/i.test(msg)) {
           throw new Error(
-            'Seu banco passou de 1,8 MB e usa DRIVE_API_SECRET na Vercel. Atualize o código Code.gs no Google Apps Script para a versão v2.4-Cloud (em Configurações > Banco de Dados) para liberar envios ilimitados em blocos.'
+            'Seu banco passou de 1,8 MB e usa DRIVE_API_SECRET na Vercel. Atualize o código Code.gs no Google Apps Script para a versão v2.5-Cloud (em Configurações > Banco de Dados) para liberar envios ilimitados em blocos.'
           );
         } else {
           throw err;
@@ -1145,6 +1147,57 @@ export const fetchFromGoogleDrive = async (
   });
 
   return res;
+};
+
+// 3B. Reconstruir database_root.json e puxar dados diretamente da Planilha Google Sheets populada
+export const reconstructDatabaseFromSheets = async (url?: string, token?: string) => {
+  const effectiveUrl = normalizeGasUrl(url || getEffectiveDriveUrl());
+  const localCfg = getDriveConfig();
+  const effectiveToken = token !== undefined ? token : localCfg.apiToken;
+
+  const first = await executeDriveRequest({
+    targetUrl: effectiveUrl,
+    action: 'reconstruct_from_sheets',
+    apiToken: effectiveToken,
+    nocache: true,
+  });
+
+  let finalRes = first;
+  if (first?.status === 'chunked') {
+    const totalChunks = Number(first.totalChunks || 1);
+    const chunkSize = Number(first.chunkSize || CHUNK_SLICE_CHARS);
+    const parts: string[] = [String(first.chunk || '')];
+    for (let i = 1; i < totalChunks; i++) {
+      const partRes = await executeDriveRequest({
+        targetUrl: effectiveUrl,
+        action: 'get_chunk',
+        apiToken: effectiveToken,
+        nocache: true,
+        extra: { chunkIndex: i, chunkSize },
+      });
+      parts.push(String(partRes?.chunk || ''));
+    }
+    const parsedData = JSON.parse(parts.join('') || '{}');
+    finalRes = {
+      ...first,
+      status: 'success',
+      data: parsedData,
+    };
+  }
+
+  saveDriveConfig({
+    ...(effectiveUrl ? { webappUrl: effectiveUrl } : {}),
+    syncStatus: 'connected',
+    lastSyncTimestamp: Date.now(),
+    lastMessage: finalRes?.message,
+    spreadsheetName: finalRes?.spreadsheetName,
+    spreadsheetUrl: finalRes?.spreadsheetUrl,
+    spreadsheetId: finalRes?.spreadsheetId,
+    exportXlsxUrl: finalRes?.exportXlsxUrl,
+    ...(finalRes?.folders ? { folders: finalRes.folders } : {}),
+  });
+
+  return finalRes;
 };
 
 // 4. Listar arquivos, checkpoints e pastas categorizadas do Drive

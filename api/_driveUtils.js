@@ -194,9 +194,9 @@ export async function forwardToGoogleAppsScript(params) {
     ? params.authHeader.replace(/^Bearer\s+/i, '').trim()
     : '';
 
-  const effectiveToken = String(
-    effectiveServer.apiToken || params.apiToken || params.token || headerToken || ''
-  ).trim();
+  const envToken = String(process.env.DRIVE_API_SECRET || '').trim();
+  const reqToken = String(params.apiToken || params.token || headerToken || '').trim();
+  const effectiveToken = envToken || reqToken || String(effectiveServer.apiToken || '').trim();
 
   const action = String(params.action || 'get').trim();
   const isGetAction = [
@@ -205,6 +205,7 @@ export async function forwardToGoogleAppsScript(params) {
     'get',
     'GET_DATABASE',
     'get_chunk',
+    'reconstruct_from_sheets',
     'list_files',
     'get_file',
     'get_credentials',
@@ -324,4 +325,102 @@ export async function forwardToGoogleAppsScript(params) {
     lastResult = await attemptOnce();
   }
   return lastResult;
+}
+
+export async function fetchFullDatabaseSnapshotFromGas(params) {
+  const first = await forwardToGoogleAppsScript({
+    targetUrl: params?.targetUrl,
+    action: 'get',
+    apiToken: params?.apiToken,
+    token: params?.token,
+    nocache: params?.nocache !== false,
+    authHeader: params?.authHeader,
+  });
+
+  if (
+    first.status !== 200 ||
+    !first.body ||
+    first.body.status === 'error' ||
+    first.body.status === 'unauthorized'
+  ) {
+    return {
+      ok: false,
+      status: first.status,
+      hasDatabase: false,
+      rev: 0,
+      data: null,
+      error: first.body?.message || 'Falha ao ler banco completo do Google Apps Script.',
+    };
+  }
+
+  if (first.body.status === 'chunked') {
+    const totalChunks = Number(first.body.totalChunks || 1);
+    const chunkSize = Number(first.body.chunkSize || 1800000);
+    const expectedRev = Number(first.body.rev || 0);
+    const parts = [String(first.body.chunk || '')];
+
+    for (let i = 1; i < totalChunks; i++) {
+      const partRes = await forwardToGoogleAppsScript({
+        targetUrl: params?.targetUrl,
+        action: 'get_chunk',
+        apiToken: params?.apiToken,
+        token: params?.token,
+        nocache: true,
+        authHeader: params?.authHeader,
+        extraBody: {
+          chunkIndex: i,
+          chunkSize,
+        },
+      });
+      if (
+        partRes.status !== 200 ||
+        !partRes.body ||
+        partRes.body.status === 'error' ||
+        (expectedRev > 0 && Number(partRes.body.rev || 0) !== expectedRev)
+      ) {
+        return {
+          ok: false,
+          status: partRes.status || 502,
+          hasDatabase: true,
+          rev: expectedRev,
+          data: null,
+          error: partRes.body?.message || 'Falha ao montar blocos do banco completo.',
+        };
+      }
+      parts.push(String(partRes.body.chunk || ''));
+    }
+
+    try {
+      const parsed = JSON.parse(parts.join('') || '{}');
+      return {
+        ok: true,
+        status: 200,
+        hasDatabase: Boolean(first.body.hasDatabase),
+        rev: Number(first.body.rev || parsed?._meta?.rev || 0),
+        data: parsed && typeof parsed === 'object' ? parsed : {},
+        body: first.body,
+      };
+    } catch {
+      return {
+        ok: false,
+        status: 502,
+        hasDatabase: true,
+        rev: expectedRev,
+        data: null,
+        error: 'JSON corrompido ao montar blocos do Google Drive.',
+      };
+    }
+  }
+
+  const parsedData =
+    first.body.data && typeof first.body.data === 'object' ? first.body.data : {};
+
+  return {
+    ok: true,
+    status: 200,
+    hasDatabase: Boolean(first.body.hasDatabase),
+    rev: Number(first.body.rev || parsedData?._meta?.rev || 0),
+    data: parsedData,
+    body: first.body,
+  };
 }
