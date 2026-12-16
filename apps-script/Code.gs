@@ -68,6 +68,7 @@ var SHEET_NAME_MAP = {
   leads: "Leads_CRM",
   classes: "Turmas",
   courses: "Cursos",
+  coursePackages: "Pacotes_Cursos",
   teachers: "Professores",
   rooms: "Salas",
   preEnrollments: "Pre_Matriculas",
@@ -83,6 +84,7 @@ var SHEET_NAME_MAP = {
   attendance: "Frequencia",
   grades: "Notas",
   lessonLogs: "Diario_Aulas",
+  teacherDiaryClosings: "Fechamentos_Diario",
   studyMaterials: "Materiais_Estudo",
   announcements: "Comunicados",
   notifications: "Notificacoes",
@@ -103,10 +105,21 @@ var SHEET_NAME_MAP = {
   pontoAdjustments: "Ajustes_Ponto",
   ocorrenciasRH: "Time_Ocorrencias",
   rhDocuments: "Documentos_RH",
+  workSchedules: "Jornada_Escalas",
+  authorizedDevices: "Jornada_Dispositivos",
+  deviceChangeRequests: "Jornada_Trocas_Disp",
+  teacherSubstitutions: "Jornada_Substituicoes",
+  pedagogicalExecutions: "Jornada_Aulas_QR",
+  pontoOccurrences: "Jornada_Ocorrencias",
+  pontoAuditLogs: "Jornada_Auditoria",
+  monthlyPontoClosings: "Jornada_Fechamentos",
   userAccounts: "Usuarios_Acesso",
   inviteLinks: "Links_Cadastro",
   rbacConfig: "Permissoes_RBAC"
 };
+
+var SAFE_PROXY_CHUNK_CHARS = 1800000;
+var DIRECT_GET_MAX_CHARS = 2200000;
 
 var OBJECT_COLLECTIONS = {
   schoolInfo: true,
@@ -158,9 +171,10 @@ function doGet(e) {
         cacheEnabled: true,
         lockEnabled: true,
         supportsFullReset: true,
-        version: "2.3-Cloud",
+        supportsChunkedTransfer: true,
+        version: "2.4-Cloud",
         timestamp: new Date().getTime(),
-        message: "Conexao ativa! Motor GUIE v2.3-Cloud pronto (" + ss.getName() + ")."
+        message: "Conexao ativa! Motor GUIE v2.4-Cloud pronto (" + ss.getName() + ")."
       });
     }
 
@@ -260,15 +274,19 @@ function doGet(e) {
       });
     }
 
-    // D) LEITURA COMPLETA DO BANCO (GET / GET_DATABASE)
-    if (action === "get" || action === "GET_DATABASE") {
-      var bypassCache = params.nocache === "1" || params.nocache === "true";
+    // D) LEITURA COMPLETA DO BANCO (GET / GET_DATABASE / GET_CHUNK DIRETO DO DRIVE)
+    if (action === "get" || action === "GET_DATABASE" || action === "get_chunk") {
+      var bypassCache = action === "get_chunk" || params.nocache === "1" || params.nocache === "true";
       var ssGet = getOrCreateSpreadsheet(folders);
       var exportUrlGet = "https://docs.google.com/spreadsheets/d/" + ssGet.getId() + "/export?format=xlsx";
+      var reqChunkSize = Number(params.chunkSize || SAFE_PROXY_CHUNK_CHARS);
+      if (!reqChunkSize || reqChunkSize < 200000 || reqChunkSize > DIRECT_GET_MAX_CHARS) {
+        reqChunkSize = SAFE_PROXY_CHUNK_CHARS;
+      }
 
-      if (!bypassCache) {
+      if (!bypassCache && action !== "get_chunk") {
         var cachedRaw = readChunkedCache();
-        if (cachedRaw) {
+        if (cachedRaw && cachedRaw.length <= DIRECT_GET_MAX_CHARS) {
           var cachedData = JSON.parse(cachedRaw);
           var cachedRev = Number((cachedData && cachedData._meta && cachedData._meta.rev) || 0);
           return jsonResponse({
@@ -285,48 +303,50 @@ function doGet(e) {
         }
       }
 
-      var rootJson = findRootJsonFile(dataFolder);
-      if (rootJson) {
-        var jsonText = rootJson.getBlob().getDataAsString("UTF-8");
-        var rawParsedRoot = JSON.parse(jsonText || "{}");
-        var rootMeta = rawParsedRoot && rawParsedRoot._meta ? rawParsedRoot._meta : null;
-        var parsedRoot = normalizeDatabasePayload(rawParsedRoot);
-        if (rootMeta) {
-          parsedRoot._meta = rootMeta;
-        }
-        writeChunkedCache(JSON.stringify(parsedRoot));
+      var loadedState = loadRootJsonOrReconstruct(dataFolder, ssGet);
+      var serializedFull = loadedState.jsonString;
 
+      if (action === "get_chunk" || (loadedState.hasDatabase && serializedFull.length > DIRECT_GET_MAX_CHARS)) {
+        var totalChunks = Math.ceil(serializedFull.length / reqChunkSize) || 1;
+        var chunkIdx = Number(params.chunkIndex || 0);
+        if (!isFinite(chunkIdx) || chunkIdx < 0) chunkIdx = 0;
+        if (chunkIdx >= totalChunks) {
+          return jsonResponse({
+            status: "error",
+            message: "Indice de bloco invalido (" + chunkIdx + "/" + totalChunks + ")."
+          });
+        }
         return jsonResponse({
-          status: "success",
-          source: "drive-json",
-          hasDatabase: true,
-          rev: Number((rootMeta && rootMeta.rev) || 0),
+          status: "chunked",
+          source: loadedState.source,
+          hasDatabase: loadedState.hasDatabase,
+          rev: loadedState.rev,
+          totalLength: serializedFull.length,
+          chunkSize: reqChunkSize,
+          chunkIndex: chunkIdx,
+          totalChunks: totalChunks,
+          chunk: serializedFull.substring(chunkIdx * reqChunkSize, (chunkIdx + 1) * reqChunkSize),
           spreadsheetName: ssGet.getName(),
           spreadsheetUrl: ssGet.getUrl(),
           spreadsheetId: ssGet.getId(),
-          exportXlsxUrl: exportUrlGet,
-          data: parsedRoot
+          exportXlsxUrl: exportUrlGet
         });
       }
 
-      // Fallback reverso: reconstruir diretamente das abas do Google Sheets
-      var reconstructed = readDatabaseFromSheets(ssGet);
-      var hasReconstructedKeys = Object.keys(reconstructed).length > 0;
-      if (hasReconstructedKeys) {
-        var serializedReconstructed = JSON.stringify(reconstructed);
-        upsertRootJsonFile(dataFolder, serializedReconstructed);
-        writeChunkedCache(serializedReconstructed);
+      if (loadedState.hasDatabase && serializedFull.length <= 2000000) {
+        writeChunkedCache(serializedFull);
       }
 
       return jsonResponse({
         status: "success",
-        source: hasReconstructedKeys ? "sheets-reconstructed" : "empty",
-        hasDatabase: hasReconstructedKeys,
+        source: loadedState.source,
+        hasDatabase: loadedState.hasDatabase,
+        rev: loadedState.rev,
         spreadsheetName: ssGet.getName(),
         spreadsheetUrl: ssGet.getUrl(),
         spreadsheetId: ssGet.getId(),
         exportXlsxUrl: exportUrlGet,
-        data: reconstructed
+        data: loadedState.parsed
       });
     }
 
@@ -411,49 +431,69 @@ function doPost(e) {
     var ss = getOrCreateSpreadsheet(folders);
     var exportUrl = "https://docs.google.com/spreadsheets/d/" + ss.getId() + "/export?format=xlsx";
 
-    // A) SAVE COMPLETO (NO-SQL JSON + CONTROLE DE REVISÃO + CACHE + ESPELHAMENTO SEGURO NO SHEETS)
+    // A) SAVE COMPLETO (NO-SQL JSON + CONTROLE DE REVISÃO + ESPELHAMENTO SEGURO NO SHEETS)
     if (action === "save") {
-      var propsRev = PropertiesService.getScriptProperties();
-      var currentRev = Number(propsRev.getProperty("SE_DB_REV") || "0");
-      var nextRev = currentRev + 1;
+      return persistFullDatabaseSnapshot(folders, dataFolder, ss, exportUrl, payload.data || payload);
+    }
 
-      var normalized = normalizeDatabasePayload(payload.data || payload);
-      var updatedAtIso = new Date().toISOString();
-      normalized._meta = {
-        rev: nextRev,
-        updatedAt: updatedAtIso,
-        engine: "GUIE-v2.3-Cloud"
-      };
+    // A2) SAVE EM BLOCOS (PARA BANCOS ACIMA DE 2 MB PASSANDO PELO PROXY DA VERCEL)
+    if (action === "save_chunk") {
+      var uploadId = sanitizeFilePart(String(payload.uploadId || "up"));
+      var chunkIdx = Number(payload.chunkIndex || 0);
+      var totalChunks = Number(payload.totalChunks || 1);
+      var chunkData = String(payload.chunk || "");
 
-      var jsonString = JSON.stringify(normalized);
-      upsertRootJsonFile(dataFolder, jsonString);
-      propsRev.setProperty("SE_DB_REV", String(nextRev));
-      writeChunkedCache(jsonString);
-
-      var mirrorStats = { collectionsSynced: 0, rowsWritten: 0, truncatedCells: 0 };
-      var sheetWarning = null;
-      try {
-        mirrorStats = mirrorDatabaseToSheets(ss, normalized);
-      } catch (eSheet) {
-        sheetWarning = "JSON salvo no Drive com sucesso, mas houve aviso ao espelhar planilha: " + eSheet.toString();
+      if (!uploadId || totalChunks < 1 || chunkIdx < 0 || chunkIdx >= totalChunks) {
+        return jsonResponse({
+          status: "error",
+          message: "Parametros de bloco invalidos para save_chunk."
+        });
       }
 
-      return jsonResponse({
-        status: "success",
-        success: true,
-        rev: nextRev,
-        updatedAt: updatedAtIso,
-        spreadsheetName: ss.getName(),
-        spreadsheetUrl: ss.getUrl(),
-        spreadsheetId: ss.getId(),
-        exportXlsxUrl: exportUrl,
-        collectionsSynced: mirrorStats.collectionsSynced,
-        rowsWritten: mirrorStats.rowsWritten,
-        truncatedCells: mirrorStats.truncatedCells || 0,
-        warning: sheetWarning,
-        timestamp: new Date().getTime(),
-        message: sheetWarning || "Banco sincronizado no Drive e espelhado no Google Sheets."
-      });
+      if (chunkIdx === 0) {
+        cleanupStaleChunkFiles(dataFolder);
+      }
+
+      var partFileName = "_chunk_" + uploadId + "_" + chunkIdx + ".part";
+      var existingPart = findJsonFileByName(dataFolder, partFileName);
+      if (existingPart) {
+        existingPart.setContent(chunkData);
+      } else {
+        dataFolder.createFile(partFileName, chunkData, MimeType.PLAIN_TEXT);
+      }
+
+      if (chunkIdx < totalChunks - 1) {
+        return jsonResponse({
+          status: "chunk_received",
+          success: true,
+          uploadId: uploadId,
+          chunkIndex: chunkIdx,
+          totalChunks: totalChunks
+        });
+      }
+
+      var partsBuffer = [];
+      for (var pIdx = 0; pIdx < totalChunks; pIdx++) {
+        var pName = "_chunk_" + uploadId + "_" + pIdx + ".part";
+        var pFile = findJsonFileByName(dataFolder, pName);
+        if (!pFile) {
+          return jsonResponse({
+            status: "error",
+            message: "Bloco ausente durante montagem do banco (" + pName + ")."
+          });
+        }
+        partsBuffer.push(pFile.getBlob().getDataAsString("UTF-8"));
+      }
+
+      for (var dIdx = 0; dIdx < totalChunks; dIdx++) {
+        var dFile = findJsonFileByName(dataFolder, "_chunk_" + uploadId + "_" + dIdx + ".part");
+        if (dFile) {
+          try { dFile.setTrashed(true); } catch (eTrashPart) {}
+        }
+      }
+
+      var parsedChunked = JSON.parse(partsBuffer.join("") || "{}");
+      return persistFullDatabaseSnapshot(folders, dataFolder, ss, exportUrl, parsedChunked);
     }
 
     // B) CRIAR CHECKPOINT IMUTÁVEL NA PASTA SEPARADA Checkpoints/
@@ -1050,7 +1090,11 @@ function collectFolderFiles(folder, folderLabel, categoryKey, outList) {
   while (files.hasNext()) {
     var f = files.next();
     var name = f.getName();
-    if (name === AUTH_CREDENTIALS_FILE || name === GUIE_SIGN_CLOUD_FILE) continue;
+    if (
+      name === AUTH_CREDENTIALS_FILE ||
+      name === GUIE_SIGN_CLOUD_FILE ||
+      (name.indexOf("_chunk_") === 0 && name.indexOf(".part") > 0)
+    ) continue;
     var fileId = f.getId();
     outList.push({
       id: fileId,
@@ -1453,6 +1497,104 @@ function handleFileUpload(folders, payload) {
     isPrivate: !shouldSharePublic,
     size: created.getSize()
   });
+}
+
+function loadRootJsonOrReconstruct(dataFolder, ssGet) {
+  var rootJson = findRootJsonFile(dataFolder);
+  if (rootJson) {
+    var jsonText = rootJson.getBlob().getDataAsString("UTF-8");
+    var rawParsedRoot = JSON.parse(jsonText || "{}");
+    var rootMeta = rawParsedRoot && rawParsedRoot._meta ? rawParsedRoot._meta : null;
+    var parsedRoot = normalizeDatabasePayload(rawParsedRoot);
+    if (rootMeta) {
+      parsedRoot._meta = rootMeta;
+    }
+    return {
+      hasDatabase: true,
+      source: "drive-json",
+      rev: Number((rootMeta && rootMeta.rev) || 0),
+      parsed: parsedRoot,
+      jsonString: JSON.stringify(parsedRoot)
+    };
+  }
+
+  var reconstructed = readDatabaseFromSheets(ssGet);
+  var hasReconstructedKeys = Object.keys(reconstructed).length > 0;
+  var serializedReconstructed = JSON.stringify(reconstructed);
+  if (hasReconstructedKeys) {
+    upsertRootJsonFile(dataFolder, serializedReconstructed);
+  }
+  return {
+    hasDatabase: hasReconstructedKeys,
+    source: hasReconstructedKeys ? "sheets-reconstructed" : "empty",
+    rev: 0,
+    parsed: reconstructed,
+    jsonString: serializedReconstructed
+  };
+}
+
+function persistFullDatabaseSnapshot(folders, dataFolder, ss, exportUrl, rawData) {
+  var propsRev = PropertiesService.getScriptProperties();
+  var currentRev = Number(propsRev.getProperty("SE_DB_REV") || "0");
+  var nextRev = currentRev + 1;
+
+  var normalized = normalizeDatabasePayload(rawData || {});
+  var updatedAtIso = new Date().toISOString();
+  normalized._meta = {
+    rev: nextRev,
+    updatedAt: updatedAtIso,
+    engine: "GUIE-v2.4-Cloud"
+  };
+
+  var jsonString = JSON.stringify(normalized);
+  upsertRootJsonFile(dataFolder, jsonString);
+  propsRev.setProperty("SE_DB_REV", String(nextRev));
+  if (jsonString.length <= 2000000) {
+    writeChunkedCache(jsonString);
+  } else {
+    clearChunkedCache();
+  }
+
+  var mirrorStats = { collectionsSynced: 0, rowsWritten: 0, truncatedCells: 0 };
+  var sheetWarning = null;
+  try {
+    mirrorStats = mirrorDatabaseToSheets(ss, normalized);
+  } catch (eSheet) {
+    sheetWarning = "JSON salvo no Drive com sucesso, mas houve aviso ao espelhar planilha: " + eSheet.toString();
+  }
+
+  return jsonResponse({
+    status: "success",
+    success: true,
+    rev: nextRev,
+    updatedAt: updatedAtIso,
+    spreadsheetName: ss.getName(),
+    spreadsheetUrl: ss.getUrl(),
+    spreadsheetId: ss.getId(),
+    exportXlsxUrl: exportUrl,
+    collectionsSynced: mirrorStats.collectionsSynced,
+    rowsWritten: mirrorStats.rowsWritten,
+    truncatedCells: mirrorStats.truncatedCells || 0,
+    warning: sheetWarning,
+    timestamp: new Date().getTime(),
+    message: sheetWarning || "Banco sincronizado no Drive e espelhado no Google Sheets."
+  });
+}
+
+function cleanupStaleChunkFiles(dataFolder) {
+  try {
+    var cutoff = new Date().getTime() - 3600000;
+    var files = dataFolder.getFiles();
+    while (files.hasNext()) {
+      var f = files.next();
+      var name = f.getName();
+      if (name.indexOf("_chunk_") === 0 && name.indexOf(".part") > 0) {
+        if (f.getLastUpdated().getTime() < cutoff) {
+          try { f.setTrashed(true); } catch (eOld) {}
+        }
+      }
+    }
+  } catch (eClean) {}
 }
 
 function sanitizeFilePart(str) {

@@ -57,6 +57,15 @@ import {
   EmployeeDocumentRecord,
   StudentCourseEnrollment,
   CoursePackage,
+  WorkSchedule,
+  AuthorizedDevice,
+  DeviceChangeRequest,
+  TeacherSubstitution,
+  PedagogicalExecution,
+  PontoOccurrenceRecord,
+  PontoAuditEntry,
+  MonthlyPontoClosing,
+  DevicePlatform,
 } from '../types';
 import {
   getActiveClassEnrollments,
@@ -159,6 +168,22 @@ import {
   extractLunchTimesFromPonto,
   formatSignedMinutesHM,
 } from '../utils/pontoUtils';
+import {
+  buildRuleSnapshot,
+  calculateRecordMetrics,
+  computeMonthlyApurationForColaborador,
+  createAuditEntry,
+  createImmutableOriginalSnapshot,
+  detectForgottenClosings,
+  detectTimeOverlaps,
+  ensureRoomQrToken,
+  generateReceiptCode,
+  getEffectivePontoSettings,
+  isHolidayOrClosedDay,
+  resolveColaboradorFunctionsAndRules,
+  validateAuthorizedDevice,
+  validatePedagogicalQrScan,
+} from '../utils/pontoEngine';
 
 const PREFIX = 'sistema_escolar_v2_';
 
@@ -204,6 +229,14 @@ const PERSISTED_COLLECTIONS = [
   'pontoAdjustments',
   'ocorrenciasRH',
   'rhDocuments',
+  'workSchedules',
+  'authorizedDevices',
+  'deviceChangeRequests',
+  'teacherSubstitutions',
+  'pedagogicalExecutions',
+  'pontoOccurrences',
+  'pontoAuditLogs',
+  'monthlyPontoClosings',
   'userAccounts',
   'inviteLinks',
   'rbacConfig',
@@ -272,37 +305,7 @@ function restoreDeletedIdsMap(raw?: Record<string, string[]>) {
 }
 
 function persistPendingSyncMetadata() {
-  if (typeof localStorage === 'undefined' || demoSandboxActive) return;
-  try {
-    if (dirtyCollections.size === 0) {
-      localStorage.removeItem(PENDING_KEYS_STORAGE_KEY);
-      localStorage.removeItem(FAST_OUTBOX_STORAGE_KEY);
-      return;
-    }
-    const keysArr = Array.from(dirtyCollections);
-    localStorage.setItem(PENDING_KEYS_STORAGE_KEY, JSON.stringify(keysArr));
-
-    // Buffer rápido e temporário em localStorage apenas para edições pendentes pequenas (zerado após envio)
-    if (typeof state !== 'undefined') {
-      const fastOutbox: Record<string, any> = {};
-      for (const k of keysArr) {
-        fastOutbox[k] = (state as any)[k];
-      }
-      const serialized = JSON.stringify(fastOutbox);
-      if (serialized.length <= MAX_FAST_OUTBOX_BYTES) {
-        localStorage.setItem(FAST_OUTBOX_STORAGE_KEY, serialized);
-      } else {
-        localStorage.removeItem(FAST_OUTBOX_STORAGE_KEY);
-      }
-    }
-  } catch {
-    // Caso não caiba no buffer rápido, IndexedDB e Pasta Local já garantem a persistência
-    try {
-      localStorage.removeItem(FAST_OUTBOX_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
-  }
+  // Modo Direto no Motor de Dados: nao armazena dados nem outbox no localStorage
 }
 
 function clearPendingSyncMetadata() {
@@ -318,28 +321,7 @@ function clearPendingSyncMetadata() {
 }
 
 function readPendingFastOutbox(): { pendingKeys: string[]; outbox: Record<string, any> } {
-  let pendingKeys: string[] = [];
-  let outbox: Record<string, any> = {};
-  if (typeof localStorage === 'undefined') return { pendingKeys, outbox };
-  try {
-    const rawKeys = localStorage.getItem(PENDING_KEYS_STORAGE_KEY);
-    if (rawKeys) {
-      const parsed = JSON.parse(rawKeys);
-      if (Array.isArray(parsed)) pendingKeys = parsed.filter((x) => typeof x === 'string');
-    }
-  } catch {
-    // ignore
-  }
-  try {
-    const rawOutbox = localStorage.getItem(FAST_OUTBOX_STORAGE_KEY);
-    if (rawOutbox) {
-      const parsed = JSON.parse(rawOutbox);
-      if (parsed && typeof parsed === 'object') outbox = parsed;
-    }
-  } catch {
-    // ignore
-  }
-  return { pendingKeys, outbox };
+  return { pendingKeys: [], outbox: {} };
 }
 
 function trackDeletedId(collection: string, id: string) {
@@ -418,22 +400,9 @@ function isProfessorLike(colab: Partial<Colaborador>): boolean {
   return false;
 }
 
-function getStored<T>(key: string, fallback: T): T {
-  try {
-    if (key === 'currentUser') {
-      const item = localStorage.getItem(PREFIX + key);
-      return item ? JSON.parse(item) : fallback;
-    }
-    const { outbox } = readPendingFastOutbox();
-    if (outbox[key] !== undefined) {
-      return outbox[key] as T;
-    }
-    // Migração única de chaves legadas que possam existir em localStorage (serão limpas logo em seguida)
-    const legacy = localStorage.getItem(PREFIX + key);
-    return legacy ? JSON.parse(legacy) : fallback;
-  } catch {
-    return fallback;
-  }
+function getStored<T>(_key: string, fallback: T): T {
+  // Modo Direto no Motor de Dados: nao le colecoes nem sessao de dados do localStorage
+  return fallback;
 }
 
 function setStored<T>(key: string, value: T, skipAutoSync = false): void {
@@ -441,35 +410,23 @@ function setStored<T>(key: string, value: T, skipAutoSync = false): void {
   liveWrittenKeys.add(key);
 
   if (key === 'currentUser') {
-    try {
-      localStorage.setItem(PREFIX + key, JSON.stringify(value));
-    } catch {
-      // ignore
-    }
     return;
   }
-
-  // Não mantém coleções pesadas no localStorage (evita cota de 5MB); grava no Cofre/Pasta Local + IndexedDB
-  try {
-    localStorage.removeItem(PREFIX + key);
-  } catch {
-    // ignore
-  }
-  void saveCollectionToIndexedDB(key, value);
 
   if (!skipAutoSync && !isApplyingCloudSnapshot) {
     lastLocalMutationAt = Date.now();
     dirtyCollections.add(key);
-    persistPendingSyncMetadata();
-    markDatabaseSyncDirty(true);
+    const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (!online || !isCloudActive()) {
+      void saveCollectionToIndexedDB(key, value);
+      markDatabaseSyncDirty(true);
+      scheduleDatabaseSnapshotMirror(buildSnapshotFromState(), {
+        dirtyCollections: Array.from(dirtyCollections),
+        deletedIds: serializeDeletedIdsMap(),
+      });
+    }
     scheduleCloudAutoSync();
   }
-
-  // Sempre espelha database_root.json localmente na Pasta PC / OPFS
-  scheduleDatabaseSnapshotMirror(buildSnapshotFromState(), {
-    dirtyCollections: Array.from(dirtyCollections),
-    deletedIds: serializeDeletedIdsMap(),
-  });
 }
 
 function buildSnapshotFromState(): Record<string, any> {
@@ -494,7 +451,7 @@ function scheduleCloudAutoSync() {
     SchoolStore.pushToCloud({ silent: true }).catch(() => {
       markDatabaseSyncDirty(true);
     });
-  }, 1000);
+  }, 300);
 }
 
 function migrateContractTemplatesIfNeeded(
@@ -899,42 +856,23 @@ function cloneBasicCargosRH(): CargoRH[] {
   }));
 }
 
-const RESET_AT_STORAGE_KEY = PREFIX + '_last_reset_at';
-const LAST_CONNECTED_DB_URL_KEY = PREFIX + '_last_connected_db_url_v1';
+let inMemoryLastResetAt = '';
+let inMemoryLastConnectedDbUrl = '';
 
 function getStoredLastResetAt(): string {
-  try {
-    return localStorage.getItem(RESET_AT_STORAGE_KEY) || '';
-  } catch {
-    return '';
-  }
+  return inMemoryLastResetAt;
 }
 
 function setStoredLastResetAt(iso: string) {
-  try {
-    if (iso) localStorage.setItem(RESET_AT_STORAGE_KEY, iso);
-    else localStorage.removeItem(RESET_AT_STORAGE_KEY);
-  } catch {
-    // ignore
-  }
+  inMemoryLastResetAt = iso || '';
 }
 
 function getLastConnectedDbUrl(): string {
-  try {
-    return normalizeGasUrl(localStorage.getItem(LAST_CONNECTED_DB_URL_KEY) || '');
-  } catch {
-    return '';
-  }
+  return inMemoryLastConnectedDbUrl;
 }
 
 function setLastConnectedDbUrl(url: string) {
-  try {
-    const clean = normalizeGasUrl(url);
-    if (clean) localStorage.setItem(LAST_CONNECTED_DB_URL_KEY, clean);
-    else localStorage.removeItem(LAST_CONNECTED_DB_URL_KEY);
-  } catch {
-    // ignore
-  }
+  inMemoryLastConnectedDbUrl = normalizeGasUrl(url);
 }
 
 function hasMeaningfulCloudData(rawData: any): boolean {
@@ -1004,6 +942,14 @@ function buildEmptyDatabaseState(options?: {
     pontoAdjustments: [] as PontoAdjustmentRequest[],
     ocorrenciasRH: [] as OcorrenciaRH[],
     rhDocuments: [] as EmployeeDocumentRecord[],
+    workSchedules: [] as WorkSchedule[],
+    authorizedDevices: [] as AuthorizedDevice[],
+    deviceChangeRequests: [] as DeviceChangeRequest[],
+    teacherSubstitutions: [] as TeacherSubstitution[],
+    pedagogicalExecutions: [] as PedagogicalExecution[],
+    pontoOccurrences: [] as PontoOccurrenceRecord[],
+    pontoAuditLogs: [] as PontoAuditEntry[],
+    monthlyPontoClosings: [] as MonthlyPontoClosing[],
     userAccounts: options?.keepUsers ? [...options.keepUsers] : ([] as UserAccount[]),
     inviteLinks: options?.keepInvites ? [...options.keepInvites] : ([] as InviteLinkRecord[]),
     rbacConfig: getDefaultRbacConfig(),
@@ -1073,6 +1019,14 @@ let state = {
   pontoAdjustments: getStored<PontoAdjustmentRequest[]>('pontoAdjustments', []),
   ocorrenciasRH: getStored<OcorrenciaRH[]>('ocorrenciasRH', []),
   rhDocuments: getStored<EmployeeDocumentRecord[]>('rhDocuments', []),
+  workSchedules: getStored<WorkSchedule[]>('workSchedules', []),
+  authorizedDevices: getStored<AuthorizedDevice[]>('authorizedDevices', []),
+  deviceChangeRequests: getStored<DeviceChangeRequest[]>('deviceChangeRequests', []),
+  teacherSubstitutions: getStored<TeacherSubstitution[]>('teacherSubstitutions', []),
+  pedagogicalExecutions: getStored<PedagogicalExecution[]>('pedagogicalExecutions', []),
+  pontoOccurrences: getStored<PontoOccurrenceRecord[]>('pontoOccurrences', []),
+  pontoAuditLogs: getStored<PontoAuditEntry[]>('pontoAuditLogs', []),
+  monthlyPontoClosings: getStored<MonthlyPontoClosing[]>('monthlyPontoClosings', []),
   userAccounts: getStored<UserAccount[]>('userAccounts', []),
   inviteLinks: getStored<InviteLinkRecord[]>('inviteLinks', []),
   rbacConfig: getDefaultRbacConfig(),
@@ -1080,27 +1034,20 @@ let state = {
 };
 state.rbacConfig = getStored<RbacConfig>('rbacConfig', getDefaultRbacConfig());
 
-// One-time migration: ensure the basic "Sócio" role exists once for existing workspaces (still editable/deletable)
-try {
-  const socioMigKey = `${PREFIX}_migrated_cargo_socio_v1`;
-  if (!localStorage.getItem(socioMigKey)) {
-    const hasSocio = (state.cargosRH || []).some(
-      (c) =>
-        c.id === 'cargo-basic-socio' ||
-        c.defaultRole === 'socio' ||
-        (c.title || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') === 'socio'
-    );
-    if (!hasSocio) {
-      const socioCargo = DEFAULT_BASIC_CARGOS_RH.find((c) => c.id === 'cargo-basic-socio');
-      if (socioCargo) {
-        state.cargosRH = [{ ...socioCargo, contractModels: [...socioCargo.contractModels] }, ...(state.cargosRH || [])];
-        setStored('cargosRH', state.cargosRH);
-      }
+// Garante o cargo basico "Socio" em memoria caso ainda nao exista (editavel/excluivel)
+if (Array.isArray(state.cargosRH)) {
+  const hasSocio = state.cargosRH.some(
+    (c) =>
+      c.id === 'cargo-basic-socio' ||
+      c.defaultRole === 'socio' ||
+      (c.title || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') === 'socio'
+  );
+  if (!hasSocio) {
+    const socioCargo = DEFAULT_BASIC_CARGOS_RH.find((c) => c.id === 'cargo-basic-socio');
+    if (socioCargo) {
+      state.cargosRH = [{ ...socioCargo, contractModels: [...socioCargo.contractModels] }, ...state.cargosRH];
     }
-    localStorage.setItem(socioMigKey, '1');
   }
-} catch {
-  // ignore storage errors
 }
 
 function reconcileOverdueBilletsInMemory(billets: Billet[]): { billets: Billet[]; changed: boolean } {
@@ -1386,24 +1333,17 @@ if (initialContractsCompaction.changed) {
   setStored('contracts', state.contracts, true);
 }
 
-// Limpa chaves legadas de coleções no localStorage, migrando-as antes para o IndexedDB + Pasta Local
+// Limpa quaisquer chaves antigas de dados escolares do localStorage (modo direto no motor em nuvem)
 if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
   try {
-    let migratedLegacy = false;
-    for (const key of PERSISTED_COLLECTIONS) {
-      const storageKey = PREFIX + key;
-      if (localStorage.getItem(storageKey) !== null) {
-        void saveCollectionToIndexedDB(key, (state as any)[key]);
-        localStorage.removeItem(storageKey);
-        migratedLegacy = true;
+    const legacyKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(PREFIX)) {
+        legacyKeys.push(k);
       }
     }
-    if (migratedLegacy) {
-      scheduleDatabaseSnapshotMirror(buildSnapshotFromState(), {
-        dirtyCollections: Array.from(dirtyCollections),
-        deletedIds: serializeDeletedIdsMap(),
-      });
-    }
+    legacyKeys.forEach((k) => localStorage.removeItem(k));
   } catch {
     // ignore cleanup errors
   }
@@ -1596,6 +1536,14 @@ export const SchoolStore = {
       rbacConfig: getDefaultRbacConfig(),
       teacherDiaryClosings: [] as TeacherDiaryClosingDocument[],
       rhDocuments: [] as EmployeeDocumentRecord[],
+      workSchedules: [] as WorkSchedule[],
+      authorizedDevices: [] as AuthorizedDevice[],
+      deviceChangeRequests: [] as DeviceChangeRequest[],
+      teacherSubstitutions: [] as TeacherSubstitution[],
+      pedagogicalExecutions: [] as PedagogicalExecution[],
+      pontoOccurrences: [] as PontoOccurrenceRecord[],
+      pontoAuditLogs: [] as PontoAuditEntry[],
+      monthlyPontoClosings: [] as MonthlyPontoClosing[],
     };
 
     return demoData;
@@ -2531,17 +2479,11 @@ export const SchoolStore = {
     if (bootstrapPromise) return bootstrapPromise;
 
     bootstrapPromise = (async () => {
-      await hydrateFromLocalFolderAndIndexedDB();
       await hydrateRuntimeConfig();
-      scheduleDatabaseSnapshotMirror(this.getFullDatabaseSnapshot(), {
-        dirtyCollections: Array.from(dirtyCollections),
-        deletedIds: serializeDeletedIdsMap(),
-      });
-      if (!isCloudActive()) {
-        bootstrapPromise = null;
-        return false;
-      }
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+
+      if (!isCloudActive() || !online) {
+        await hydrateFromLocalFolderAndIndexedDB();
         bootstrapPromise = null;
         return false;
       }
@@ -2562,7 +2504,8 @@ export const SchoolStore = {
       notify();
 
       try {
-        const res = await fetchFromGoogleDrive(undefined, undefined, { nocache: switchedUrl || !prevUrl });
+        // Leitura direta do motor no Drive (sem CacheService e sem hidratar cache local antes)
+        const res = await fetchFromGoogleDrive(undefined, undefined, { nocache: true });
         const cloudData = res?.data;
         const remoteRev = extractCloudRev(res);
         if (cloudData && typeof cloudData === 'object' && Object.keys(cloudData).length > 0) {
@@ -2577,7 +2520,6 @@ export const SchoolStore = {
             this.applyDatabaseSnapshot(cloudData);
             if (remoteResetAt) setStoredLastResetAt(remoteResetAt);
           } else if (dirtyCollections.size > 0) {
-            // Havia edições feitas localmente offline: mescla com a nuvem, envia tudo e limpa fila temporária
             this.mergeRemoteSnapshot(cloudData);
             if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
             await this.pushToCloud({ silent: true, skipPreMerge: true });
@@ -2588,28 +2530,13 @@ export const SchoolStore = {
         }
         if (activeUrl) setLastConnectedDbUrl(activeUrl);
         if (remoteRev > lastKnownCloudRev) lastKnownCloudRev = remoteRev;
-        const postBootstrapSnapshot = this.getFullDatabaseSnapshot();
-        if (hasMeaningfulCloudData(postBootstrapSnapshot)) {
-          await writeDatabaseSnapshotToLocal(postBootstrapSnapshot, {
-            dirtyCollections: Array.from(dirtyCollections),
-            deletedIds: serializeDeletedIdsMap(),
-          });
-          void saveLocalBackupSnapshot(postBootstrapSnapshot, {
-            reason: switchedUrl || !prevUrl ? 'url_connect' : 'cloud_pull',
-            label:
-              switchedUrl || !prevUrl
-                ? 'Backup automático ao conectar URL'
-                : 'Backup automático da nuvem',
-            sourceUrl: activeUrl || undefined,
-          });
-        }
         cloudState = {
           bootstrapping: false,
           loadedFromCloud: true,
           syncing: false,
           lastSyncTimestamp: Date.now(),
           lastError: null,
-          source: res?.source || 'cloud',
+          source: res?.source || 'drive-json',
           cloudRev: lastKnownCloudRev,
         };
         notify();
@@ -2620,7 +2547,7 @@ export const SchoolStore = {
           ...cloudState,
           bootstrapping: false,
           syncing: false,
-          lastError: err?.message || 'Erro ao hidratar banco da nuvem.',
+          lastError: err?.message || 'Erro ao conectar direto ao banco de dados na nuvem.',
         };
         saveDriveConfig({ syncStatus: 'error', lastMessage: cloudState.lastError || undefined });
         notify();
@@ -4171,7 +4098,7 @@ export const SchoolStore = {
       rooms: normalizedRooms,
       room: normalizedRooms.length > 0 ? formatRoomList(normalizedRooms) : classData.room,
       scheduleDays: sortScheduleDays(classData.scheduleDays || []),
-      id: 'class-' + Date.now(),
+      id: `class-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       enrolledStudentIds: [],
     };
     state.classes = sortClassesByWeekday([newClass, ...state.classes]);
@@ -4228,7 +4155,7 @@ export const SchoolStore = {
   addTeacher(teacherData: Omit<Teacher, 'id'>): Teacher {
     const newTeacher: Teacher = {
       ...teacherData,
-      id: 'teacher-' + Date.now(),
+      id: `teacher-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     };
     state.teachers = [...state.teachers, newTeacher];
     setStored('teachers', state.teachers);
@@ -4581,7 +4508,7 @@ export const SchoolStore = {
   },
 
   addRoom(roomData: Omit<Room, 'id'>) {
-    const newRoom: Room = { ...roomData, id: 'room-' + Date.now() };
+    const newRoom: Room = { ...roomData, id: `room-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
     state.rooms = [...state.rooms, newRoom];
     setStored('rooms', state.rooms);
     notify();
@@ -6367,7 +6294,7 @@ export const SchoolStore = {
   },
 
   addColaborador(data: Omit<Colaborador, 'id'>): Colaborador {
-    const colabId = `colab-${Date.now()}`;
+    const colabId = `colab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     let linkedTeacherId = data.teacherId;
 
     if (isProfessorLike(data) && !linkedTeacherId) {
@@ -6635,10 +6562,14 @@ export const SchoolStore = {
       });
 
       const prevOvertime = target.status === 'em_andamento' ? 0 : (target.overtimeMinutes ?? 0);
+      const originalData = target.originalData || createImmutableOriginalSnapshot(target);
       const updated: PontoRecord = {
         ...target,
+        originalData,
         realEndTime: realEnd,
         durationMinutes: calc.netDurationMinutes,
+        registeredMinutes: calc.grossMinutes,
+        workedMinutes: calc.netDurationMinutes,
         pauseDeductedMinutes: calc.pauseDeductedMinutes,
         expectedWorkloadMinutes: expectedMin,
         overtimeMinutes: calc.overtimeMinutes,
@@ -6653,8 +6584,23 @@ export const SchoolStore = {
       state.pontos = existing;
       setStored('pontos', existing);
 
+      this.appendPontoAudit({
+        actorId: state.currentUser?.id || 'gestor',
+        actorName: adjustments.adjustedBy,
+        actorRole: state.currentUser?.role || 'diretor',
+        action: 'ponto_ajuste_manual',
+        entityType: 'ponto',
+        entityId: target.id,
+        colaboradorId: target.colaboradorId,
+        colaboradorNome: target.colaboradorNome,
+        summary: `Ajuste de ponto pelo gestor (${adjustments.discountReason || 'Correção administrativa'}) mantendo registro original preservado.`,
+        beforeData: { startTime: target.startTime, realEndTime: target.realEndTime, discountMinutes: target.discountMinutes },
+        afterData: { startTime: updated.startTime, realEndTime: updated.realEndTime, discountMinutes: updated.discountMinutes },
+      });
+
       const delta = calc.overtimeMinutes - prevOvertime;
-      if (colab && delta !== 0) {
+      const usesBank = !target.ruleSnapshot || target.ruleSnapshot.overtimePolicy === 'banco_horas';
+      if (colab && delta !== 0 && usesBank) {
         state.colaboradores = (state.colaboradores || []).map((c) =>
           c.id === colab.id
             ? {
@@ -6671,7 +6617,7 @@ export const SchoolStore = {
         title: 'Ponto Ajustado pelo Gestor',
         message: `Ponto de ${target.colaboradorNome} ajustado por ${adjustments.adjustedBy}. Desconto: ${discount} min.`,
         type: 'warning',
-        link: '/rh',
+        link: '/ponto',
       });
       notify();
     }
@@ -6760,8 +6706,10 @@ export const SchoolStore = {
     const finalOvertime = nextEnd ? finalDuration - expectedMin : 0;
     const prevOvertime = target.status === 'em_andamento' ? 0 : (target.overtimeMinutes ?? 0);
 
+    const originalData = target.originalData || createImmutableOriginalSnapshot(target);
     const updated: PontoRecord = {
       ...target,
+      originalData,
       date: updates.date || target.date,
       startTime: nextStart,
       lunchStart: nextLunchStart,
@@ -6770,6 +6718,8 @@ export const SchoolStore = {
       locationName: updates.locationName !== undefined ? updates.locationName : target.locationName,
       pausas: nextPausas,
       durationMinutes: finalDuration,
+      registeredMinutes: calc.grossMinutes,
+      workedMinutes: finalDuration,
       pauseDeductedMinutes: calc.pauseDeductedMinutes,
       expectedWorkloadMinutes: expectedMin,
       overtimeMinutes: nextEnd ? finalOvertime : undefined,
@@ -6785,8 +6735,23 @@ export const SchoolStore = {
     state.pontos = existing;
     setStored('pontos', existing);
 
+    this.appendPontoAudit({
+      actorId: state.currentUser?.id || 'gestor',
+      actorName: updates.adjustedBy,
+      actorRole: state.currentUser?.role || 'diretor',
+      action: 'ponto_ajuste_manual',
+      entityType: 'ponto',
+      entityId: target.id,
+      colaboradorId: target.colaboradorId,
+      colaboradorNome: target.colaboradorNome,
+      summary: `Edição administrativa de ponto preservando registro original (${target.startTime}–${target.realEndTime || 'aberto'} -> ${nextStart}–${nextEnd || 'aberto'}).`,
+      beforeData: { startTime: target.startTime, realEndTime: target.realEndTime, durationMinutes: target.durationMinutes },
+      afterData: { startTime: updated.startTime, realEndTime: updated.realEndTime, durationMinutes: updated.durationMinutes },
+    });
+
     const delta = (nextEnd ? finalOvertime : 0) - prevOvertime;
-    if (colab && delta !== 0) {
+    const usesBank = !target.ruleSnapshot || target.ruleSnapshot.overtimePolicy === 'banco_horas';
+    if (colab && delta !== 0 && usesBank) {
       state.colaboradores = (state.colaboradores || []).map((c) =>
         c.id === colab.id
           ? {
@@ -7012,34 +6977,58 @@ export const SchoolStore = {
       const p = existing[idx];
       const colab = (state.colaboradores || []).find((c) => c.id === p.colaboradorId);
       const now = new Date();
-      const endTime = realEndTime || `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const endTime =
+        realEndTime || `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const expectedMin =
-        p.expectedWorkloadMinutes !== undefined
+        p.ruleSnapshot?.expectedWorkloadMinutes ??
+        (p.expectedWorkloadMinutes !== undefined
           ? p.expectedWorkloadMinutes
-          : computeExpectedDailyWorkloadMinutes(colab);
+          : computeExpectedDailyWorkloadMinutes(colab));
       const lunch = extractLunchTimesFromPonto(p);
 
-      const calc = computePontoDurations({
+      // Fecha eventual pausa deixada aberta no momento da saída
+      let closedLunchEnd = lunch.lunchEnd;
+      const closedPausas = (p.pausas || []).map((pa) => {
+        if (!pa.endTime) {
+          const dCalc = computePontoDurations({ startTime: pa.startTime, endTime, expectedWorkloadMinutes: 0 });
+          if (pa.tipo === 'Almoço') closedLunchEnd = endTime;
+          return { ...pa, endTime, durationMinutes: dCalc.grossMinutes };
+        }
+        return pa;
+      });
+
+      const holiday = isHolidayOrClosedDay(p.date, state.events || [], p.classId);
+      const metrics = calculateRecordMetrics({
         startTime: p.startTime,
-        endTime,
-        pausas: p.pausas,
+        realEndTime: endTime,
+        pausas: closedPausas,
         lunchStart: lunch.lunchStart,
-        lunchEnd: lunch.lunchEnd,
+        lunchEnd: closedLunchEnd,
         discountMinutes: p.discountMinutes || 0,
-        expectedWorkloadMinutes: expectedMin,
+        ruleSnapshot: p.ruleSnapshot,
+        modality: p.modality || (p.tipo === 'aula_turma' ? 'pedagogico' : 'geral'),
+        isHoliday: holiday.isHoliday,
       });
 
       const prevOvertime = p.status === 'em_andamento' ? 0 : (p.overtimeMinutes ?? 0);
+      const nextOvertime = metrics.surplusMinutes - metrics.deficitMinutes;
 
       const updated: PontoRecord = {
         ...p,
+        pausas: closedPausas,
         ...(lunch.lunchStart ? { lunchStart: lunch.lunchStart } : {}),
-        ...(lunch.lunchEnd ? { lunchEnd: lunch.lunchEnd } : {}),
+        ...(closedLunchEnd ? { lunchEnd: closedLunchEnd } : {}),
         realEndTime: endTime,
-        durationMinutes: calc.netDurationMinutes,
-        pauseDeductedMinutes: calc.pauseDeductedMinutes,
+        durationMinutes: metrics.workedMinutes,
+        registeredMinutes: metrics.registeredMinutes,
+        workedMinutes: metrics.workedMinutes,
+        computableMinutes: metrics.computableMinutes,
+        remunerableMinutes: metrics.remunerableMinutes,
+        pauseDeductedMinutes: metrics.pauseMinutes,
         expectedWorkloadMinutes: expectedMin,
-        overtimeMinutes: calc.overtimeMinutes,
+        overtimeMinutes: nextOvertime,
+        deficitMinutes: metrics.deficitMinutes,
+        surplusMinutes: metrics.surplusMinutes,
         status: p.status === 'ajustado_gestor' ? 'ajustado_gestor' : 'finalizado',
         notes: notes !== undefined ? notes : p.notes,
       };
@@ -7047,19 +7036,125 @@ export const SchoolStore = {
       state.pontos = existing;
       setStored('pontos', existing);
 
-      const delta = calc.overtimeMinutes - prevOvertime;
-      if (colab && delta !== 0) {
+      // Gerar ocorrências automáticas auditáveis sem auto-compensar atraso com excedente
+      const autoOccs: PontoOccurrenceRecord[] = [];
+      const nowIso = now.toISOString();
+      if (metrics.lateMinutes > 0) {
+        autoOccs.push({
+          id: `occ-lat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          colaboradorId: p.colaboradorId,
+          colaboradorNome: p.colaboradorNome,
+          pontoId: p.id,
+          funcaoId: p.funcaoId,
+          funcaoTitle: p.funcaoTitle,
+          date: p.date,
+          type: 'atraso',
+          severity: 'alerta',
+          minutesImpact: metrics.lateMinutes,
+          description: `Atraso de ${metrics.lateMinutes} min na entrada (${p.startTime} vs previsto ${p.ruleSnapshot?.plannedStartTime || '-'}).`,
+          status: 'Aberta',
+          isAbonada: false,
+          createdAt: nowIso,
+          createdBy: 'Sistema (Apuração Automática)',
+        });
+      }
+      if (metrics.earlyExitMinutes > 0) {
+        autoOccs.push({
+          id: `occ-eex-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          colaboradorId: p.colaboradorId,
+          colaboradorNome: p.colaboradorNome,
+          pontoId: p.id,
+          funcaoId: p.funcaoId,
+          funcaoTitle: p.funcaoTitle,
+          date: p.date,
+          type: 'saida_antecipada',
+          severity: 'alerta',
+          minutesImpact: metrics.earlyExitMinutes,
+          description: `Saída antecipada de ${metrics.earlyExitMinutes} min (${endTime} vs previsto ${p.ruleSnapshot?.plannedEndTime || '-'}).`,
+          status: 'Aberta',
+          isAbonada: false,
+          createdAt: nowIso,
+          createdBy: 'Sistema (Apuração Automática)',
+        });
+      }
+      if (metrics.incompleteBreakMinutes > 0) {
+        autoOccs.push({
+          id: `occ-brk-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          colaboradorId: p.colaboradorId,
+          colaboradorNome: p.colaboradorNome,
+          pontoId: p.id,
+          funcaoId: p.funcaoId,
+          funcaoTitle: p.funcaoTitle,
+          date: p.date,
+          type: 'intervalo_incompleto',
+          severity: 'alerta',
+          minutesImpact: metrics.incompleteBreakMinutes,
+          description: `Intervalo realizado (${metrics.pauseMinutes} min) inferior ao previsto (${p.ruleSnapshot?.expectedBreakMinutes || 0} min) — faltam ${metrics.incompleteBreakMinutes} min.`,
+          status: 'Aberta',
+          isAbonada: false,
+          createdAt: nowIso,
+          createdBy: 'Sistema (Apuração Automática)',
+        });
+      }
+      if (metrics.surplusMinutes > 0 && p.ruleSnapshot?.overtimePolicy !== 'hora_extra_autorizada') {
+        autoOccs.push({
+          id: `occ-sur-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          colaboradorId: p.colaboradorId,
+          colaboradorNome: p.colaboradorNome,
+          pontoId: p.id,
+          funcaoId: p.funcaoId,
+          funcaoTitle: p.funcaoTitle,
+          date: p.date,
+          type: 'excedente_nao_autorizado',
+          severity: 'info',
+          minutesImpact: metrics.surplusMinutes,
+          description: `Excedente de ${metrics.surplusMinutes} min registrado além da jornada prevista (separado de hora extra remunerável).`,
+          status: 'Aberta',
+          isAbonada: false,
+          createdAt: nowIso,
+          createdBy: 'Sistema (Apuração Automática)',
+        });
+      }
+
+      if (autoOccs.length > 0) {
+        state.pontoOccurrences = [...autoOccs, ...(state.pontoOccurrences || [])];
+        setStored('pontoOccurrences', state.pontoOccurrences);
+      }
+
+      const delta = nextOvertime - prevOvertime;
+      const usesBank = !p.ruleSnapshot || p.ruleSnapshot.overtimePolicy === 'banco_horas';
+      if (colab && delta !== 0 && usesBank) {
         state.colaboradores = (state.colaboradores || []).map((c) =>
           c.id === colab.id
             ? {
                 ...c,
                 hourBankMinutes: (c.hourBankMinutes || 0) + delta,
-                hourBankUpdatedAt: new Date().toISOString(),
+                hourBankUpdatedAt: nowIso,
               }
             : c
         );
         setStored('colaboradores', state.colaboradores);
       }
+
+      this.appendPontoAudit({
+        actorId: colab?.userProfileId || p.colaboradorId,
+        actorName: p.colaboradorNome,
+        actorRole: p.ruleSnapshot?.role || 'colaborador',
+        action: 'ponto_saida',
+        entityType: 'ponto',
+        entityId: p.id,
+        colaboradorId: p.colaboradorId,
+        colaboradorNome: p.colaboradorNome,
+        summary: `Saída registrada às ${endTime}. Registrado: ${metrics.registeredMinutes}m | Trabalhado: ${metrics.workedMinutes}m | Computável: ${metrics.computableMinutes}m | Remunerável: ${metrics.remunerableMinutes}m.`,
+        deviceId: p.deviceId,
+        afterData: {
+          realEndTime: endTime,
+          registeredMinutes: metrics.registeredMinutes,
+          workedMinutes: metrics.workedMinutes,
+          computableMinutes: metrics.computableMinutes,
+          remunerableMinutes: metrics.remunerableMinutes,
+        },
+      });
 
       notify();
       return updated;
@@ -7322,6 +7417,1252 @@ export const SchoolStore = {
     setStored('rhDocuments', state.rhDocuments);
     notify();
   },
+
+  // =========================================================================
+  // MÓDULO CONTROLE DE JORNADA E EXECUÇÃO PROFISSIONAL
+  // =========================================================================
+
+  appendPontoAudit(params: Omit<Parameters<typeof createAuditEntry>[0], 'existingLogs'>): PontoAuditEntry {
+    const entry = createAuditEntry({
+      ...params,
+      existingLogs: state.pontoAuditLogs || [],
+    });
+    state.pontoAuditLogs = [...(state.pontoAuditLogs || []), entry];
+    setStored('pontoAuditLogs', state.pontoAuditLogs);
+    return entry;
+  },
+
+  addWorkSchedule(scheduleData: Omit<WorkSchedule, 'id' | 'version' | 'createdAt'>): WorkSchedule {
+    const nowIso = new Date().toISOString();
+    const newSchedule: WorkSchedule = {
+      ...scheduleData,
+      id: `sched-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      version: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    state.workSchedules = [newSchedule, ...(state.workSchedules || [])];
+    setStored('workSchedules', state.workSchedules);
+    this.appendPontoAudit({
+      actorId: state.currentUser?.id || 'admin',
+      actorName: state.currentUser?.name || 'Administração',
+      actorRole: state.currentUser?.role || 'diretor',
+      action: 'escala_alterada',
+      entityType: 'escala',
+      entityId: newSchedule.id,
+      summary: `Escala "${newSchedule.name}" (${newSchedule.type}) criada.`,
+      afterData: newSchedule,
+    });
+    notify();
+    return newSchedule;
+  },
+
+  updateWorkSchedule(id: string, updates: Partial<WorkSchedule>): WorkSchedule | undefined {
+    let updated: WorkSchedule | undefined;
+    state.workSchedules = (state.workSchedules || []).map((s) => {
+      if (s.id !== id) return s;
+      updated = {
+        ...s,
+        ...updates,
+        version: (s.version || 1) + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      return updated;
+    });
+    if (updated) {
+      setStored('workSchedules', state.workSchedules);
+      this.appendPontoAudit({
+        actorId: state.currentUser?.id || 'admin',
+        actorName: state.currentUser?.name || 'Administração',
+        actorRole: state.currentUser?.role || 'diretor',
+        action: 'escala_alterada',
+        entityType: 'escala',
+        entityId: id,
+        summary: `Escala "${updated.name}" atualizada para versão v${updated.version} (histórico anterior preservado nos pontos gravados).`,
+        afterData: updated,
+      });
+      notify();
+    }
+    return updated;
+  },
+
+  deleteWorkSchedule(id: string) {
+    trackDeletedId('workSchedules', id);
+    state.workSchedules = (state.workSchedules || []).filter((s) => s.id !== id);
+    setStored('workSchedules', state.workSchedules);
+    notify();
+  },
+
+  authorizeDeviceForColaborador(params: {
+    colaboradorId: string;
+    colaboradorNome: string;
+    userId?: string;
+    deviceFingerprint: string;
+    deviceLabel: string;
+    platform: DevicePlatform;
+    browser?: string;
+    userAgent?: string;
+    ipAddress?: string;
+    authorizedBy: string;
+    revokePrevious?: boolean;
+  }): AuthorizedDevice {
+    const nowIso = new Date().toISOString();
+    if (params.revokePrevious) {
+      state.authorizedDevices = (state.authorizedDevices || []).map((d) =>
+        d.colaboradorId === params.colaboradorId &&
+        d.status === 'ativo' &&
+        d.deviceFingerprint !== params.deviceFingerprint
+          ? {
+              ...d,
+              status: 'revogado',
+              revokedAt: nowIso,
+              revokedBy: params.authorizedBy,
+              revokeReason: 'Substituído por novo dispositivo autorizado',
+            }
+          : d
+      );
+    }
+
+    const existing = (state.authorizedDevices || []).find(
+      (d) =>
+        d.colaboradorId === params.colaboradorId &&
+        d.deviceFingerprint === params.deviceFingerprint &&
+        d.status === 'ativo'
+    );
+    if (existing) {
+      const refreshed: AuthorizedDevice = {
+        ...existing,
+        lastUsedAt: nowIso,
+        lastIp: params.ipAddress || existing.lastIp,
+      };
+      state.authorizedDevices = state.authorizedDevices.map((d) => (d.id === existing.id ? refreshed : d));
+      setStored('authorizedDevices', state.authorizedDevices);
+      notify();
+      return refreshed;
+    }
+
+    const newDevice: AuthorizedDevice = {
+      id: `dev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      colaboradorId: params.colaboradorId,
+      colaboradorNome: params.colaboradorNome,
+      userId: params.userId,
+      deviceFingerprint: params.deviceFingerprint,
+      deviceLabel: params.deviceLabel,
+      platform: params.platform,
+      browser: params.browser,
+      userAgent: params.userAgent,
+      lastIp: params.ipAddress,
+      status: 'ativo',
+      authorizedAt: nowIso,
+      authorizedBy: params.authorizedBy,
+      lastUsedAt: nowIso,
+    };
+    state.authorizedDevices = [newDevice, ...(state.authorizedDevices || [])];
+    setStored('authorizedDevices', state.authorizedDevices);
+
+    this.appendPontoAudit({
+      actorId: params.userId || params.authorizedBy,
+      actorName: params.authorizedBy,
+      actorRole: state.currentUser?.role || 'diretor',
+      action: 'dispositivo_autorizado',
+      entityType: 'dispositivo',
+      entityId: newDevice.id,
+      colaboradorId: params.colaboradorId,
+      colaboradorNome: params.colaboradorNome,
+      summary: `Dispositivo autorizado: ${params.deviceLabel} [${params.deviceFingerprint}].`,
+      deviceId: newDevice.id,
+      ipAddress: params.ipAddress,
+      afterData: newDevice,
+    });
+    notify();
+    return newDevice;
+  },
+
+  revokeAuthorizedDevice(deviceId: string, revokedBy: string, reason?: string): AuthorizedDevice | undefined {
+    const nowIso = new Date().toISOString();
+    let updated: AuthorizedDevice | undefined;
+    state.authorizedDevices = (state.authorizedDevices || []).map((d) => {
+      if (d.id !== deviceId) return d;
+      updated = {
+        ...d,
+        status: 'revogado',
+        revokedAt: nowIso,
+        revokedBy,
+        revokeReason: reason || 'Revogado pela administração',
+      };
+      return updated;
+    });
+    if (updated) {
+      setStored('authorizedDevices', state.authorizedDevices);
+      this.appendPontoAudit({
+        actorId: state.currentUser?.id || revokedBy,
+        actorName: revokedBy,
+        actorRole: state.currentUser?.role || 'diretor',
+        action: 'dispositivo_revogado',
+        entityType: 'dispositivo',
+        entityId: deviceId,
+        colaboradorId: updated.colaboradorId,
+        colaboradorNome: updated.colaboradorNome,
+        summary: `Dispositivo "${updated.deviceLabel}" revogado por ${revokedBy}. Motivo: ${updated.revokeReason}`,
+        deviceId,
+      });
+      notify();
+    }
+    return updated;
+  },
+
+  submitDeviceChangeRequest(
+    req: Omit<DeviceChangeRequest, 'id' | 'status' | 'createdAt'>
+  ): DeviceChangeRequest {
+    const nowIso = new Date().toISOString();
+    const newReq: DeviceChangeRequest = {
+      ...req,
+      id: `dreq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      status: 'Pendente',
+      createdAt: nowIso,
+    };
+    state.deviceChangeRequests = [newReq, ...(state.deviceChangeRequests || [])];
+    setStored('deviceChangeRequests', state.deviceChangeRequests);
+    this.appendPontoAudit({
+      actorId: req.userId || req.colaboradorId,
+      actorName: req.colaboradorNome,
+      actorRole: state.currentUser?.role || 'colaborador',
+      action: 'dispositivo_troca_solicitada',
+      entityType: 'dispositivo',
+      entityId: newReq.id,
+      colaboradorId: req.colaboradorId,
+      colaboradorNome: req.colaboradorNome,
+      summary: `Solicitação de troca de dispositivo para "${req.newDeviceLabel}" [${req.newDeviceFingerprint}]. Motivo: ${req.reason}`,
+      ipAddress: req.ipAddress,
+    });
+    this.addNotification({
+      title: 'Solicitação de Troca de Dispositivo',
+      message: `${req.colaboradorNome} solicitou autorização para o dispositivo ${req.newDeviceLabel}.`,
+      type: 'warning',
+      link: '/ponto',
+    });
+    notify();
+    return newReq;
+  },
+
+  reviewDeviceChangeRequest(
+    requestId: string,
+    decision: 'Aprovado' | 'Recusado',
+    reviewerName: string,
+    reviewNotes?: string
+  ): DeviceChangeRequest | undefined {
+    const nowIso = new Date().toISOString();
+    let updatedReq: DeviceChangeRequest | undefined;
+    state.deviceChangeRequests = (state.deviceChangeRequests || []).map((r) => {
+      if (r.id !== requestId) return r;
+      updatedReq = {
+        ...r,
+        status: decision,
+        reviewedBy: reviewerName,
+        reviewedAt: nowIso,
+        reviewNotes,
+      };
+      return updatedReq;
+    });
+    if (!updatedReq) return undefined;
+    setStored('deviceChangeRequests', state.deviceChangeRequests);
+
+    if (decision === 'Aprovado') {
+      this.authorizeDeviceForColaborador({
+        colaboradorId: updatedReq.colaboradorId,
+        colaboradorNome: updatedReq.colaboradorNome,
+        userId: updatedReq.userId,
+        deviceFingerprint: updatedReq.newDeviceFingerprint,
+        deviceLabel: updatedReq.newDeviceLabel,
+        platform: updatedReq.platform,
+        userAgent: updatedReq.userAgent,
+        ipAddress: updatedReq.ipAddress,
+        authorizedBy: reviewerName,
+        revokePrevious: true,
+      });
+      this.appendPontoAudit({
+        actorId: state.currentUser?.id || reviewerName,
+        actorName: reviewerName,
+        actorRole: state.currentUser?.role || 'diretor',
+        action: 'dispositivo_troca_aprovada',
+        entityType: 'dispositivo',
+        entityId: updatedReq.id,
+        colaboradorId: updatedReq.colaboradorId,
+        colaboradorNome: updatedReq.colaboradorNome,
+        summary: `Troca de dispositivo aprovada por ${reviewerName}. Dispositivo anterior revogado.`,
+      });
+    } else {
+      notify();
+    }
+    return updatedReq;
+  },
+
+  logUnauthorizedDeviceAttempt(params: {
+    colaboradorId: string;
+    colaboradorNome: string;
+    userId?: string;
+    deviceFingerprint: string;
+    deviceLabel: string;
+    ipAddress?: string;
+    reason: string;
+  }) {
+    const today = new Date().toISOString().split('T')[0];
+    this.appendPontoAudit({
+      actorId: params.userId || params.colaboradorId,
+      actorName: params.colaboradorNome,
+      actorRole: state.currentUser?.role || 'colaborador',
+      action: 'dispositivo_bloqueado_tentativa',
+      entityType: 'dispositivo',
+      entityId: params.deviceFingerprint,
+      colaboradorId: params.colaboradorId,
+      colaboradorNome: params.colaboradorNome,
+      summary: `Tentativa de registro bloqueada em dispositivo não autorizado (${params.deviceLabel}): ${params.reason}`,
+      ipAddress: params.ipAddress,
+    });
+    const newOcc: PontoOccurrenceRecord = {
+      id: `occ-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      colaboradorId: params.colaboradorId,
+      colaboradorNome: params.colaboradorNome,
+      date: today,
+      type: 'dispositivo_nao_autorizado',
+      severity: 'critica',
+      minutesImpact: 0,
+      description: `Tentativa bloqueada no dispositivo ${params.deviceLabel}: ${params.reason}`,
+      status: 'Aberta',
+      isAbonada: false,
+      createdAt: new Date().toISOString(),
+      createdBy: 'Sistema (Controle de Dispositivos)',
+    };
+    state.pontoOccurrences = [newOcc, ...(state.pontoOccurrences || [])];
+    setStored('pontoOccurrences', state.pontoOccurrences);
+    notify();
+  },
+
+  iniciarPontoGeral(params: {
+    colaboradorId: string;
+    funcaoId?: string;
+    date?: string;
+    startTime?: string;
+    latitude?: number;
+    longitude?: number;
+    locationName?: string;
+    locationStatus?: PontoRecord['locationStatus'];
+    deviceFingerprint?: string;
+    deviceLabel?: string;
+    ipAddress?: string;
+    userAgent?: string;
+    notes?: string;
+    bypassDeviceCheck?: boolean;
+  }): { ok: boolean; error?: string; ponto?: PontoRecord; overlapAlert?: string } {
+    const colab = (state.colaboradores || []).find((c) => c.id === params.colaboradorId);
+    if (!colab) return { ok: false, error: 'Colaborador não encontrado no cadastro do GUIE.' };
+
+    const settings = getEffectivePontoSettings(state.schoolInfo);
+    const { pontoEnabled, functions } = resolveColaboradorFunctionsAndRules({
+      colaborador: colab,
+      cargosRH: state.cargosRH,
+      workSchedules: state.workSchedules,
+      settings,
+    });
+    if (!pontoEnabled) {
+      return { ok: false, error: 'Este perfil está configurado como dispensado de marcação de ponto.' };
+    }
+
+    const devCheck = validateAuthorizedDevice({
+      colaboradorId: colab.id,
+      deviceFingerprint: params.deviceFingerprint || 'unknown',
+      authorizedDevices: state.authorizedDevices || [],
+      requireAuthorizedDevice: !params.bypassDeviceCheck && settings.requireAuthorizedDevice,
+    });
+    if (!devCheck.authorized) {
+      this.logUnauthorizedDeviceAttempt({
+        colaboradorId: colab.id,
+        colaboradorNome: colab.name,
+        userId: colab.userProfileId,
+        deviceFingerprint: params.deviceFingerprint || 'unknown',
+        deviceLabel: params.deviceLabel || 'Dispositivo desconhecido',
+        ipAddress: params.ipAddress,
+        reason: devCheck.reason || 'Dispositivo não autorizado.',
+      });
+      return { ok: false, error: devCheck.reason || 'Dispositivo não autorizado.' };
+    }
+
+    const activeOpenSameColab = (state.pontos || []).find(
+      (p) =>
+        p.colaboradorId === colab.id &&
+        p.status === 'em_andamento' &&
+        (p.modality || (p.tipo === 'aula_turma' ? 'pedagogico' : 'geral')) === 'geral'
+    );
+    if (activeOpenSameColab) {
+      return {
+        ok: false,
+        error: `Já existe um turno em andamento para "${activeOpenSameColab.funcaoTitle || 'atividade atual'}" iniciado às ${activeOpenSameColab.startTime}. Encerre o turno atual ou realize correção formal para trocar de atividade.`,
+      };
+    }
+
+    const resolvedFn =
+      (params.funcaoId ? functions.find((f) => f.funcao.id === params.funcaoId) : undefined) || functions[0];
+    if (!resolvedFn) {
+      return { ok: false, error: 'Nenhuma função habilitada encontrada para este colaborador.' };
+    }
+
+    const now = new Date();
+    const date = params.date || now.toISOString().split('T')[0];
+    const startTime =
+      params.startTime ||
+      `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+    const ruleSnapshot = buildRuleSnapshot({
+      colaborador: colab,
+      resolvedFuncao: resolvedFn,
+    });
+
+    // Detectar atividade pedagógica/geral aberta ou concluída no mesmo horário
+    const sameDayRecords = (state.pontos || []).filter(
+      (p) => p.colaboradorId === colab.id && p.date === date
+    );
+    const openPedagogical = sameDayRecords.find((p) => p.status === 'em_andamento');
+    const overlapCheck = detectTimeOverlaps([
+      ...sameDayRecords,
+      {
+        id: '__candidate__',
+        colaboradorId: colab.id,
+        colaboradorNome: colab.name,
+        date,
+        tipo: 'escola_presencial',
+        startTime,
+        realEndTime: ruleSnapshot.plannedEndTime || startTime,
+        durationMinutes: 1,
+        status: 'em_andamento',
+        discountMinutes: 0,
+      },
+    ]);
+
+    const pontoId = `ponto-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const prevHash = (state.pontoAuditLogs || []).slice(-1)[0]?.entryHash || 'GENESIS_00000000';
+    const receiptCode = generateReceiptCode(pontoId, date, startTime);
+
+    const newPonto: PontoRecord = {
+      id: pontoId,
+      colaboradorId: colab.id,
+      colaboradorNome: colab.name,
+      userId: colab.userProfileId,
+      date,
+      modality: 'geral',
+      tipo: 'escola_presencial',
+      unitName: resolvedFn.funcao.unitName || colab.unitName || 'Unidade Principal',
+      startTime,
+      expectedEndTime: ruleSnapshot.plannedEndTime || '18:00',
+      durationMinutes: 0,
+      registeredMinutes: 0,
+      workedMinutes: 0,
+      computableMinutes: 0,
+      remunerableMinutes: 0,
+      expectedWorkloadMinutes: ruleSnapshot.expectedWorkloadMinutes,
+      status: 'em_andamento',
+      discountMinutes: 0,
+      latitude: params.latitude,
+      longitude: params.longitude,
+      locationName: params.locationName || 'Sede da Instituição',
+      locationStatus: params.locationStatus || 'Sem Localização',
+      funcaoId: resolvedFn.funcao.id,
+      funcaoTitle: resolvedFn.funcao.title,
+      scheduleId: ruleSnapshot.scheduleId,
+      deviceId: devCheck.device?.id || params.deviceFingerprint,
+      deviceLabel: devCheck.device?.deviceLabel || params.deviceLabel,
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+      overlapDetected: Boolean(openPedagogical) || overlapCheck.overlapDetected,
+      ruleSnapshot,
+      receiptCode,
+      previousRecordHash: prevHash,
+      notes: params.notes,
+      originalData: createImmutableOriginalSnapshot({
+        date,
+        startTime,
+        durationMinutes: 0,
+        funcaoId: resolvedFn.funcao.id,
+        funcaoTitle: resolvedFn.funcao.title,
+        deviceId: devCheck.device?.id || params.deviceFingerprint,
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+      }),
+    };
+
+    state.pontos = [newPonto, ...(state.pontos || [])];
+    setStored('pontos', state.pontos);
+
+    if (devCheck.device) {
+      state.authorizedDevices = (state.authorizedDevices || []).map((d) =>
+        d.id === devCheck.device!.id
+          ? { ...d, lastUsedAt: new Date().toISOString(), lastIp: params.ipAddress || d.lastIp }
+          : d
+      );
+      setStored('authorizedDevices', state.authorizedDevices);
+    }
+
+    let overlapAlert: string | undefined;
+    if (openPedagogical) {
+      overlapAlert = `Atenção: existe outra atividade em aberto (${openPedagogical.funcaoTitle || openPedagogical.className}) às ${openPedagogical.startTime}. Períodos simultâneos não serão somados em duplicidade.`;
+      const occ: PontoOccurrenceRecord = {
+        id: `occ-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        colaboradorId: colab.id,
+        colaboradorNome: colab.name,
+        pontoId: newPonto.id,
+        funcaoId: resolvedFn.funcao.id,
+        funcaoTitle: resolvedFn.funcao.title,
+        date,
+        type: 'sobreposicao_atividades',
+        severity: 'alerta',
+        minutesImpact: 0,
+        description: overlapAlert,
+        status: 'Aberta',
+        isAbonada: false,
+        createdAt: new Date().toISOString(),
+        createdBy: 'Sistema (Consolidação)',
+      };
+      state.pontoOccurrences = [occ, ...(state.pontoOccurrences || [])];
+      setStored('pontoOccurrences', state.pontoOccurrences);
+    }
+
+    this.appendPontoAudit({
+      actorId: colab.userProfileId || colab.id,
+      actorName: colab.name,
+      actorRole: resolvedFn.funcao.role,
+      action: 'ponto_entrada',
+      entityType: 'ponto',
+      entityId: newPonto.id,
+      colaboradorId: colab.id,
+      colaboradorNome: colab.name,
+      summary: `Entrada Ponto Geral na função "${resolvedFn.funcao.title}" (${ruleSnapshot.regime}) às ${startTime}. Comprovante ${receiptCode}.`,
+      deviceId: newPonto.deviceId,
+      ipAddress: params.ipAddress,
+      afterData: { date, startTime, funcaoId: resolvedFn.funcao.id, regime: ruleSnapshot.regime },
+    });
+
+    notify();
+    return { ok: true, ponto: newPonto, overlapAlert };
+  },
+
+  trocarFuncaoPontoComCorrecao(params: {
+    pontoId: string;
+    newFuncaoId: string;
+    reason: string;
+    actorName: string;
+  }): { ok: boolean; error?: string; ponto?: PontoRecord } {
+    if (!params.reason || params.reason.trim().length < 5) {
+      return { ok: false, error: 'Justificativa formal obrigatória (mínimo 5 caracteres) para trocar a função de um registro já iniciado.' };
+    }
+    const existing = [...(state.pontos || [])];
+    const idx = existing.findIndex((p) => p.id === params.pontoId);
+    if (idx < 0) return { ok: false, error: 'Registro de ponto não encontrado.' };
+
+    const target = existing[idx];
+    const colab = (state.colaboradores || []).find((c) => c.id === target.colaboradorId);
+    if (!colab) return { ok: false, error: 'Colaborador não encontrado.' };
+
+    const settings = getEffectivePontoSettings(state.schoolInfo);
+    const { functions } = resolveColaboradorFunctionsAndRules({
+      colaborador: colab,
+      cargosRH: state.cargosRH,
+      workSchedules: state.workSchedules,
+      settings,
+    });
+    const nextFn = functions.find((f) => f.funcao.id === params.newFuncaoId);
+    if (!nextFn) return { ok: false, error: 'A função informada não está habilitada para este colaborador.' };
+
+    const nextSnap = buildRuleSnapshot({ colaborador: colab, resolvedFuncao: nextFn });
+    const originalData = target.originalData || createImmutableOriginalSnapshot(target);
+    const updated: PontoRecord = {
+      ...target,
+      originalData,
+      funcaoId: nextFn.funcao.id,
+      funcaoTitle: nextFn.funcao.title,
+      scheduleId: nextSnap.scheduleId,
+      expectedWorkloadMinutes: nextSnap.expectedWorkloadMinutes,
+      ruleSnapshot: nextSnap,
+      adjustedBy: params.actorName,
+      adjustedAt: new Date().toISOString(),
+      adjustmentReason: params.reason.trim(),
+      status: target.status === 'em_andamento' ? 'em_andamento' : 'ajustado_gestor',
+      notes: `${target.notes ? target.notes + ' | ' : ''}Troca formal de função (${target.funcaoTitle} -> ${nextFn.funcao.title}): ${params.reason.trim()}`,
+    };
+    existing[idx] = updated;
+    state.pontos = existing;
+    setStored('pontos', existing);
+
+    const occ: PontoOccurrenceRecord = {
+      id: `occ-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      colaboradorId: colab.id,
+      colaboradorNome: colab.name,
+      pontoId: target.id,
+      funcaoId: nextFn.funcao.id,
+      funcaoTitle: nextFn.funcao.title,
+      date: target.date,
+      type: 'troca_funcao',
+      severity: 'info',
+      minutesImpact: 0,
+      description: `Troca formal de atividade: "${target.funcaoTitle || '-'}" -> "${nextFn.funcao.title}". Motivo: ${params.reason.trim()}`,
+      status: 'Resolvida',
+      isAbonada: true,
+      createdAt: new Date().toISOString(),
+      createdBy: params.actorName,
+    };
+    state.pontoOccurrences = [occ, ...(state.pontoOccurrences || [])];
+    setStored('pontoOccurrences', state.pontoOccurrences);
+
+    this.appendPontoAudit({
+      actorId: state.currentUser?.id || params.actorName,
+      actorName: params.actorName,
+      actorRole: state.currentUser?.role || 'diretor',
+      action: 'ponto_troca_funcao',
+      entityType: 'ponto',
+      entityId: target.id,
+      colaboradorId: colab.id,
+      colaboradorNome: colab.name,
+      summary: `Troca formal de função no ponto ${target.id}: "${target.funcaoTitle}" -> "${nextFn.funcao.title}".`,
+      beforeData: { funcaoId: target.funcaoId, funcaoTitle: target.funcaoTitle },
+      afterData: { funcaoId: nextFn.funcao.id, funcaoTitle: nextFn.funcao.title, reason: params.reason.trim() },
+    });
+
+    notify();
+    return { ok: true, ponto: updated };
+  },
+
+  generateRoomQrToken(roomId: string, options?: { rotateVersion?: boolean }): Room | undefined {
+    let updatedRoom: Room | undefined;
+    state.rooms = (state.rooms || []).map((r) => {
+      if (r.id !== roomId) return r;
+      const nextVersion = options?.rotateVersion ? (r.qrVersion || 1) + 1 : (r.qrVersion || 1);
+      const base: Room = {
+        ...r,
+        qrVersion: nextVersion,
+        qrToken: options?.rotateVersion ? undefined : r.qrToken,
+        qrEnabled: true,
+        active: r.active !== false,
+        qrUpdatedAt: new Date().toISOString(),
+      };
+      updatedRoom = ensureRoomQrToken(base);
+      return updatedRoom;
+    });
+    if (updatedRoom) {
+      setStored('rooms', state.rooms);
+      this.appendPontoAudit({
+        actorId: state.currentUser?.id || 'admin',
+        actorName: state.currentUser?.name || 'Administração',
+        actorRole: state.currentUser?.role || 'diretor',
+        action: 'qr_sala_gerado',
+        entityType: 'sala',
+        entityId: updatedRoom.id,
+        summary: `QR Code pedagógico gerado para a sala "${updatedRoom.name}" (v${updatedRoom.qrVersion}).`,
+        afterData: { roomId: updatedRoom.id, qrVersion: updatedRoom.qrVersion, qrToken: updatedRoom.qrToken },
+      });
+      notify();
+    }
+    return updatedRoom;
+  },
+
+  openPedagogicalClassWithQr(params: {
+    qrInput: string;
+    colaboradorId: string;
+    date?: string;
+    currentHHMM?: string;
+    classIdOverride?: string;
+    deviceFingerprint?: string;
+    deviceLabel?: string;
+    ipAddress?: string;
+    userAgent?: string;
+    latitude?: number;
+    longitude?: number;
+    locationName?: string;
+    qrNonce?: string;
+    bypassDeviceCheck?: boolean;
+  }): {
+    ok: boolean;
+    error?: string;
+    errorCode?: string;
+    ponto?: PontoRecord;
+    execution?: PedagogicalExecution;
+  } {
+    const colab = (state.colaboradores || []).find((c) => c.id === params.colaboradorId);
+    if (!colab) return { ok: false, error: 'Colaborador não localizado.' };
+
+    const settings = getEffectivePontoSettings(state.schoolInfo);
+    const devCheck = validateAuthorizedDevice({
+      colaboradorId: colab.id,
+      deviceFingerprint: params.deviceFingerprint || 'unknown',
+      authorizedDevices: state.authorizedDevices || [],
+      requireAuthorizedDevice: !params.bypassDeviceCheck && settings.requireAuthorizedDevice,
+    });
+    if (!devCheck.authorized) {
+      this.logUnauthorizedDeviceAttempt({
+        colaboradorId: colab.id,
+        colaboradorNome: colab.name,
+        userId: colab.userProfileId,
+        deviceFingerprint: params.deviceFingerprint || 'unknown',
+        deviceLabel: params.deviceLabel || 'Dispositivo desconhecido',
+        ipAddress: params.ipAddress,
+        reason: devCheck.reason || 'Dispositivo não autorizado.',
+      });
+      return { ok: false, error: devCheck.reason || 'Dispositivo não autorizado.', errorCode: 'DISPOSITIVO_NAO_AUTORIZADO' };
+    }
+
+    const now = new Date();
+    const date = params.date || now.toISOString().split('T')[0];
+    const currentHHMM =
+      params.currentHHMM ||
+      `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+    const qrRes = validatePedagogicalQrScan({
+      qrInput: params.qrInput,
+      colaborador: colab,
+      rooms: state.rooms || [],
+      classes: state.classes || [],
+      teachers: state.teachers || [],
+      substitutions: state.teacherSubstitutions || [],
+      existingPontos: state.pontos || [],
+      existingExecutions: state.pedagogicalExecutions || [],
+      workSchedules: state.workSchedules || [],
+      events: state.events || [],
+      date,
+      currentHHMM,
+      classIdOverride: params.classIdOverride,
+      settings,
+    });
+
+    if (!qrRes.allowed || !qrRes.room || !qrRes.classItem) {
+      this.appendPontoAudit({
+        actorId: colab.userProfileId || colab.id,
+        actorName: colab.name,
+        actorRole: colab.role,
+        action: 'qr_tentativa_invalida',
+        entityType: 'pedagogico',
+        entityId: qrRes.room?.id || 'qr-desconhecido',
+        colaboradorId: colab.id,
+        colaboradorNome: colab.name,
+        summary: `Leitura QR rejeitada (${qrRes.errorCode || 'ERRO'}): ${qrRes.reason}`,
+        deviceId: devCheck.device?.id || params.deviceFingerprint,
+        ipAddress: params.ipAddress,
+      });
+      return { ok: false, error: qrRes.reason || 'QR Code inválido para esta aula.', errorCode: qrRes.errorCode };
+    }
+
+    const resolvedFn = qrRes.funcaoForAula;
+    const ruleSnapshot = resolvedFn
+      ? buildRuleSnapshot({ colaborador: colab, resolvedFuncao: resolvedFn })
+      : undefined;
+
+    const pontoId = `ponto-ped-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const execId = `pedex-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+    const receiptCode = generateReceiptCode(pontoId, date, currentHHMM);
+
+    const newExecution: PedagogicalExecution = {
+      id: execId,
+      pontoId,
+      colaboradorId: colab.id,
+      colaboradorNome: colab.name,
+      funcaoId: resolvedFn?.funcao.id,
+      funcaoTitle: resolvedFn?.funcao.title || 'Professor(a)',
+      isSubstitute: qrRes.isSubstitute,
+      substitutionId: qrRes.substitution?.id,
+      expectedTeacherName: qrRes.classItem.teacherName,
+      unitName: qrRes.room.unitName || colab.unitName || 'Unidade Principal',
+      roomId: qrRes.room.id,
+      roomName: qrRes.room.name,
+      classId: qrRes.classItem.id,
+      className: qrRes.classItem.name,
+      courseName: qrRes.classItem.courseName,
+      date,
+      scheduledStartTime: qrRes.scheduledStartTime,
+      scheduledEndTime: qrRes.scheduledEndTime,
+      openedAt: currentHHMM,
+      durationMinutes: 0,
+      qrTokenUsed: qrRes.room.qrToken || params.qrInput,
+      qrNonce: params.qrNonce,
+      qrValidatedAt: nowIso,
+      deviceId: devCheck.device?.id || params.deviceFingerprint,
+      status: 'aberta',
+      createdAt: nowIso,
+    };
+
+    const newPonto: PontoRecord = {
+      id: pontoId,
+      colaboradorId: colab.id,
+      colaboradorNome: colab.name,
+      userId: colab.userProfileId,
+      date,
+      modality: 'pedagogico',
+      tipo: 'aula_turma',
+      classId: qrRes.classItem.id,
+      className: qrRes.classItem.name,
+      roomId: qrRes.room.id,
+      roomName: qrRes.room.name,
+      unitName: qrRes.room.unitName || colab.unitName || 'Unidade Principal',
+      startTime: currentHHMM,
+      expectedEndTime: qrRes.scheduledEndTime || currentHHMM,
+      durationMinutes: 0,
+      registeredMinutes: 0,
+      workedMinutes: 0,
+      computableMinutes: 0,
+      remunerableMinutes: 0,
+      expectedWorkloadMinutes: ruleSnapshot?.expectedWorkloadMinutes ?? 100,
+      status: 'em_andamento',
+      discountMinutes: 0,
+      latitude: params.latitude,
+      longitude: params.longitude,
+      locationName: `${qrRes.room.name}${qrRes.room.unitName ? ` • ${qrRes.room.unitName}` : ''}`,
+      locationStatus: params.latitude ? 'Escola Confirmada' : 'Escola Confirmada',
+      funcaoId: resolvedFn?.funcao.id,
+      funcaoTitle: resolvedFn?.funcao.title || 'Professor(a)',
+      scheduleId: ruleSnapshot?.scheduleId,
+      deviceId: devCheck.device?.id || params.deviceFingerprint,
+      deviceLabel: devCheck.device?.deviceLabel || params.deviceLabel,
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+      qrNonce: params.qrNonce,
+      qrValidatedAt: nowIso,
+      pedagogicalExecutionId: execId,
+      substitutionId: qrRes.substitution?.id,
+      ruleSnapshot,
+      receiptCode,
+      originalData: createImmutableOriginalSnapshot({
+        date,
+        startTime: currentHHMM,
+        durationMinutes: 0,
+        funcaoId: resolvedFn?.funcao.id,
+        funcaoTitle: resolvedFn?.funcao.title,
+        classId: qrRes.classItem.id,
+        className: qrRes.classItem.name,
+        roomId: qrRes.room.id,
+        roomName: qrRes.room.name,
+        deviceId: devCheck.device?.id || params.deviceFingerprint,
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+      }),
+      notes: qrRes.isSubstitute
+        ? `Aula em substituição (${qrRes.classItem.teacherName})`
+        : undefined,
+    };
+
+    state.pedagogicalExecutions = [newExecution, ...(state.pedagogicalExecutions || [])];
+    state.pontos = [newPonto, ...(state.pontos || [])];
+    setStored('pedagogicalExecutions', state.pedagogicalExecutions);
+    setStored('pontos', state.pontos);
+
+    this.appendPontoAudit({
+      actorId: colab.userProfileId || colab.id,
+      actorName: colab.name,
+      actorRole: resolvedFn?.funcao.role || colab.role,
+      action: 'ponto_pedagogico_abertura',
+      entityType: 'pedagogico',
+      entityId: execId,
+      colaboradorId: colab.id,
+      colaboradorNome: colab.name,
+      summary: `Abertura de aula via QR na ${qrRes.room.name} (${qrRes.classItem.name}) às ${currentHHMM}${qrRes.isSubstitute ? ' [SUBSTITUIÇÃO]' : ''}.`,
+      deviceId: newPonto.deviceId,
+      ipAddress: params.ipAddress,
+      afterData: { roomId: qrRes.room.id, classId: qrRes.classItem.id, openedAt: currentHHMM, isSubstitute: qrRes.isSubstitute },
+    });
+
+    notify();
+    return { ok: true, ponto: newPonto, execution: newExecution };
+  },
+
+  closePedagogicalClass(params: {
+    executionId: string;
+    closedAt?: string;
+    lessonTopic?: string;
+    activitiesPerformed?: string;
+    pedagogicalOccurrences?: string;
+    observations?: string;
+    presentStudentsCount?: number;
+    absentStudentsCount?: number;
+    syncToLessonLog?: boolean;
+  }): { ok: boolean; error?: string; execution?: PedagogicalExecution; ponto?: PontoRecord } {
+    const exec = (state.pedagogicalExecutions || []).find((e) => e.id === params.executionId);
+    if (!exec) return { ok: false, error: 'Execução pedagógica não encontrada.' };
+    if (exec.status === 'encerrada') {
+      return { ok: false, error: 'Esta aula já foi encerrada.' };
+    }
+
+    const settings = getEffectivePontoSettings(state.schoolInfo);
+    const reqCfg = settings.pedagogicalRequiredFields;
+    if (reqCfg.requireLessonSummary && !(params.lessonTopic || '').trim()) {
+      return { ok: false, error: 'Campo obrigatório: informe o conteúdo / tema ministrado na aula.' };
+    }
+    if (reqCfg.requireActivities && !(params.activitiesPerformed || '').trim()) {
+      return { ok: false, error: 'Campo obrigatório: descreva as atividades realizadas em sala.' };
+    }
+    if (reqCfg.requireStudentAttendance && params.presentStudentsCount === undefined) {
+      return { ok: false, error: 'Campo obrigatório: informe a quantidade de alunos presentes.' };
+    }
+    if (reqCfg.requireOccurrences && !(params.pedagogicalOccurrences || '').trim()) {
+      return { ok: false, error: 'Campo obrigatório: informe as ocorrências da aula (ou "Sem ocorrências").' };
+    }
+    if (reqCfg.requireObservations && !(params.observations || '').trim()) {
+      return { ok: false, error: 'Campo obrigatório: informe as observações pedagógicas.' };
+    }
+
+    const now = new Date();
+    const closedAt =
+      params.closedAt ||
+      `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+    const ponto = (state.pontos || []).find((p) => p.id === exec.pontoId);
+    const metrics = calculateRecordMetrics({
+      startTime: exec.openedAt,
+      realEndTime: closedAt,
+      ruleSnapshot: ponto?.ruleSnapshot,
+      modality: 'pedagogico',
+    });
+
+    const nowIso = new Date().toISOString();
+    let linkedLessonLogId = exec.linkedLessonLogId;
+    if (params.syncToLessonLog && (params.lessonTopic || '').trim()) {
+      const log = this.addLessonLog({
+        classId: exec.classId,
+        date: exec.date,
+        topic: (params.lessonTopic || '').trim(),
+        summary: (params.activitiesPerformed || params.observations || params.lessonTopic || '').trim(),
+        homework: '',
+        teacherName: exec.colaboradorNome,
+      });
+      linkedLessonLogId = log.id;
+    }
+
+    const updatedExec: PedagogicalExecution = {
+      ...exec,
+      closedAt,
+      durationMinutes: metrics.workedMinutes,
+      lessonTopic: params.lessonTopic?.trim() || exec.lessonTopic,
+      activitiesPerformed: params.activitiesPerformed?.trim() || exec.activitiesPerformed,
+      pedagogicalOccurrences: params.pedagogicalOccurrences?.trim() || exec.pedagogicalOccurrences,
+      observations: params.observations?.trim() || exec.observations,
+      presentStudentsCount: params.presentStudentsCount ?? exec.presentStudentsCount,
+      absentStudentsCount: params.absentStudentsCount ?? exec.absentStudentsCount,
+      linkedLessonLogId,
+      status: 'encerrada',
+      updatedAt: nowIso,
+    };
+
+    state.pedagogicalExecutions = (state.pedagogicalExecutions || []).map((e) =>
+      e.id === exec.id ? updatedExec : e
+    );
+    setStored('pedagogicalExecutions', state.pedagogicalExecutions);
+
+    let updatedPonto: PontoRecord | undefined;
+    if (ponto) {
+      updatedPonto = {
+        ...ponto,
+        realEndTime: closedAt,
+        durationMinutes: metrics.workedMinutes,
+        registeredMinutes: metrics.registeredMinutes,
+        workedMinutes: metrics.workedMinutes,
+        computableMinutes: metrics.computableMinutes,
+        remunerableMinutes: metrics.remunerableMinutes,
+        deficitMinutes: metrics.deficitMinutes,
+        surplusMinutes: metrics.surplusMinutes,
+        overtimeMinutes: metrics.surplusMinutes - metrics.deficitMinutes,
+        status: 'finalizado',
+        notes: params.lessonTopic ? `Aula: ${params.lessonTopic.trim()}` : ponto.notes,
+      };
+      state.pontos = (state.pontos || []).map((p) => (p.id === ponto.id ? updatedPonto! : p));
+      setStored('pontos', state.pontos);
+    }
+
+    this.appendPontoAudit({
+      actorId: exec.colaboradorId,
+      actorName: exec.colaboradorNome,
+      actorRole: 'professor',
+      action: 'ponto_pedagogico_fechamento',
+      entityType: 'pedagogico',
+      entityId: exec.id,
+      colaboradorId: exec.colaboradorId,
+      colaboradorNome: exec.colaboradorNome,
+      summary: `Encerramento de aula na ${exec.roomName} (${exec.className}) às ${closedAt} — duração ${metrics.workedMinutes} min.`,
+      afterData: { closedAt, durationMinutes: metrics.workedMinutes, lessonTopic: updatedExec.lessonTopic },
+    });
+
+    notify();
+    return { ok: true, execution: updatedExec, ponto: updatedPonto };
+  },
+
+  markForgottenClosingsPending(nowDate?: string, nowHHMM?: string): {
+    markedPontoIds: string[];
+    markedExecutionIds: string[];
+  } {
+    const now = new Date();
+    const refDate = nowDate || now.toISOString().split('T')[0];
+    const refTime =
+      nowHHMM ||
+      `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const settings = getEffectivePontoSettings(state.schoolInfo);
+
+    const { pendingPontoIds, pendingExecutionIds } = detectForgottenClosings({
+      pontos: state.pontos || [],
+      executions: state.pedagogicalExecutions || [],
+      nowDate: refDate,
+      nowHHMM: refTime,
+      graceMinutes: settings.unclosedLessonGraceMinutes,
+    });
+
+    const newlyCreatedOccs: PontoOccurrenceRecord[] = [];
+    const nowIso = now.toISOString();
+
+    if (pendingPontoIds.length > 0) {
+      state.pontos = (state.pontos || []).map((p) => {
+        if (!pendingPontoIds.includes(p.id)) return p;
+        // NUNCA inventar horário de saída: realEndTime permanece undefined e status muda para pendente_fechamento
+        const alreadyHasOcc = (state.pontoOccurrences || []).some(
+          (o) => o.pontoId === p.id && o.type === 'esquecimento_fechamento'
+        );
+        if (!alreadyHasOcc) {
+          newlyCreatedOccs.push({
+            id: `occ-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            colaboradorId: p.colaboradorId,
+            colaboradorNome: p.colaboradorNome,
+            pontoId: p.id,
+            pedagogicalExecutionId: p.pedagogicalExecutionId,
+            funcaoId: p.funcaoId,
+            funcaoTitle: p.funcaoTitle,
+            date: p.date,
+            type: 'esquecimento_fechamento',
+            severity: 'alerta',
+            minutesImpact: 0,
+            description: `Registro aberto em ${p.date} às ${p.startTime} sem marcação de saída/encerramento. Aguardando correção formal sem saída inventada.`,
+            status: 'Aberta',
+            isAbonada: false,
+            createdAt: nowIso,
+            createdBy: 'Sistema (Auditoria de Fechamento)',
+          });
+        }
+        return { ...p, status: 'pendente_fechamento' };
+      });
+      setStored('pontos', state.pontos);
+    }
+
+    if (pendingExecutionIds.length > 0) {
+      state.pedagogicalExecutions = (state.pedagogicalExecutions || []).map((ex) =>
+        pendingExecutionIds.includes(ex.id)
+          ? { ...ex, status: 'pendente_fechamento', updatedAt: nowIso }
+          : ex
+      );
+      setStored('pedagogicalExecutions', state.pedagogicalExecutions);
+    }
+
+    if (newlyCreatedOccs.length > 0) {
+      state.pontoOccurrences = [...newlyCreatedOccs, ...(state.pontoOccurrences || [])];
+      setStored('pontoOccurrences', state.pontoOccurrences);
+    }
+
+    if (pendingPontoIds.length > 0 || pendingExecutionIds.length > 0) {
+      notify();
+    }
+    return { markedPontoIds: pendingPontoIds, markedExecutionIds: pendingExecutionIds };
+  },
+
+  createTeacherSubstitution(
+    sub: Omit<TeacherSubstitution, 'id' | 'createdAt'>
+  ): TeacherSubstitution {
+    const newSub: TeacherSubstitution = {
+      ...sub,
+      id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    state.teacherSubstitutions = [newSub, ...(state.teacherSubstitutions || [])];
+    setStored('teacherSubstitutions', state.teacherSubstitutions);
+    this.appendPontoAudit({
+      actorId: state.currentUser?.id || sub.createdBy,
+      actorName: sub.createdBy,
+      actorRole: state.currentUser?.role || 'diretor',
+      action: 'substituicao_criada',
+      entityType: 'substituicao',
+      entityId: newSub.id,
+      colaboradorId: sub.substituteColaboradorId,
+      colaboradorNome: sub.substituteTeacherName,
+      summary: `Substituição (${sub.scope}) registrada para turma ${sub.className}: ${sub.originalTeacherName} -> ${sub.substituteTeacherName} (${sub.startDate} a ${sub.endDate}).`,
+      afterData: newSub,
+    });
+    notify();
+    return newSub;
+  },
+
+  reviewTeacherSubstitution(
+    subId: string,
+    decision: 'Aprovada' | 'Recusada' | 'Cancelada',
+    reviewerName: string,
+    notes?: string
+  ): TeacherSubstitution | undefined {
+    const nowIso = new Date().toISOString();
+    let updated: TeacherSubstitution | undefined;
+    state.teacherSubstitutions = (state.teacherSubstitutions || []).map((s) => {
+      if (s.id !== subId) return s;
+      updated = {
+        ...s,
+        status: decision,
+        approvedBy: reviewerName,
+        approvedAt: nowIso,
+        notes: notes !== undefined ? notes : s.notes,
+      };
+      return updated;
+    });
+    if (updated) {
+      setStored('teacherSubstitutions', state.teacherSubstitutions);
+      this.appendPontoAudit({
+        actorId: state.currentUser?.id || reviewerName,
+        actorName: reviewerName,
+        actorRole: state.currentUser?.role || 'diretor',
+        action: 'substituicao_aprovada',
+        entityType: 'substituicao',
+        entityId: subId,
+        colaboradorId: updated.substituteColaboradorId,
+        colaboradorNome: updated.substituteTeacherName,
+        summary: `Substituição da turma ${updated.className} marcada como ${decision} por ${reviewerName}.`,
+      });
+      notify();
+    }
+    return updated;
+  },
+
+  addPontoOccurrence(
+    occ: Omit<PontoOccurrenceRecord, 'id' | 'createdAt'>
+  ): PontoOccurrenceRecord {
+    const newOcc: PontoOccurrenceRecord = {
+      ...occ,
+      id: `occ-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    state.pontoOccurrences = [newOcc, ...(state.pontoOccurrences || [])];
+    setStored('pontoOccurrences', state.pontoOccurrences);
+    this.appendPontoAudit({
+      actorId: state.currentUser?.id || occ.createdBy,
+      actorName: occ.createdBy,
+      actorRole: state.currentUser?.role || 'sistema',
+      action: 'ocorrencia_gerada',
+      entityType: 'ocorrencia',
+      entityId: newOcc.id,
+      colaboradorId: occ.colaboradorId,
+      colaboradorNome: occ.colaboradorNome,
+      summary: `Ocorrência (${occ.type}) registrada em ${occ.date}: ${occ.description}`,
+    });
+    notify();
+    return newOcc;
+  },
+
+  justifyPontoOccurrence(
+    occId: string,
+    justification: string,
+    attachmentName?: string,
+    attachmentUrl?: string
+  ): PontoOccurrenceRecord | undefined {
+    let updated: PontoOccurrenceRecord | undefined;
+    state.pontoOccurrences = (state.pontoOccurrences || []).map((o) => {
+      if (o.id !== occId) return o;
+      updated = {
+        ...o,
+        justification,
+        attachmentName: attachmentName ?? o.attachmentName,
+        attachmentUrl: attachmentUrl ?? o.attachmentUrl,
+        status: 'Justificada',
+      };
+      return updated;
+    });
+    if (updated) {
+      setStored('pontoOccurrences', state.pontoOccurrences);
+      notify();
+    }
+    return updated;
+  },
+
+  reviewPontoOccurrence(
+    occId: string,
+    decision: 'Aprovada' | 'Recusada' | 'Resolvida',
+    reviewerName: string,
+    options?: { isAbonada?: boolean; reviewNotes?: string }
+  ): PontoOccurrenceRecord | undefined {
+    const nowIso = new Date().toISOString();
+    let updated: PontoOccurrenceRecord | undefined;
+    state.pontoOccurrences = (state.pontoOccurrences || []).map((o) => {
+      if (o.id !== occId) return o;
+      updated = {
+        ...o,
+        status: decision,
+        isAbonada: options?.isAbonada ?? (decision === 'Aprovada' ? true : o.isAbonada),
+        reviewedBy: reviewerName,
+        reviewedAt: nowIso,
+        reviewNotes: options?.reviewNotes,
+      };
+      return updated;
+    });
+    if (updated) {
+      setStored('pontoOccurrences', state.pontoOccurrences);
+      this.appendPontoAudit({
+        actorId: state.currentUser?.id || reviewerName,
+        actorName: reviewerName,
+        actorRole: state.currentUser?.role || 'diretor',
+        action: 'ocorrencia_revisada',
+        entityType: 'ocorrencia',
+        entityId: occId,
+        colaboradorId: updated.colaboradorId,
+        colaboradorNome: updated.colaboradorNome,
+        summary: `Ocorrência ${updated.type} revisada como ${decision}${updated.isAbonada ? ' (Abonada)' : ''} por ${reviewerName}.`,
+      });
+      notify();
+    }
+    return updated;
+  },
+
+  closeMonthlyPontoForColaborador(
+    referenceMonth: string,
+    colaboradorId: string,
+    closedBy: string,
+    notes?: string
+  ): MonthlyPontoClosing | undefined {
+    const colab = (state.colaboradores || []).find((c) => c.id === colaboradorId);
+    if (!colab) return undefined;
+    const settings = getEffectivePontoSettings(state.schoolInfo);
+    const computed = computeMonthlyApurationForColaborador({
+      referenceMonth,
+      colaborador: colab,
+      pontos: state.pontos || [],
+      executions: state.pedagogicalExecutions || [],
+      occurrences: state.pontoOccurrences || [],
+      workSchedules: state.workSchedules || [],
+      events: state.events || [],
+      settings,
+    });
+    const nowIso = new Date().toISOString();
+    const closing: MonthlyPontoClosing = {
+      ...computed,
+      status: 'fechado',
+      closedAt: nowIso,
+      closedBy,
+      notes,
+      closingHash: generateReceiptCode(computed.id, referenceMonth, String(computed.workedMinutes)),
+    };
+    const existing = state.monthlyPontoClosings || [];
+    const idx = existing.findIndex((c) => c.id === closing.id);
+    if (idx >= 0) existing[idx] = closing;
+    else existing.unshift(closing);
+    state.monthlyPontoClosings = [...existing];
+    setStored('monthlyPontoClosings', state.monthlyPontoClosings);
+
+    this.appendPontoAudit({
+      actorId: state.currentUser?.id || closedBy,
+      actorName: closedBy,
+      actorRole: state.currentUser?.role || 'diretor',
+      action: 'fechamento_mensal',
+      entityType: 'fechamento',
+      entityId: closing.id,
+      colaboradorId: colab.id,
+      colaboradorNome: colab.name,
+      summary: `Fechamento mensal ${referenceMonth} consolidado (${closing.regime}) por ${closedBy}. Hash: ${closing.closingHash}.`,
+      afterData: closing,
+    });
+    notify();
+    return closing;
+  },
 };
 
 let localHydrationPromise: Promise<void> | null = null;
@@ -7413,7 +8754,6 @@ if (typeof window !== 'undefined') {
       SchoolStore.patchRecordMediaUrl(target, fileUrl, downloadUrl, driveFileId),
   });
   initOfflineConnectivityWatcher();
-  void hydrateFromLocalFolderAndIndexedDB();
 }
 
 export function useSchoolStore() {
@@ -7714,6 +9054,47 @@ export function useSchoolStore() {
         discountMinutes?: number;
       }
     ) => SchoolStore.reviewPontoAdjustment(requestId, decision, reviewerName, options),
+    // Controle de Jornada e Execução Profissional
+    addWorkSchedule: (s: Omit<WorkSchedule, 'id' | 'version' | 'createdAt'>) => SchoolStore.addWorkSchedule(s),
+    updateWorkSchedule: (id: string, u: Partial<WorkSchedule>) => SchoolStore.updateWorkSchedule(id, u),
+    deleteWorkSchedule: (id: string) => SchoolStore.deleteWorkSchedule(id),
+    authorizeDeviceForColaborador: (p: Parameters<typeof SchoolStore.authorizeDeviceForColaborador>[0]) =>
+      SchoolStore.authorizeDeviceForColaborador(p),
+    revokeAuthorizedDevice: (id: string, by: string, reason?: string) =>
+      SchoolStore.revokeAuthorizedDevice(id, by, reason),
+    submitDeviceChangeRequest: (req: Omit<DeviceChangeRequest, 'id' | 'status' | 'createdAt'>) =>
+      SchoolStore.submitDeviceChangeRequest(req),
+    reviewDeviceChangeRequest: (id: string, decision: 'Aprovado' | 'Recusado', reviewer: string, notes?: string) =>
+      SchoolStore.reviewDeviceChangeRequest(id, decision, reviewer, notes),
+    iniciarPontoGeral: (p: Parameters<typeof SchoolStore.iniciarPontoGeral>[0]) => SchoolStore.iniciarPontoGeral(p),
+    trocarFuncaoPontoComCorrecao: (p: Parameters<typeof SchoolStore.trocarFuncaoPontoComCorrecao>[0]) =>
+      SchoolStore.trocarFuncaoPontoComCorrecao(p),
+    generateRoomQrToken: (roomId: string, opts?: { rotateVersion?: boolean }) =>
+      SchoolStore.generateRoomQrToken(roomId, opts),
+    openPedagogicalClassWithQr: (p: Parameters<typeof SchoolStore.openPedagogicalClassWithQr>[0]) =>
+      SchoolStore.openPedagogicalClassWithQr(p),
+    closePedagogicalClass: (p: Parameters<typeof SchoolStore.closePedagogicalClass>[0]) =>
+      SchoolStore.closePedagogicalClass(p),
+    markForgottenClosingsPending: (d?: string, t?: string) => SchoolStore.markForgottenClosingsPending(d, t),
+    createTeacherSubstitution: (s: Omit<TeacherSubstitution, 'id' | 'createdAt'>) =>
+      SchoolStore.createTeacherSubstitution(s),
+    reviewTeacherSubstitution: (
+      id: string,
+      decision: 'Aprovada' | 'Recusada' | 'Cancelada',
+      reviewer: string,
+      notes?: string
+    ) => SchoolStore.reviewTeacherSubstitution(id, decision, reviewer, notes),
+    addPontoOccurrence: (o: Omit<PontoOccurrenceRecord, 'id' | 'createdAt'>) => SchoolStore.addPontoOccurrence(o),
+    justifyPontoOccurrence: (id: string, j: string, name?: string, url?: string) =>
+      SchoolStore.justifyPontoOccurrence(id, j, name, url),
+    reviewPontoOccurrence: (
+      id: string,
+      decision: 'Aprovada' | 'Recusada' | 'Resolvida',
+      reviewer: string,
+      opts?: { isAbonada?: boolean; reviewNotes?: string }
+    ) => SchoolStore.reviewPontoOccurrence(id, decision, reviewer, opts),
+    closeMonthlyPontoForColaborador: (month: string, colabId: string, by: string, notes?: string) =>
+      SchoolStore.closeMonthlyPontoForColaborador(month, colabId, by, notes),
     cloudState: SchoolStore.getCloudState(),
     hydratePublicCatalog: () => SchoolStore.hydratePublicCatalog(),
     submitPublicPreEnrollment: (p: Omit<PreEnrollment, 'id' | 'createdAt' | 'status'>) =>

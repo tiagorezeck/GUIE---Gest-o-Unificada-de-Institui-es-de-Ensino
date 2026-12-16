@@ -193,12 +193,12 @@ export const Drawer: React.FC<Props> = ({
         },
         {
           id: 'ponto',
-          label: 'Ponto Eletrônico',
+          label: 'Controle de Jornada',
           route: '/ponto',
           icon: Fingerprint,
-          desc: 'Bater ponto GPS, pausas e biometria',
+          desc: 'Ponto geral, aulas via QR Code, escalas e apuração',
           roles: STAFF_ROLES,
-          meta: 'GPS',
+          meta: 'Jornada',
         },
         {
           id: 'rh',
@@ -272,6 +272,8 @@ export const Drawer: React.FC<Props> = ({
       pedagogico: 'professores',
       adm: 'adm',
       financeiro: 'financeiro',
+      rh: 'rh',
+      ponto: 'ponto',
       aluno: 'aluno',
       familia: 'familia',
     };

@@ -81,6 +81,7 @@ export interface DriveEngineConfig {
   webappUrl: string;
   apiToken?: string;
   autoSync: boolean;
+  manualOverride?: boolean;
   syncStatus?: 'connected' | 'syncing' | 'error' | 'disconnected';
   lastSyncTimestamp?: number;
   lastMessage?: string;
@@ -151,6 +152,10 @@ const CONFIG_KEY = 'guie_drive_engine_config_v2';
 const LEGACY_URL_KEY = 'sistema_escolar_apps_script_url';
 const SAVED_DRIVES_KEY = 'sistema_escolar_saved_drives_v1';
 const LAST_RUNTIME_ENV_URL_KEY = 'guie_last_runtime_env_url_v1';
+const DIRECT_PROXY_SAFE_CHARS = 1_800_000;
+const CHUNK_SLICE_CHARS = 1_500_000;
+
+let sessionManualOverrideUrl = '';
 
 let runtimeConfigState: RuntimeServerConfig = {
   webappUrl: normalizeGasUrl(GLOBAL_GAS_CONFIG.WEBAPP_URL),
@@ -262,29 +267,6 @@ export async function hydrateRuntimeConfig(): Promise<RuntimeServerConfig> {
         ? 'global'
         : 'none';
 
-      if (serverUrl && typeof localStorage !== 'undefined') {
-        try {
-          const prevRuntimeUrl = normalizeGasUrl(localStorage.getItem(LAST_RUNTIME_ENV_URL_KEY) || '');
-          localStorage.setItem(LAST_RUNTIME_ENV_URL_KEY, serverUrl);
-          if (prevRuntimeUrl && prevRuntimeUrl !== serverUrl) {
-            const rawSaved = localStorage.getItem(CONFIG_KEY);
-            const parsedSaved = rawSaved ? JSON.parse(rawSaved) : null;
-            const localSavedUrl = normalizeGasUrl(
-              parsedSaved?.webappUrl || localStorage.getItem(LEGACY_URL_KEY) || ''
-            );
-            // If Vercel's GAS_WEBAPP_URL was updated to a new database link and this browser was still on the old server URL, switch cleanly
-            if (!localSavedUrl || localSavedUrl === prevRuntimeUrl) {
-              saveDriveConfig({
-                webappUrl: serverUrl,
-                syncStatus: 'disconnected',
-              });
-            }
-          }
-        } catch {
-          // ignore localStorage errors
-        }
-      }
-
       runtimeConfigState = {
         webappUrl: serverUrl || normalizeGasUrl(GLOBAL_GAS_CONFIG.WEBAPP_URL),
         hasToken: Boolean(json.hasToken || GLOBAL_GAS_CONFIG.API_TOKEN),
@@ -292,7 +274,30 @@ export async function hydrateRuntimeConfig(): Promise<RuntimeServerConfig> {
         source: nextSource,
         hydrated: true,
       };
+
+      // Quando GAS_WEBAPP_URL estiver configurada no servidor (Vercel/env),
+      // limpa eventual URL antiga presa no localStorage para nunca bloquear o banco oficial.
+      if (serverUrl && nextSource === 'env' && typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(LAST_RUNTIME_ENV_URL_KEY, serverUrl);
+          if (!sessionManualOverrideUrl) {
+            const rawSaved = localStorage.getItem(CONFIG_KEY);
+            const parsedSaved = rawSaved ? JSON.parse(rawSaved) : {};
+            const cleaned = {
+              ...parsedSaved,
+              webappUrl: serverUrl,
+              manualOverride: false,
+            };
+            localStorage.setItem(CONFIG_KEY, JSON.stringify(cleaned));
+            localStorage.removeItem(LEGACY_URL_KEY);
+          }
+        } catch {
+          // ignore localStorage errors
+        }
+      }
+
       notifyRuntimeListeners();
+      notifyConfigListeners();
       return runtimeConfigState;
     }
   } catch {
@@ -304,17 +309,25 @@ export async function hydrateRuntimeConfig(): Promise<RuntimeServerConfig> {
 }
 
 export function getDriveConfig(): DriveEngineConfig {
+  const serverAuthoritativeUrl =
+    runtimeConfigState.source === 'env' && runtimeConfigState.webappUrl
+      ? normalizeGasUrl(runtimeConfigState.webappUrl)
+      : '';
+
   try {
     const saved = localStorage.getItem(CONFIG_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
       const legacyUrl = localStorage.getItem(LEGACY_URL_KEY) || '';
-      const effectiveUrl = normalizeGasUrl(parsed.webappUrl || legacyUrl || runtimeConfigState.webappUrl || '');
+      const effectiveUrl = sessionManualOverrideUrl
+        ? sessionManualOverrideUrl
+        : serverAuthoritativeUrl || normalizeGasUrl(parsed.webappUrl || legacyUrl || runtimeConfigState.webappUrl || '');
       return {
         webappUrl: effectiveUrl,
         apiToken: parsed.apiToken || GLOBAL_GAS_CONFIG.API_TOKEN || '',
         autoSync: parsed.autoSync !== undefined ? Boolean(parsed.autoSync) : GLOBAL_GAS_CONFIG.AUTO_SYNC,
-        syncStatus: parsed.syncStatus || (effectiveUrl ? 'disconnected' : 'disconnected'),
+        manualOverride: Boolean(sessionManualOverrideUrl),
+        syncStatus: parsed.syncStatus || 'disconnected',
         lastSyncTimestamp: parsed.lastSyncTimestamp,
         lastMessage: parsed.lastMessage,
         spreadsheetName: parsed.spreadsheetName,
@@ -330,7 +343,10 @@ export function getDriveConfig(): DriveEngineConfig {
     // ignore
   }
 
-  const legacyUrl = normalizeGasUrl(localStorage.getItem(LEGACY_URL_KEY) || runtimeConfigState.webappUrl || '');
+  const legacyUrl = sessionManualOverrideUrl
+    ? sessionManualOverrideUrl
+    : serverAuthoritativeUrl ||
+      normalizeGasUrl(localStorage.getItem(LEGACY_URL_KEY) || runtimeConfigState.webappUrl || '');
   return {
     webappUrl: legacyUrl,
     apiToken: GLOBAL_GAS_CONFIG.API_TOKEN || '',
@@ -340,6 +356,12 @@ export function getDriveConfig(): DriveEngineConfig {
 }
 
 export function getEffectiveDriveUrl(): string {
+  if (sessionManualOverrideUrl) {
+    return sessionManualOverrideUrl;
+  }
+  if (runtimeConfigState.source === 'env' && runtimeConfigState.webappUrl) {
+    return normalizeGasUrl(runtimeConfigState.webappUrl);
+  }
   const localCfg = getDriveConfig();
   return normalizeGasUrl(localCfg.webappUrl || runtimeConfigState.webappUrl || GLOBAL_GAS_CONFIG.WEBAPP_URL || '');
 }
@@ -359,10 +381,22 @@ export function saveDriveConfig(config: Partial<DriveEngineConfig>): DriveEngine
   const current = getDriveConfig();
   const nextUrl =
     config.webappUrl !== undefined ? normalizeGasUrl(config.webappUrl) : current.webappUrl;
+
+  if (config.webappUrl !== undefined) {
+    const serverEnvUrl =
+      runtimeConfigState.source === 'env' ? normalizeGasUrl(runtimeConfigState.webappUrl) : '';
+    if (!nextUrl || (serverEnvUrl && nextUrl === serverEnvUrl)) {
+      sessionManualOverrideUrl = '';
+    } else if (serverEnvUrl && nextUrl !== serverEnvUrl) {
+      sessionManualOverrideUrl = nextUrl;
+    }
+  }
+
   const updated: DriveEngineConfig = {
     ...current,
     ...config,
     webappUrl: nextUrl,
+    manualOverride: Boolean(sessionManualOverrideUrl),
   };
   try {
     localStorage.setItem(CONFIG_KEY, JSON.stringify(updated));
@@ -485,46 +519,213 @@ export const testDriveConnection = async (url?: string, token?: string) => {
   return res;
 };
 
-// 2. Sincronizar / Salvar no Google Drive e Sheets
+async function directGasPostFallback(
+  url: string,
+  action: string,
+  data: any,
+  token?: string
+): Promise<any> {
+  const check = validateGasUrlClient(url);
+  if (!check.valid) {
+    throw new Error(check.error || 'URL do Google Apps Script inválida.');
+  }
+  const response = await fetch(check.normalizedUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify({
+      action,
+      data,
+      ...(token ? { token } : {}),
+    }),
+  });
+  const text = await response.text();
+  let parsed: any;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`Resposta inesperada do Google Apps Script (${response.status}).`);
+  }
+  if (!response.ok || parsed?.status === 'error' || parsed?.status === 'unauthorized') {
+    throw new Error(parsed?.message || `Erro HTTP ${response.status} ao gravar direto no Apps Script.`);
+  }
+  return parsed;
+}
+
+// 2. Sincronizar / Salvar no Google Drive e Sheets (com envio automático em blocos acima de 1,8 MB)
 export const pushToGoogleDrive = async (
   url: string | undefined,
   dbData: any,
   token?: string,
   options?: { keepalive?: boolean }
 ) => {
-  const res = await executeDriveRequest({
-    targetUrl: url,
-    action: 'save',
-    data: dbData,
-    apiToken: token,
-    keepalive: options?.keepalive,
-  });
+  const effectiveUrl = normalizeGasUrl(url || getEffectiveDriveUrl());
+  const localCfg = getDriveConfig();
+  const effectiveToken = token !== undefined ? token : localCfg.apiToken;
+  const serialized = JSON.stringify(dbData || {});
+
+  let res: any;
+  if (serialized.length <= DIRECT_PROXY_SAFE_CHARS) {
+    res = await executeDriveRequest({
+      targetUrl: effectiveUrl,
+      action: 'save',
+      data: dbData,
+      apiToken: effectiveToken,
+      keepalive: options?.keepalive,
+    });
+  } else {
+    const totalChunks = Math.ceil(serialized.length / CHUNK_SLICE_CHARS);
+    const uploadId = `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    try {
+      for (let i = 0; i < totalChunks; i++) {
+        const chunk = serialized.slice(i * CHUNK_SLICE_CHARS, (i + 1) * CHUNK_SLICE_CHARS);
+        const chunkRes = await executeDriveRequest({
+          targetUrl: effectiveUrl,
+          action: 'save_chunk',
+          apiToken: effectiveToken,
+          extra: {
+            uploadId,
+            chunkIndex: i,
+            totalChunks,
+            chunk,
+          },
+        });
+        if (i === totalChunks - 1) {
+          res = chunkRes;
+        }
+      }
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      const isLegacyScript = /save_chunk/i.test(msg) && /desconhecida|unknown/i.test(msg);
+      if (isLegacyScript) {
+        const canDirectBypass = !runtimeConfigState.hasToken || Boolean(effectiveToken);
+        if (canDirectBypass) {
+          res = await directGasPostFallback(effectiveUrl, 'save', dbData, effectiveToken || undefined);
+        } else {
+          throw new Error(
+            'Seu banco passou de 1,8 MB e usa DRIVE_API_SECRET na Vercel. Atualize o código Code.gs no Google Apps Script para a versão v2.4-Cloud (em Configurações > Banco de Dados) para liberar envios ilimitados em blocos.'
+          );
+        }
+      } else {
+        throw err;
+      }
+    }
+  }
 
   saveDriveConfig({
     syncStatus: 'connected',
     lastSyncTimestamp: Date.now(),
-    lastMessage: res.message,
-    spreadsheetName: res.spreadsheetName,
-    spreadsheetUrl: res.spreadsheetUrl,
-    spreadsheetId: res.spreadsheetId,
-    exportXlsxUrl: res.exportXlsxUrl,
+    lastMessage: res?.message,
+    spreadsheetName: res?.spreadsheetName,
+    spreadsheetUrl: res?.spreadsheetUrl,
+    spreadsheetId: res?.spreadsheetId,
+    exportXlsxUrl: res?.exportXlsxUrl,
   });
 
   return res;
 };
 
-// 3. Puxar dados da Nuvem
+async function directGasGetFallback(
+  url: string,
+  token?: string,
+  nocache = true
+): Promise<any> {
+  const check = validateGasUrlClient(url);
+  if (!check.valid) {
+    throw new Error(check.error || 'URL do Google Apps Script inválida.');
+  }
+  const u = new URL(check.normalizedUrl);
+  u.searchParams.set('action', 'get');
+  if (nocache) u.searchParams.set('nocache', '1');
+  if (token) u.searchParams.set('token', token);
+  u.searchParams.set('t', String(Date.now()));
+  const response = await fetch(u.toString(), { method: 'GET', redirect: 'follow' });
+  const text = await response.text();
+  let parsed: any;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`Resposta inesperada ao ler direto do Apps Script (${response.status}).`);
+  }
+  if (!response.ok || parsed?.status === 'error' || parsed?.status === 'unauthorized') {
+    throw new Error(parsed?.message || `Erro HTTP ${response.status} ao ler direto do Apps Script.`);
+  }
+  return parsed;
+}
+
+// 3. Puxar dados da Nuvem (sempre direto do Drive por padrão e em blocos se > 2,2 MB)
 export const fetchFromGoogleDrive = async (
   url?: string,
   token?: string,
   options?: { nocache?: boolean }
 ) => {
-  const res = await executeDriveRequest({
-    targetUrl: url,
-    action: 'get',
-    apiToken: token,
-    nocache: Boolean(options?.nocache),
-  });
+  const effectiveUrl = normalizeGasUrl(url || getEffectiveDriveUrl());
+  const localCfg = getDriveConfig();
+  const effectiveToken = token !== undefined ? token : localCfg.apiToken;
+  const useNoCache = options?.nocache !== false;
+
+  const fetchOnce = async () => {
+    const first = await executeDriveRequest({
+      targetUrl: effectiveUrl,
+      action: 'get',
+      apiToken: effectiveToken,
+      nocache: useNoCache,
+    });
+
+    if (first?.status !== 'chunked') {
+      return first;
+    }
+
+    const totalChunks = Number(first.totalChunks || 1);
+    const chunkSize = Number(first.chunkSize || CHUNK_SLICE_CHARS);
+    const expectedRev = Number(first.rev || 0);
+    const parts: string[] = [String(first.chunk || '')];
+
+    for (let i = 1; i < totalChunks; i++) {
+      const partRes = await executeDriveRequest({
+        targetUrl: effectiveUrl,
+        action: 'get_chunk',
+        apiToken: effectiveToken,
+        nocache: true,
+        extra: {
+          chunkIndex: i,
+          chunkSize,
+        },
+      });
+      if (expectedRev > 0 && Number(partRes?.rev || 0) !== expectedRev) {
+        throw new Error('CHUNK_REV_CHANGED');
+      }
+      parts.push(String(partRes?.chunk || ''));
+    }
+
+    const parsedData = JSON.parse(parts.join('') || '{}');
+    return {
+      ...first,
+      status: 'success',
+      data: parsedData,
+    };
+  };
+
+  let res: any;
+  try {
+    res = await fetchOnce();
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (msg === 'CHUNK_REV_CHANGED') {
+      res = await fetchOnce();
+    } else if (/413|payload|too large|body exceeded/i.test(msg)) {
+      const canDirectBypass = !runtimeConfigState.hasToken || Boolean(effectiveToken);
+      if (canDirectBypass) {
+        res = await directGasGetFallback(effectiveUrl, effectiveToken || undefined, useNoCache);
+      } else {
+        throw new Error(
+          'Seu banco no Drive passou de 4,5 MB (limite da Vercel) e usa DRIVE_API_SECRET. Atualize o código Code.gs no Google Apps Script para v2.4-Cloud (Configurações > Banco de Dados) para baixar em blocos ilimitados.'
+        );
+      }
+    } else {
+      throw err;
+    }
+  }
 
   saveDriveConfig({
     syncStatus: 'connected',

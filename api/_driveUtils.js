@@ -161,13 +161,14 @@ export async function forwardToGoogleAppsScript(params) {
     'test',
     'get',
     'GET_DATABASE',
+    'get_chunk',
     'list_files',
     'get_file',
     'get_credentials',
     'get_guie_sign',
   ].includes(action);
 
-  const requestTimeoutMs = isGetAction ? 35000 : 60000;
+  const requestTimeoutMs = isGetAction ? 45000 : 60000;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
 
@@ -185,6 +186,12 @@ export async function forwardToGoogleAppsScript(params) {
       if (params.fileName) urlObj.searchParams.set('fileName', String(params.fileName));
       const folderParam = params.extraBody?.folder ?? params.extraBody?.category;
       if (folderParam) urlObj.searchParams.set('folder', String(folderParam));
+      if (params.extraBody?.chunkIndex !== undefined) {
+        urlObj.searchParams.set('chunkIndex', String(params.extraBody.chunkIndex));
+      }
+      if (params.extraBody?.chunkSize !== undefined) {
+        urlObj.searchParams.set('chunkSize', String(params.extraBody.chunkSize));
+      }
       if (params.nocache === true || params.nocache === '1' || params.nocache === 'true') {
         urlObj.searchParams.set('nocache', '1');
       }

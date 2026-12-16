@@ -1482,14 +1482,14 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-bold text-base text-white tracking-tight">
-                      Motor Google Drive & Sheets v2.3-Cloud
+                      Motor Google Drive & Sheets v2.4-Cloud
                     </h3>
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                      Híbrido em Tempo Real
+                      Direto Sem Limite 4,5 MB
                     </span>
                   </div>
                   <p className="text-xs text-slate-300 mt-1">
-                    Opera igual Supabase/Firebase usando apenas Google Drive (<code className="text-emerald-300">database_root.json</code>) + Cache em Blocos + Espelhamento completo de todas as tabelas no Google Sheets.
+                    Leitura e gravação diretas no Google Drive (<code className="text-emerald-300">database_root.json</code>) + Transferência em blocos sem trava de 4,5 MB + Espelhamento completo no Google Sheets.
                   </p>
                 </div>
               </div>
@@ -2905,10 +2905,10 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                 </div>
                 <div>
                   <h3 className="font-bold text-base text-slate-900">
-                    Código Completo do Google Apps Script (v2.3-Cloud)
+                    Código Completo do Google Apps Script (v2.4-Cloud)
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Pastas separadas (/Planilhas, /Checkpoints, /Backups, /Arquivos), Cache em blocos, Reset Total e Espelhamento no Sheets
+                    Leitura direta do Drive, Transferência em blocos (sem limite de 4,5 MB), Pastas separadas, Reset Total e Espelhamento no Sheets
                   </p>
                 </div>
               </div>
@@ -2941,7 +2941,7 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                   type="button"
                   onClick={() => {
                     navigator.clipboard.writeText(APPS_SCRIPT_SOURCE_CODE);
-                    showNotification('Código completo Code.gs (v2.3-Cloud) copiado para a área de transferência!', 'success');
+                    showNotification('Código completo Code.gs (v2.4-Cloud) copiado para a área de transferência!', 'success');
                   }}
                   className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs flex items-center gap-1.5"
                 >

@@ -7,6 +7,7 @@ import publicEnrollHandler from './_handlers/public-enroll.js';
 import runtimeConfigHandler from './_handlers/runtime-config.js';
 import serverConfigHandler from './_handlers/server-config.js';
 import aiAgentHandler from './_handlers/ai-agent.js';
+import pontoHandler from './_handlers/ponto.js';
 
 type RouteHandler = (req: any, res: any) => Promise<any> | any;
 
@@ -20,6 +21,7 @@ const ROUTE_MAP: Record<string, RouteHandler> = {
   'runtime-config': runtimeConfigHandler,
   'server-config': serverConfigHandler,
   'ai-agent': aiAgentHandler,
+  ponto: pontoHandler,
 };
 
 function resolveApiRoute(req: any): string {

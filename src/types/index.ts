@@ -232,6 +232,13 @@ export interface Room {
   name: string;
   capacity: number;
   equipment: string;
+  unitName?: string;
+  floor?: string;
+  qrToken?: string;
+  qrVersion?: number;
+  qrEnabled?: boolean;
+  qrUpdatedAt?: string;
+  active?: boolean;
 }
 
 export interface PreEnrollment {
@@ -944,6 +951,28 @@ export interface PontoGeofenceConfig {
   updatedBy?: string;
 }
 
+export interface PedagogicalRequiredFieldsConfig {
+  requireLessonSummary: boolean;
+  requireStudentAttendance: boolean;
+  requireActivities: boolean;
+  requireOccurrences: boolean;
+  requireObservations: boolean;
+}
+
+export interface PontoModuleSettings {
+  requireAuthorizedDevice: boolean;
+  requireGeoForGeneral: boolean;
+  requireGeoForPedagogical: boolean;
+  allowDynamicQrChallenge: boolean;
+  defaultEntryToleranceMinutes: number;
+  defaultExitToleranceMinutes: number;
+  classQrEarlyMinutes: number;
+  classQrLateMinutes: number;
+  unclosedLessonGraceMinutes: number;
+  pedagogicalRequiredFields: PedagogicalRequiredFieldsConfig;
+  units?: string[];
+}
+
 export interface SchoolInfo {
   name: string;
   cnpj: string;
@@ -957,6 +986,7 @@ export interface SchoolInfo {
   pedagogicalCoordinator: string;
   logoUrl?: string;
   pontoGeofence?: PontoGeofenceConfig;
+  pontoSettings?: PontoModuleSettings;
   enrollmentSeqPrefix?: string;
   enrollmentSeqNext?: number;
   enrollmentSeqPadding?: number;
@@ -1192,6 +1222,10 @@ export interface ColaboradorFuncao {
   commissionPercent?: number;
   closingBonusPerEnrollment?: number;
   expectedUnits?: number;
+  scheduleId?: string;
+  dailyWorkloadHours?: number;
+  weeklyHours?: number;
+  unitName?: string;
   notes?: string;
 }
 
@@ -1227,6 +1261,8 @@ export interface Colaborador {
   hourlyRate?: number;
   weeklyHours?: number;
   dailyWorkloadHours?: number;
+  defaultScheduleId?: string;
+  unitName?: string;
   hourBankMinutes?: number;
   hourBankUpdatedAt?: string;
   hourBankNotes?: string;
@@ -1243,28 +1279,95 @@ export interface Colaborador {
   notes?: string;
 }
 
+export type PontoModality = 'geral' | 'pedagogico';
+
+export type PontoRegimeIsolation =
+  | 'clt_mensalista'
+  | 'clt_horista'
+  | 'freelancer'
+  | 'pj_mensal'
+  | 'estagio'
+  | 'multi_funcao';
+
+export interface PontoRuleSnapshot {
+  version: number;
+  capturedAt: string;
+  colaboradorId: string;
+  funcaoId?: string;
+  funcaoTitle: string;
+  role: Colaborador['role'];
+  contractType: Colaborador['contractType'];
+  remunerationType: RemuneracaoTipo;
+  regime: PontoRegimeIsolation;
+  unitAmount: number;
+  scheduleId?: string;
+  scheduleName?: string;
+  scheduleType?: WorkSchedule['type'];
+  plannedStartTime?: string;
+  plannedEndTime?: string;
+  expectedWorkloadMinutes: number;
+  expectedBreakMinutes: number;
+  toleranceEntryMinutes: number;
+  toleranceExitMinutes: number;
+  allowAutoCompensation: boolean;
+  overtimePolicy: WorkSchedule['overtimePolicy'];
+}
+
+export interface PontoImmutableOriginal {
+  recordedAt: string;
+  date: string;
+  startTime: string;
+  realEndTime?: string;
+  lunchStart?: string;
+  lunchEnd?: string;
+  pausas?: PontoPausa[];
+  durationMinutes: number;
+  funcaoId?: string;
+  funcaoTitle?: string;
+  classId?: string;
+  className?: string;
+  roomId?: string;
+  roomName?: string;
+  deviceId?: string;
+  ipAddress?: string;
+  userAgent?: string;
+}
+
 export interface PontoRecord {
   id: string;
   colaboradorId: string;
   colaboradorNome: string;
+  userId?: string;
   date: string;
+  modality?: PontoModality;
   tipo: 'aula_turma' | 'manual' | 'escola_presencial';
   classId?: string;
   className?: string;
+  roomId?: string;
+  roomName?: string;
+  unitName?: string;
   startTime: string; // HH:mm
   lunchStart?: string; // HH:mm
   lunchEnd?: string; // HH:mm
   expectedEndTime?: string; // HH:mm
   realEndTime?: string; // HH:mm
   durationMinutes: number;
+  registeredMinutes?: number;
+  workedMinutes?: number;
+  computableMinutes?: number;
+  remunerableMinutes?: number;
   pauseDeductedMinutes?: number;
   expectedWorkloadMinutes?: number;
   overtimeMinutes?: number;
-  status: 'em_andamento' | 'finalizado' | 'ajustado_gestor';
+  deficitMinutes?: number;
+  surplusMinutes?: number;
+  status: 'em_andamento' | 'finalizado' | 'ajustado_gestor' | 'pendente_fechamento';
   discountMinutes: number;
   discountReason?: string;
   adjustedBy?: string;
   adjustedAt?: string;
+  adjustmentReason?: string;
+  correctionOfPontoId?: string;
   latitude?: number;
   longitude?: number;
   locationName?: string;
@@ -1272,6 +1375,23 @@ export interface PontoRecord {
   pausas?: PontoPausa[];
   funcaoId?: string;
   funcaoTitle?: string;
+  scheduleId?: string;
+  deviceId?: string;
+  deviceLabel?: string;
+  ipAddress?: string;
+  userAgent?: string;
+  qrNonce?: string;
+  qrValidatedAt?: string;
+  pedagogicalExecutionId?: string;
+  substitutionId?: string;
+  overlapDetected?: boolean;
+  overlapMinutes?: number;
+  overlapWithPontoIds?: string[];
+  ruleSnapshot?: PontoRuleSnapshot;
+  originalData?: PontoImmutableOriginal;
+  receiptCode?: string;
+  recordHash?: string;
+  previousRecordHash?: string;
   notes?: string;
 }
 
@@ -1370,3 +1490,307 @@ export interface RbacConfig {
   updatedAt?: string;
   updatedBy?: string;
 }
+
+// =========================================================================
+// MÓDULO CONTROLE DE JORNADA E EXECUÇÃO PROFISSIONAL — TIPOS COMPLEMENTARES
+// =========================================================================
+
+export type WorkScheduleType =
+  | '5x2'
+  | '6x1'
+  | 'personalizada'
+  | 'fixa'
+  | 'variavel'
+  | 'por_aula'
+  | 'por_contrato';
+
+export type OvertimePolicy = 'banco_horas' | 'hora_extra_autorizada' | 'somente_registro' | 'nao_aplicavel';
+
+export interface WorkSchedule {
+  id: string;
+  name: string;
+  type: WorkScheduleType;
+  description?: string;
+  unitName?: string;
+  role?: Colaborador['role'];
+  contractType?: Colaborador['contractType'];
+  weekDays: number[]; // 0 = Dom .. 6 = Sáb
+  entryTime: string; // HH:mm
+  exitTime: string; // HH:mm
+  breakStartTime?: string;
+  breakEndTime?: string;
+  expectedBreakMinutes: number;
+  dailyWorkloadMinutes: number;
+  weeklyWorkloadMinutes?: number;
+  toleranceEntryMinutes: number;
+  toleranceExitMinutes: number;
+  allowAutoCompensation: boolean;
+  overtimePolicy: OvertimePolicy;
+  holidayBehavior: 'folga_remunerada' | 'extra_se_trabalhado' | 'aula_suspensa';
+  active: boolean;
+  version: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type DevicePlatform = 'android' | 'ios' | 'windows' | 'macos' | 'linux' | 'web';
+
+export interface AuthorizedDevice {
+  id: string;
+  colaboradorId: string;
+  colaboradorNome: string;
+  userId?: string;
+  deviceFingerprint: string;
+  deviceLabel: string;
+  platform: DevicePlatform;
+  browser?: string;
+  userAgent?: string;
+  lastIp?: string;
+  status: 'ativo' | 'revogado' | 'bloqueado' | 'pendente_aprovacao';
+  authorizedAt: string;
+  authorizedBy: string;
+  lastUsedAt?: string;
+  revokedAt?: string;
+  revokedBy?: string;
+  revokeReason?: string;
+  bindingHash?: string;
+}
+
+export interface DeviceChangeRequest {
+  id: string;
+  colaboradorId: string;
+  colaboradorNome: string;
+  userId?: string;
+  oldDeviceId?: string;
+  oldDeviceLabel?: string;
+  newDeviceFingerprint: string;
+  newDeviceLabel: string;
+  platform: DevicePlatform;
+  userAgent?: string;
+  ipAddress?: string;
+  reason: string;
+  status: 'Pendente' | 'Aprovado' | 'Recusado';
+  createdAt: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNotes?: string;
+}
+
+export type TeacherSubstitutionScope = 'aula_unica' | 'diaria' | 'temporaria' | 'permanente';
+
+export interface TeacherSubstitution {
+  id: string;
+  scope: TeacherSubstitutionScope;
+  classId: string;
+  className: string;
+  roomId?: string;
+  roomName?: string;
+  originalTeacherId?: string;
+  originalColaboradorId?: string;
+  originalTeacherName: string;
+  substituteTeacherId?: string;
+  substituteColaboradorId: string;
+  substituteTeacherName: string;
+  substituteFuncaoId?: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  startTime?: string; // HH:mm
+  endTime?: string; // HH:mm
+  reason: string;
+  status: 'Pendente' | 'Aprovada' | 'Recusada' | 'Concluida' | 'Cancelada';
+  createdBy: string;
+  createdAt: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  notes?: string;
+}
+
+export type PedagogicalExecutionStatus =
+  | 'aberta'
+  | 'encerrada'
+  | 'pendente_fechamento'
+  | 'ajustada';
+
+export interface PedagogicalExecution {
+  id: string;
+  pontoId: string;
+  colaboradorId: string;
+  colaboradorNome: string;
+  funcaoId?: string;
+  funcaoTitle?: string;
+  isSubstitute: boolean;
+  substitutionId?: string;
+  expectedTeacherName?: string;
+  unitName?: string;
+  roomId: string;
+  roomName: string;
+  classId: string;
+  className: string;
+  courseName?: string;
+  date: string; // YYYY-MM-DD
+  scheduledStartTime?: string;
+  scheduledEndTime?: string;
+  openedAt: string; // HH:mm
+  closedAt?: string; // HH:mm
+  durationMinutes: number;
+  qrTokenUsed: string;
+  qrNonce?: string;
+  qrValidatedAt: string;
+  deviceId?: string;
+  presentStudentsCount?: number;
+  absentStudentsCount?: number;
+  lessonTopic?: string;
+  activitiesPerformed?: string;
+  pedagogicalOccurrences?: string;
+  observations?: string;
+  linkedLessonLogId?: string;
+  status: PedagogicalExecutionStatus;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type PontoOccurrenceType =
+  | 'atraso'
+  | 'saida_antecipada'
+  | 'falta_injustificada'
+  | 'falta_justificada'
+  | 'intervalo_incompleto'
+  | 'excedente_nao_autorizado'
+  | 'hora_extra'
+  | 'esquecimento_fechamento'
+  | 'sobreposicao_atividades'
+  | 'dispositivo_nao_autorizado'
+  | 'troca_funcao'
+  | 'aula_sem_abertura'
+  | 'qr_invalido';
+
+export interface PontoOccurrenceRecord {
+  id: string;
+  colaboradorId: string;
+  colaboradorNome: string;
+  pontoId?: string;
+  pedagogicalExecutionId?: string;
+  funcaoId?: string;
+  funcaoTitle?: string;
+  date: string;
+  type: PontoOccurrenceType;
+  severity: 'info' | 'alerta' | 'critica';
+  minutesImpact: number;
+  description: string;
+  justification?: string;
+  attachmentName?: string;
+  attachmentUrl?: string;
+  status: 'Aberta' | 'Justificada' | 'Aprovada' | 'Recusada' | 'Resolvida';
+  isAbonada: boolean;
+  createdAt: string;
+  createdBy: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNotes?: string;
+}
+
+export interface PontoAuditEntry {
+  id: string;
+  sequence: number;
+  timestamp: string;
+  actorId: string;
+  actorName: string;
+  actorRole: string;
+  action:
+    | 'ponto_entrada'
+    | 'ponto_pausa_inicio'
+    | 'ponto_pausa_fim'
+    | 'ponto_saida'
+    | 'ponto_pedagogico_abertura'
+    | 'ponto_pedagogico_fechamento'
+    | 'ponto_ajuste_manual'
+    | 'ponto_troca_funcao'
+    | 'dispositivo_autorizado'
+    | 'dispositivo_bloqueado_tentativa'
+    | 'dispositivo_troca_solicitada'
+    | 'dispositivo_troca_aprovada'
+    | 'dispositivo_revogado'
+    | 'substituicao_criada'
+    | 'substituicao_aprovada'
+    | 'ocorrencia_gerada'
+    | 'ocorrencia_revisada'
+    | 'escala_alterada'
+    | 'fechamento_mensal'
+    | 'qr_sala_gerado'
+    | 'qr_tentativa_invalida';
+  entityType:
+    | 'ponto'
+    | 'pedagogico'
+    | 'dispositivo'
+    | 'substituicao'
+    | 'ocorrencia'
+    | 'escala'
+    | 'fechamento'
+    | 'sala';
+  entityId: string;
+  colaboradorId?: string;
+  colaboradorNome?: string;
+  summary: string;
+  beforeData?: unknown;
+  afterData?: unknown;
+  deviceId?: string;
+  ipAddress?: string;
+  previousHash: string;
+  entryHash: string;
+}
+
+export interface MonthlyPontoClosing {
+  id: string;
+  referenceMonth: string; // YYYY-MM
+  colaboradorId: string;
+  colaboradorNome: string;
+  regime: PontoRegimeIsolation;
+  registeredMinutes: number;
+  workedMinutes: number;
+  computableMinutes: number;
+  remunerableMinutes: number;
+  deficitMinutes: number;
+  surplusMinutes: number;
+  authorizedOvertimeMinutes: number;
+  pedagogicalClassesCount: number;
+  estimatedAmount: number;
+  occurrencesCount: number;
+  pendingCount: number;
+  status: 'aberto' | 'fechado';
+  closedAt?: string;
+  closedBy?: string;
+  closingHash?: string;
+  notes?: string;
+}
+
+export interface DayConsolidationResult {
+  date: string;
+  colaboradorId: string;
+  recordsCount: number;
+  overlapDetected: boolean;
+  overlapMinutes: number;
+  overlapPairs: Array<{ pontoAId: string; pontoBId: string; minutes: number; startHHMM: string; endHHMM: string }>;
+  totalRegisteredMinutes: number;
+  totalPauseMinutes: number;
+  totalWorkedMinutes: number; // Deduplicated real elapsed time worked on day
+  totalComputableMinutes: number;
+  totalRemunerableMinutes: number;
+  totalDeficitMinutes: number;
+  totalSurplusMinutes: number;
+  perFunction: Array<{
+    funcaoId: string;
+    funcaoTitle: string;
+    role: Colaborador['role'];
+    contractType: Colaborador['contractType'];
+    remunerationType: RemuneracaoTipo;
+    regime: PontoRegimeIsolation;
+    registeredMinutes: number;
+    workedMinutes: number;
+    computableMinutes: number;
+    remunerableMinutes: number;
+    deficitMinutes: number;
+    surplusMinutes: number;
+    estimatedValue: number;
+  }>;
+}
+

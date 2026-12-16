@@ -33,7 +33,7 @@ import { WhatsAppNotificationModal } from './components/shared/WhatsAppNotificat
 import { FinanceiroPage } from './components/financeiro/FinanceiroPage';
 import { Configuracoes } from './components/configuracoes/Configuracoes';
 import { ColaboradoresRH } from './components/rh/ColaboradoresRH';
-import { PontoEletronicoPortal } from './components/rh/PontoEletronicoPortal';
+import { ControleJornadaWorkspace } from './components/ponto/ControleJornadaWorkspace';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 import { FirstOpenInstallModal } from './components/pwa/FirstOpenInstallModal';
 import { AuthPortal } from './components/auth/AuthPortal';
@@ -42,7 +42,7 @@ import {
   DatabaseInstallerModal,
   OnboardingStep,
 } from './components/auth/DatabaseInstallerModal';
-import { CloudUpload, Database, FileSpreadsheet, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, CloudUpload, Database, FileSpreadsheet, RefreshCw, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { exportSnapshotToExcel } from './utils/sheetsTemplateExport';
 import {
@@ -253,6 +253,8 @@ export default function App() {
       '/professores': 'professores',
       '/adm': 'adm',
       '/financeiro': 'financeiro',
+      '/rh': 'rh',
+      '/ponto': 'ponto',
       '/aluno': 'aluno',
       '/familia': 'familia',
     };
@@ -1013,6 +1015,51 @@ export default function App() {
 
         <OfflineIndicator />
 
+        {!store.isDemoMode && store.cloudState.lastError && (
+          <div className="no-print bg-rose-50 border-b border-rose-200 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-950">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span className="font-medium truncate">
+                <strong>Erro ao acessar banco de dados direto na nuvem:</strong> {store.cloudState.lastError}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={store.cloudState.syncing}
+                onClick={() => {
+                  store
+                    .pullFromCloud(true)
+                    .then((res) => {
+                      toast.success(
+                        `Dados carregados direto do banco (${res?.appliedCount || 0} coleções)!`
+                      );
+                    })
+                    .catch((err: any) => {
+                      toast.error(err?.message || 'Falha ao puxar dados do motor.');
+                    });
+                }}
+                className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold inline-flex items-center gap-1.5 transition disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${store.cloudState.syncing ? 'animate-spin' : ''}`} />
+                <span>Tentar Puxar Agora</span>
+              </button>
+              {getEffectiveAllowedRoutes(store.currentUser.role).includes('/configuracoes') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfigInitialTab('dados');
+                    navigate('/configuracoes');
+                  }}
+                  className="px-3 py-1 rounded-lg bg-white border border-rose-300 hover:bg-rose-100 text-rose-800 font-bold transition"
+                >
+                  Configurações
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {isSimulatingOtherRole && (
           <div className="no-print bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
             <span className="font-medium">
@@ -1418,13 +1465,26 @@ export default function App() {
         )}
 
         {currentRoute === '/ponto' && (
-          <PontoEletronicoPortal
+          <ControleJornadaWorkspace
             currentUser={store.currentUser}
             colaboradores={store.colaboradores}
+            cargosRH={store.cargosRH}
             pontos={store.pontos}
             pontoAdjustments={store.pontoAdjustments}
             employeeDocuments={store.rhDocuments || []}
+            rooms={store.rooms}
+            classes={store.classes}
+            teachers={store.teachers}
+            events={store.events}
             schoolInfo={store.schoolInfo}
+            workSchedules={store.workSchedules || []}
+            authorizedDevices={store.authorizedDevices || []}
+            deviceChangeRequests={store.deviceChangeRequests || []}
+            teacherSubstitutions={store.teacherSubstitutions || []}
+            pedagogicalExecutions={store.pedagogicalExecutions || []}
+            pontoOccurrences={store.pontoOccurrences || []}
+            pontoAuditLogs={store.pontoAuditLogs || []}
+            monthlyPontoClosings={store.monthlyPontoClosings || []}
             onRegistrarPonto={(p) => store.registrarPontoManual(p)}
             onFecharPonto={(pId, end, notes) => store.fecharPontoColaborador(pId, end, notes)}
             onIniciarPausa={(pId, tipo, mot) => store.iniciarPausaPonto(pId, tipo, mot)}
@@ -1440,6 +1500,38 @@ export default function App() {
               )
                 ? () => navigate('/rh')
                 : undefined
+            }
+            onIniciarPontoGeral={(p) => store.iniciarPontoGeral(p)}
+            onTrocarFuncaoPontoComCorrecao={(p) => store.trocarFuncaoPontoComCorrecao(p)}
+            onGenerateRoomQrToken={(rId, opts) => store.generateRoomQrToken(rId, opts)}
+            onOpenPedagogicalClassWithQr={(p) => store.openPedagogicalClassWithQr(p)}
+            onClosePedagogicalClass={(p) => store.closePedagogicalClass(p)}
+            onMarkForgottenClosingsPending={() => store.markForgottenClosingsPending()}
+            onAddWorkSchedule={(s) => store.addWorkSchedule(s)}
+            onUpdateWorkSchedule={(id, u) => store.updateWorkSchedule(id, u)}
+            onDeleteWorkSchedule={(id) => store.deleteWorkSchedule(id)}
+            onUpdateColaborador={(id, u) => store.updateColaborador(id, u)}
+            onUpdateSchoolInfo={(info) => store.updateSchoolInfo(info)}
+            onAuthorizeDevice={(p) => store.authorizeDeviceForColaborador(p)}
+            onRevokeDevice={(id, by, reason) => store.revokeAuthorizedDevice(id, by, reason)}
+            onSubmitDeviceChangeRequest={(req) => store.submitDeviceChangeRequest(req)}
+            onReviewDeviceChangeRequest={(id, dec, rev, notes) =>
+              store.reviewDeviceChangeRequest(id, dec, rev, notes)
+            }
+            onCreateTeacherSubstitution={(sub) => store.createTeacherSubstitution(sub)}
+            onReviewTeacherSubstitution={(id, dec, rev, notes) =>
+              store.reviewTeacherSubstitution(id, dec, rev, notes)
+            }
+            onReviewPontoAdjustment={(reqId, dec, rev, opts) =>
+              store.reviewPontoAdjustment(reqId, dec, rev, opts)
+            }
+            onAddPontoOccurrence={(occ) => store.addPontoOccurrence(occ)}
+            onJustifyPontoOccurrence={(id, j) => store.justifyPontoOccurrence(id, j)}
+            onReviewPontoOccurrence={(id, dec, rev, opts) =>
+              store.reviewPontoOccurrence(id, dec, rev, opts)
+            }
+            onCloseMonthlyPonto={(m, cId, by, notes) =>
+              store.closeMonthlyPontoForColaborador(m, cId, by, notes)
             }
           />
         )}
