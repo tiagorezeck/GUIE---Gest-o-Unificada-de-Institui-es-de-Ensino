@@ -71,6 +71,33 @@ export function getSessionSigningKey() {
   );
 }
 
+function getAllCandidateSigningKeys() {
+  const keys = [];
+  const push = (k) => {
+    const s = String(k || '').trim();
+    if (s && !keys.includes(s)) keys.push(s);
+  };
+  push(process.env.SESSION_SECRET);
+  push(process.env.DRIVE_API_SECRET);
+  push(g.__learnupAuthSecret);
+  for (const filePath of SECRET_FILE_CANDIDATES) {
+    push(readSecretFromFiles([filePath]));
+  }
+  if (keys.length === 0) {
+    push(getSessionSigningKey());
+  }
+  return keys;
+}
+
+export function resolveTargetUrlFromRequest(req, explicitCandidate) {
+  const fromHeader = req?.headers?.['x-guie-target-url'];
+  const headerUrl = Array.isArray(fromHeader) ? fromHeader[0] : fromHeader;
+  const candidate = String(explicitCandidate || headerUrl || '').trim();
+  if (!candidate) return undefined;
+  const check = validateGasUrl(candidate);
+  return check.valid ? check.normalizedUrl : undefined;
+}
+
 /**
  * Garante em ambientes serverless (Vercel/Cloud Run) sem SESSION_SECRET configurado
  * que todos os workers/instâncias compartilhem a mesma chave de assinatura via store privado do servidor.
@@ -80,31 +107,39 @@ export async function ensurePersistentSessionSigningKey(candidateTargetUrl) {
   if (envKey) return envKey;
 
   const effective = resolveEffectiveServerConfig();
-  let driveUrl = effective.webappUrl || '';
-  if (!driveUrl && candidateTargetUrl) {
+  let driveUrl = '';
+  if (candidateTargetUrl) {
     const check = validateGasUrl(String(candidateTargetUrl));
     if (check.valid) driveUrl = check.normalizedUrl;
+  }
+  if (!driveUrl) {
+    driveUrl = effective.webappUrl || '';
   }
 
   if (!driveUrl) {
     return getSessionSigningKey();
   }
 
-  if (g.__learnupAuthSecret && g.__learnupAuthSecretSyncedUrl === driveUrl) {
+  if (
+    g.__learnupAuthSecret &&
+    g.__learnupAuthSecretSyncedUrl === driveUrl &&
+    g.__learnupAuthSecretCloudSynced === true
+  ) {
     return String(g.__learnupAuthSecret);
   }
 
-  // Se já existe em disco permanente (.data) E já há segredo em memória, evita roundtrip desnecessário
+  // Se já existe em disco permanente (.data) E já confirmou sync para essa URL, evita roundtrip
   const diskSecret = readSecretFromFiles([PERSISTENT_DISK_SECRET_FILE]);
-  if (diskSecret && g.__learnupAuthSecretSyncedUrl) {
+  if (diskSecret && g.__learnupAuthSecretSyncedUrl === driveUrl && g.__learnupAuthSecretCloudSynced) {
     g.__learnupAuthSecret = diskSecret;
     return diskSecret;
   }
 
   const now = Date.now();
   if (
+    g.__learnupAuthSecretSyncedUrl === driveUrl &&
     g.__learnupAuthSecretLastCloudAttempt &&
-    now - Number(g.__learnupAuthSecretLastCloudAttempt) < 60000 &&
+    now - Number(g.__learnupAuthSecretLastCloudAttempt) < 10000 &&
     g.__learnupAuthSecret
   ) {
     return String(g.__learnupAuthSecret);
@@ -134,6 +169,7 @@ export async function ensurePersistentSessionSigningKey(candidateTargetUrl) {
         if (cloudSecret.length >= 32) {
           g.__learnupAuthSecret = cloudSecret;
           g.__learnupAuthSecretSyncedUrl = driveUrl;
+          g.__learnupAuthSecretCloudSynced = true;
           writeSecretToFiles(cloudSecret);
           return cloudSecret;
         }
@@ -147,11 +183,12 @@ export async function ensurePersistentSessionSigningKey(candidateTargetUrl) {
         }).catch(() => {});
         g.__learnupAuthSecret = localKey;
         g.__learnupAuthSecretSyncedUrl = driveUrl;
+        g.__learnupAuthSecretCloudSynced = true;
         writeSecretToFiles(localKey);
         return localKey;
       }
     } catch {
-      // Fallback para chave local em disco/memória
+      // Fallback para chave local em disco/memória; mantém __learnupAuthSecretCloudSynced false para tentar novamente depois
     } finally {
       g.__learnupAuthSecretPromise = null;
     }
@@ -235,11 +272,19 @@ export function verifySignedSessionToken(token) {
   try {
     const [encoded, sig] = String(token || '').split('.');
     if (!encoded || !sig) return null;
-    const expectedSig = crypto
-      .createHmac('sha256', getSessionSigningKey())
-      .update(encoded)
-      .digest('base64url');
-    if (!timingSafeEqualStr(sig, expectedSig)) return null;
+    const candidateKeys = getAllCandidateSigningKeys();
+    let sigValid = false;
+    for (const k of candidateKeys) {
+      const expectedSig = crypto
+        .createHmac('sha256', k)
+        .update(encoded)
+        .digest('base64url');
+      if (timingSafeEqualStr(sig, expectedSig)) {
+        sigValid = true;
+        break;
+      }
+    }
+    if (!sigValid) return null;
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
     if (!parsed || !parsed.sub || !parsed.exp || Date.now() > Number(parsed.exp)) {
       return null;
@@ -283,7 +328,7 @@ export function applySameOriginCors(req, res, methods = 'GET, POST, OPTIONS') {
   const allowed = isSameOriginRequest(req);
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', methods);
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Guie-Session');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Guie-Session, X-Guie-Target-Url');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   if (origin && allowed) {
     res.setHeader('Access-Control-Allow-Origin', origin);

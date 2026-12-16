@@ -57,9 +57,14 @@ export default async function handler(req: any, res: any) {
 
     try {
       const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
-      await ensurePersistentSessionSigningKey(
-        typeof body.webappUrl === 'string' ? body.webappUrl : undefined
-      );
+      const headerTarget = req.headers?.['x-guie-target-url'];
+      const candidateSecretUrl =
+        typeof body.webappUrl === 'string'
+          ? body.webappUrl
+          : Array.isArray(headerTarget)
+          ? headerTarget[0]
+          : headerTarget;
+      await ensurePersistentSessionSigningKey(candidateSecretUrl);
       const session = verifyRequestSession(req);
       const effective = resolveEffectiveServerConfig();
       const isAlreadyConfigured = Boolean(effective.webappUrl);

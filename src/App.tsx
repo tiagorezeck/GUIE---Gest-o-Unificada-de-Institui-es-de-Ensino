@@ -42,7 +42,17 @@ import {
   DatabaseInstallerModal,
   OnboardingStep,
 } from './components/auth/DatabaseInstallerModal';
-import { AlertTriangle, CloudUpload, Database, FileSpreadsheet, RefreshCw, ShieldCheck } from 'lucide-react';
+import {
+  AlertTriangle,
+  CloudUpload,
+  Database,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  FolderOpen,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { exportSnapshotToExcel } from './utils/sheetsTemplateExport';
 import {
@@ -52,7 +62,13 @@ import {
   hydrateInviteAndGasFromUrl,
   logoutSession,
 } from './services/authService';
-import { getEffectiveDriveUrl } from './services/driveDatabase';
+import {
+  DriveEngineConfig,
+  getDriveConfig,
+  getEffectiveDriveUrl,
+  subscribeDriveConfig,
+} from './services/driveDatabase';
+import { getOfflineStorageStatus } from './services/offlineStorage';
 import {
   subscribeSessionExpired,
   tryRenewSessionTokenDetailed,
@@ -194,6 +210,14 @@ export default function App() {
   const [localDriveConnected, setLocalDriveConnected] = useState<boolean>(() =>
     Boolean(getEffectiveDriveUrl())
   );
+  const [driveConfig, setDriveConfig] = useState<DriveEngineConfig>(() => getDriveConfig());
+
+  useEffect(() => {
+    return subscribeDriveConfig(() => {
+      setDriveConfig(getDriveConfig());
+      setLocalDriveConnected(Boolean(getEffectiveDriveUrl()));
+    });
+  }, []);
 
   const [activeBillet, setActiveBillet] = useState<Billet | null>(null);
   const [demoPushModalOpen, setDemoPushModalOpen] = useState(false);
@@ -1015,50 +1039,118 @@ export default function App() {
 
         <OfflineIndicator />
 
-        {!store.isDemoMode && store.cloudState.lastError && (
-          <div className="no-print bg-rose-50 border-b border-rose-200 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-950">
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span className="font-medium truncate">
-                <strong>Erro ao acessar banco de dados direto na nuvem:</strong> {store.cloudState.lastError}
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={store.cloudState.syncing}
-                onClick={() => {
-                  store
-                    .pullFromCloud(true)
-                    .then((res) => {
-                      toast.success(
-                        `Dados carregados direto do banco (${res?.appliedCount || 0} coleções)!`
-                      );
-                    })
-                    .catch((err: any) => {
-                      toast.error(err?.message || 'Falha ao puxar dados do motor.');
-                    });
-                }}
-                className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold inline-flex items-center gap-1.5 transition disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${store.cloudState.syncing ? 'animate-spin' : ''}`} />
-                <span>Tentar Puxar Agora</span>
-              </button>
-              {getEffectiveAllowedRoutes(store.currentUser.role).includes('/configuracoes') && (
+        {!store.isDemoMode && store.cloudState.lastError && (() => {
+          const sheetsFallbackUrl =
+            driveConfig.spreadsheetUrl ||
+            'https://drive.google.com/drive/search?q=GUIE_ESCOLAR_DATABASE_SHEETS';
+          const driveFallbackUrl =
+            driveConfig.folders?.planilhasUrl ||
+            driveConfig.folders?.rootUrl ||
+            'https://drive.google.com/drive/search?q=SistemaEscolar_DB';
+          const hasPendingLocal = getOfflineStorageStatus().pendingDatabaseSync;
+
+          return (
+            <div className="no-print bg-rose-50 border-b border-rose-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-950">
+              <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5 sm:mt-0" />
+                <div className="min-w-0">
+                  <span className="font-medium block truncate">
+                    <strong>Conexão com o Drive/Sheets oscilou:</strong> {store.cloudState.lastError}
+                  </span>
+                  <span className="text-[11px] text-rose-800 block">
+                    Suas novas alterações continuam salvas localmente neste dispositivo e serão enviadas automaticamente assim que reconectar.
+                  </span>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={store.cloudState.syncing}
+                  onClick={async () => {
+                    try {
+                      if (hasPendingLocal) {
+                        await store.pushToCloud({ silent: false });
+                        toast.success('Reconectado e alterações locais enviadas para o Google Drive & Sheets!');
+                      } else {
+                        const res = await store.pullFromCloud(true);
+                        toast.success(
+                          `Reconectado com sucesso (${res?.appliedCount || 0} coleções sincronizadas)!`
+                        );
+                      }
+                    } catch (err: any) {
+                      toast.error(err?.message || 'Falha ao reconectar com o Drive & Sheets.');
+                    }
+                  }}
+                  className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold inline-flex items-center gap-1.5 transition disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${store.cloudState.syncing ? 'animate-spin' : ''}`} />
+                  <span>{hasPendingLocal ? 'Reconectar e Enviar Pendentes' : 'Reconectar Agora'}</span>
+                </button>
+
+                <a
+                  href={sheetsFallbackUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1 transition"
+                  title={
+                    driveConfig.spreadsheetUrl
+                      ? 'Abrir planilha conectada no Google Sheets'
+                      : 'Buscar planilha GUIE_ESCOLAR_DATABASE_SHEETS no Google Drive'
+                  }
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Abrir Planilha</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+
+                <a
+                  href={driveFallbackUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-300 hover:bg-rose-100 text-rose-900 font-bold inline-flex items-center gap-1 transition"
+                  title="Abrir pasta do banco de dados no Google Drive"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>Abrir Drive</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+
                 <button
                   type="button"
                   onClick={() => {
-                    setConfigInitialTab('dados');
-                    navigate('/configuracoes');
+                    try {
+                      const snap = store.getFullDatabaseSnapshot();
+                      const { tabsExported, rowsExported } = exportSnapshotToExcel(snap);
+                      toast.success(
+                        `Excel gerado com seus dados atuais (${tabsExported} abas, ${rowsExported} linhas)!`
+                      );
+                    } catch (err: any) {
+                      toast.error(err?.message || 'Não foi possível exportar a planilha local.');
+                    }
                   }}
-                  className="px-3 py-1 rounded-lg bg-white border border-rose-300 hover:bg-rose-100 text-rose-800 font-bold transition"
+                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-300 hover:bg-rose-100 text-rose-900 font-bold inline-flex items-center gap-1 transition"
+                  title="Baixar planilha Excel (.xlsx) completa dos dados atuais deste navegador"
                 >
-                  Configurações
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Excel (.xlsx)</span>
                 </button>
-              )}
+
+                {getEffectiveAllowedRoutes(store.currentUser.role).includes('/configuracoes') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfigInitialTab('dados');
+                      navigate('/configuracoes');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-rose-300 hover:bg-rose-100 text-rose-800 font-bold transition"
+                  >
+                    Configurações
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {isSimulatingOtherRole && (
           <div className="no-print bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">

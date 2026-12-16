@@ -1,16 +1,37 @@
-import React from 'react';
-import { CloudUpload, DownloadCloud, FolderKey, RefreshCw, WifiOff } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  CloudUpload,
+  DownloadCloud,
+  ExternalLink,
+  FileSpreadsheet,
+  FolderKey,
+  FolderOpen,
+  RefreshCw,
+  WifiOff,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import {
   flushOfflineQueue,
   reauthorizeDesktopFolder,
   useOfflineStorageStatus,
 } from '../../services/offlineStorage';
+import {
+  DriveEngineConfig,
+  getDriveConfig,
+  subscribeDriveConfig,
+} from '../../services/driveDatabase';
+import { SchoolStore } from '../../services/store';
+import { exportSnapshotToExcel } from '../../utils/sheetsTemplateExport';
 import { applyAppUpdate, usePwaUpdate } from '../../utils/pwaUpdate';
 
 export const OfflineIndicator: React.FC = () => {
   const status = useOfflineStorageStatus();
   const pwaUpdate = usePwaUpdate();
+  const [driveConfig, setDriveConfig] = useState<DriveEngineConfig>(() => getDriveConfig());
+
+  useEffect(() => {
+    return subscribeDriveConfig(() => setDriveConfig(getDriveConfig()));
+  }, []);
 
   const needsReauth = status.desktopFolderName && status.desktopPermissionState === 'prompt';
   const hasPending = status.pendingUploadsCount > 0 || status.pendingDatabaseSync;
@@ -19,9 +40,27 @@ export const OfflineIndicator: React.FC = () => {
     return null;
   }
 
+  const sheetsHref =
+    driveConfig.spreadsheetUrl ||
+    'https://drive.google.com/drive/search?q=GUIE_ESCOLAR_DATABASE_SHEETS';
+  const driveFolderHref =
+    driveConfig.folders?.planilhasUrl ||
+    driveConfig.folders?.rootUrl ||
+    'https://drive.google.com/drive/search?q=SistemaEscolar_DB';
+
   const handleFlushNow = async () => {
     const res = await flushOfflineQueue();
-    if (res.uploadedCount > 0 || res.syncedDatabase) {
+    let pushedDb = false;
+    if (status.pendingDatabaseSync && !res.syncedDatabase) {
+      try {
+        await SchoolStore.pushToCloud({ silent: false });
+        pushedDb = true;
+      } catch (err: any) {
+        toast.error(err?.message || 'Erro ao enviar banco JSON pendente para o Drive.');
+        return;
+      }
+    }
+    if (res.uploadedCount > 0 || res.syncedDatabase || pushedDb) {
       toast.success(
         `Sincronizado com o Google Drive! ${res.uploadedCount} arquivo(s) enviado(s).`
       );
@@ -82,7 +121,7 @@ export const OfflineIndicator: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {pwaUpdate.hasUpdate && (
             <button
               type="button"
@@ -106,6 +145,49 @@ export const OfflineIndicator: React.FC = () => {
             </button>
           )}
 
+          {(!status.isOnline || hasPending) && (
+            <>
+              <a
+                href={sheetsHref}
+                target="_blank"
+                rel="noreferrer"
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 font-semibold flex items-center gap-1 whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Planilha</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+
+              <a
+                href={driveFolderHref}
+                target="_blank"
+                rel="noreferrer"
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold flex items-center gap-1 whitespace-nowrap"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                <span>Drive</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    const snap = SchoolStore.getFullDatabaseSnapshot();
+                    const { tabsExported, rowsExported } = exportSnapshotToExcel(snap);
+                    toast.success(`Excel local gerado (${tabsExported} abas, ${rowsExported} linhas)!`);
+                  } catch (err: any) {
+                    toast.error(err?.message || 'Erro ao exportar Excel local.');
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 font-semibold flex items-center gap-1 whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Excel Local</span>
+              </button>
+            </>
+          )}
+
           {status.isOnline && hasPending && !status.isFlushing && (
             <button
               type="button"
@@ -121,3 +203,4 @@ export const OfflineIndicator: React.FC = () => {
     </div>
   );
 };
+

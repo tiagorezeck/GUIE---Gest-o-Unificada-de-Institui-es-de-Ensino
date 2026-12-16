@@ -16,6 +16,7 @@ import {
   ensurePersistentSessionSigningKey,
   extractSessionToken,
   getSessionSigningKey,
+  resolveTargetUrlFromRequest,
   SESSION_SECRET_CRED_KEY,
 } from '../_sessionUtils.js';
 
@@ -1155,11 +1156,9 @@ export default async function handler(req: any, res: any) {
     const body =
       typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
     const action = String(body.action || query.action || 'status').trim();
-    const targetUrl = body.targetUrl || query.targetUrl;
+    const targetUrl = resolveTargetUrlFromRequest(req, body.targetUrl || query.targetUrl);
 
-    await ensurePersistentSessionSigningKey(
-      typeof targetUrl === 'string' ? targetUrl : undefined
-    );
+    await ensurePersistentSessionSigningKey(targetUrl);
 
     // 1. STATUS / PUBLIC BOOTSTRAP CHECK (+ INVITE METADATA)
     if (req.method === 'GET' && action === 'status') {

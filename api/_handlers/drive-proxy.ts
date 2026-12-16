@@ -1,11 +1,17 @@
 import fs from 'fs';
 import path from 'path';
-import { forwardToGoogleAppsScript, resolveEffectiveServerConfig } from '../_driveUtils.js';
+import {
+  forwardToGoogleAppsScript,
+  resolveEffectiveServerConfig,
+  validateGasUrl,
+  writeLocalServerConfig,
+} from '../_driveUtils.js';
 import {
   applySameOriginCors,
   checkRateLimit,
   ensurePersistentSessionSigningKey,
   getClientIpAddress,
+  resolveTargetUrlFromRequest,
   verifyRequestSession,
 } from '../_sessionUtils.js';
 
@@ -117,10 +123,12 @@ export default async function handler(req: any, res: any) {
     const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
     const merged = { ...query, ...body };
     const requestedAction = String(merged.action || '').trim();
-
-    await ensurePersistentSessionSigningKey(
+    const requestTargetUrl = resolveTargetUrlFromRequest(
+      req,
       typeof merged.targetUrl === 'string' ? merged.targetUrl : undefined
     );
+
+    await ensurePersistentSessionSigningKey(requestTargetUrl);
 
     const session = verifyRequestSession(req);
     if (!session) {
@@ -148,8 +156,17 @@ export default async function handler(req: any, res: any) {
     const effectiveServer = resolveEffectiveServerConfig();
     const resolvedTargetUrl =
       session.role === 'master'
-        ? merged.targetUrl || effectiveServer.webappUrl
-        : effectiveServer.webappUrl || merged.targetUrl;
+        ? requestTargetUrl || merged.targetUrl || effectiveServer.webappUrl
+        : effectiveServer.webappUrl || requestTargetUrl || merged.targetUrl;
+
+    if (
+      effectiveServer.source === 'none' &&
+      resolvedTargetUrl &&
+      (session.role === 'master' || session.role === 'diretor') &&
+      validateGasUrl(resolvedTargetUrl).valid
+    ) {
+      writeLocalServerConfig({ webappUrl: resolvedTargetUrl });
+    }
 
     // Reset completo (local + nuvem) — protegido por sessão master, rate limit e confirmação explícita
     if (requestedAction === 'reset_all' || requestedAction === 'wipe_all') {
@@ -268,8 +285,8 @@ export default async function handler(req: any, res: any) {
       targetUrl: resolvedTargetUrl,
       action: requestedAction,
       data: merged.data,
-      apiToken: session.role === 'master' ? merged.apiToken : undefined,
-      token: session.role === 'master' ? merged.token : undefined,
+      apiToken: merged.apiToken,
+      token: merged.token,
       fileName: merged.fileName,
       nocache: merged.nocache,
       extraBody: body,

@@ -1,9 +1,14 @@
 export type SessionRole =
   | 'master'
+  | 'socio'
+  | 'diretor'
   | 'secretaria'
   | 'comercial'
   | 'marketing'
   | 'professor'
+  | 'instrutor'
+  | 'limpeza'
+  | 'freelancer'
   | 'aluno'
   | 'familia';
 
@@ -18,6 +23,7 @@ export const SESSION_COOKIE_NAME: string;
 export const SESSION_HEADER_NAME: string;
 export const SESSION_SECRET_CRED_KEY: string;
 export function getSessionSigningKey(): string;
+export function resolveTargetUrlFromRequest(req: any, explicitCandidate?: string): string | undefined;
 export function ensurePersistentSessionSigningKey(candidateTargetUrl?: string): Promise<string>;
 export function timingSafeEqualStr(a: string, b: string): boolean;
 export function parseCookieHeader(cookieHeader?: string): Record<string, string>;

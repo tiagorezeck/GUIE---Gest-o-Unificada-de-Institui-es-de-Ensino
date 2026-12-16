@@ -189,7 +189,7 @@ const blobUrlCache = new Map<string, string>();
 const statusListeners = new Set<() => void>();
 
 let statusSnapshot: OfflineStorageStatus = {
-  isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+  isOnline: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
   storageMode: 'indexeddb',
   desktopFolderName: null,
   desktopPermissionState: 'none',
@@ -338,6 +338,52 @@ export async function deleteCollectionFromIndexedDB(key: string): Promise<void> 
   }
 }
 
+export const PENDING_SYNC_META_IDB_KEY = '__pending_sync_meta_v1';
+
+export interface PersistedPendingSyncMeta {
+  dirtyCollections: string[];
+  deletedIds: Record<string, string[]>;
+  updatedAt: number;
+}
+
+export async function savePendingSyncMetaToIndexedDB(
+  meta: PersistedPendingSyncMeta
+): Promise<void> {
+  try {
+    await idbPut(STORE_COLLECTIONS, meta, PENDING_SYNC_META_IDB_KEY);
+  } catch {
+    // ignore if IndexedDB is unavailable
+  }
+}
+
+export async function loadPendingSyncMetaFromIndexedDB(): Promise<PersistedPendingSyncMeta | null> {
+  try {
+    const res = await idbGet<PersistedPendingSyncMeta>(
+      STORE_COLLECTIONS,
+      PENDING_SYNC_META_IDB_KEY
+    );
+    return res && typeof res === 'object' ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAppMetadataToIndexedDB(key: string, value: any): Promise<void> {
+  try {
+    await idbPut(STORE_HANDLES, value, key);
+  } catch {
+    // ignore if IndexedDB is unavailable
+  }
+}
+
+export async function loadAppMetadataFromIndexedDB<T = any>(key: string): Promise<T | undefined> {
+  try {
+    return await idbGet<T>(STORE_HANDLES, key);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function loadAllCollectionsFromIndexedDB(): Promise<Record<string, any>> {
   try {
     const db = await openOfflineDB();
@@ -350,7 +396,10 @@ export async function loadAllCollectionsFromIndexedDB(): Promise<Record<string, 
       req.onsuccess = () => {
         const cursor = req.result;
         if (cursor) {
-          out[String(cursor.key)] = cursor.value;
+          const k = String(cursor.key);
+          if (k !== PENDING_SYNC_META_IDB_KEY) {
+            out[k] = cursor.value;
+          }
           cursor.continue();
         } else {
           resolve(out);
@@ -746,7 +795,7 @@ export async function refreshOfflineStorageStatus(): Promise<OfflineStorageStatu
 
   statusSnapshot = {
     ...statusSnapshot,
-    isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    isOnline: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
     storageMode,
     desktopFolderName: desktopHandle?.name || null,
     desktopPermissionState: desktopPerm,
@@ -881,7 +930,7 @@ export async function saveMediaOfflineFirst(
   }
 
   // 2. If online and Drive Engine configured, upload immediately to Google Drive
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
   const gasUrl = getEffectiveDriveUrl();
   const canTryCloud = isOnline && Boolean(gasUrl && validateGasUrlClient(gasUrl).valid && isCloudActive());
 
@@ -1122,7 +1171,7 @@ export async function flushOfflineQueue(): Promise<{
     return { uploadedCount: 0, syncedDatabase: false, remainingCount: statusSnapshot.pendingUploadsCount };
   }
 
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
   const gasUrl = getEffectiveDriveUrl();
   if (!isOnline || !gasUrl || !validateGasUrlClient(gasUrl).valid || !isCloudActive()) {
     return { uploadedCount: 0, syncedDatabase: false, remainingCount: statusSnapshot.pendingUploadsCount };
@@ -1140,7 +1189,7 @@ export async function flushOfflineQueue(): Promise<{
     const cfg = getDriveConfig();
 
     for (const item of queue) {
-      if (!navigator.onLine) break;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
       try {
         const mediaEntry = await idbGet<StoredMediaEntry>(STORE_MEDIA, item.mediaId);
         if (!mediaEntry) {
@@ -1261,7 +1310,7 @@ export function initOfflineConnectivityWatcher() {
   // Periodic background flush check when there are pending items and connectivity is present
   setInterval(() => {
     if (
-      navigator.onLine &&
+      navigator.onLine !== false &&
       !flushingLock &&
       (statusSnapshot.pendingUploadsCount > 0 || statusSnapshot.pendingDatabaseSync)
     ) {

@@ -1512,7 +1512,9 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                   {store.cloudState.syncing
                     ? 'Sincronizando alterações...'
                     : store.cloudState.bootstrapping
-                    ? 'Hidratando cache da nuvem...'
+                    ? 'Conectando ao Drive e Sheets...'
+                    : store.cloudState.lastError || driveConfig.syncStatus === 'error'
+                    ? 'Oscilação na nuvem (dados locais protegidos)'
                     : driveConfig.syncStatus === 'connected' || store.cloudState.loadedFromCloud
                     ? 'Conectado e operacional'
                     : urlCheck?.valid
@@ -1785,19 +1787,43 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
               )}
 
               <div className="flex flex-wrap items-center gap-2">
-                {driveConfig.spreadsheetUrl && (
-                  <a
-                    href={driveConfig.spreadsheetUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Abrir Google Sheets</span>
-                  </a>
-                )}
+                <a
+                  href={
+                    driveConfig.spreadsheetUrl ||
+                    'https://drive.google.com/drive/search?q=GUIE_ESCOLAR_DATABASE_SHEETS'
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  title={
+                    driveConfig.spreadsheetUrl
+                      ? 'Abrir planilha direta no Google Sheets'
+                      : 'Buscar planilha GUIE_ESCOLAR_DATABASE_SHEETS no Google Drive'
+                  }
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>
+                    {driveConfig.spreadsheetUrl ? 'Abrir Google Sheets' : 'Buscar Sheets no Drive'}
+                  </span>
+                </a>
 
-                {driveConfig.exportXlsxUrl && (
+                <a
+                  href={
+                    driveConfig.folders?.rootUrl ||
+                    'https://drive.google.com/drive/search?q=SistemaEscolar_DB'
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  title="Abrir pasta SistemaEscolar_DB no Google Drive mesmo se estiver desconectado"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
+                  <span>
+                    {driveConfig.folders?.rootUrl ? 'Abrir Pasta Drive' : 'Buscar Pasta Drive'}
+                  </span>
+                </a>
+
+                {driveConfig.exportXlsxUrl ? (
                   <a
                     href={driveConfig.exportXlsxUrl}
                     target="_blank"
@@ -1807,6 +1833,26 @@ export const Configuracoes: React.FC<ConfiguracoesProps> = ({
                     <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-400" />
                     <span>Baixar Excel (.xlsx)</span>
                   </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        const snap = store.getFullDatabaseSnapshot();
+                        const { tabsExported, rowsExported } = exportSnapshotToExcel(snap);
+                        showNotification(
+                          `Excel local gerado com seus dados atuais (${tabsExported} abas, ${rowsExported} linhas)!`,
+                          'success'
+                        );
+                      } catch (err: any) {
+                        showNotification(err?.message || 'Erro ao exportar Excel local.', 'error');
+                      }
+                    }}
+                    className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>Baixar Excel Local (.xlsx)</span>
+                  </button>
                 )}
               </div>
             </div>

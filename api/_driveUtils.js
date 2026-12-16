@@ -2,6 +2,10 @@ import fs from 'fs';
 import path from 'path';
 
 const LOCAL_CONFIG_PATH = path.resolve(process.cwd(), 'server-config.json');
+const TMP_CONFIG_PATH = path.resolve('/tmp', '.guie_data', 'server-config.json');
+const CONFIG_PATH_CANDIDATES = [LOCAL_CONFIG_PATH, TMP_CONFIG_PATH];
+
+const gDrive = globalThis;
 
 export function normalizeGasUrl(rawUrl) {
   const trimmed = String(rawUrl || '').trim();
@@ -67,19 +71,28 @@ export function validateGasUrl(rawUrl) {
 }
 
 export function readLocalServerConfig() {
-  try {
-    if (fs.existsSync(LOCAL_CONFIG_PATH)) {
-      const raw = fs.readFileSync(LOCAL_CONFIG_PATH, 'utf-8');
-      const parsed = JSON.parse(raw);
-      return {
-        webappUrl: normalizeGasUrl(parsed.webappUrl || ''),
-        apiToken: String(parsed.apiToken || ''),
-        autoSync: parsed.autoSync !== false,
-        updatedAt: parsed.updatedAt,
-      };
+  for (const cfgPath of CONFIG_PATH_CANDIDATES) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const raw = fs.readFileSync(cfgPath, 'utf-8');
+        const parsed = JSON.parse(raw);
+        const result = {
+          webappUrl: normalizeGasUrl(parsed.webappUrl || ''),
+          apiToken: String(parsed.apiToken || ''),
+          autoSync: parsed.autoSync !== false,
+          updatedAt: parsed.updatedAt,
+        };
+        if (result.webappUrl || result.apiToken) {
+          gDrive.__guieServerConfigCache = result;
+          return result;
+        }
+      }
+    } catch {
+      // Try next candidate
     }
-  } catch {
-    // Ignore malformed local file
+  }
+  if (gDrive.__guieServerConfigCache && typeof gDrive.__guieServerConfigCache === 'object') {
+    return { ...gDrive.__guieServerConfigCache };
   }
   return { webappUrl: '', apiToken: '', autoSync: true };
 }
@@ -93,13 +106,23 @@ export function writeLocalServerConfig(next) {
     updatedAt: new Date().toISOString(),
   };
 
-  try {
-    fs.writeFileSync(LOCAL_CONFIG_PATH, JSON.stringify(merged, null, 2), 'utf-8');
-    return { savedToFile: true, config: merged };
-  } catch {
-    // Vercel serverless filesystem is read-only; caller handles gracefully
-    return { savedToFile: false, config: merged };
+  gDrive.__guieServerConfigCache = merged;
+
+  let savedToPermanentFile = false;
+  for (const cfgPath of CONFIG_PATH_CANDIDATES) {
+    try {
+      fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+      fs.writeFileSync(cfgPath, JSON.stringify(merged, null, 2), 'utf-8');
+      if (cfgPath === LOCAL_CONFIG_PATH) {
+        savedToPermanentFile = true;
+      }
+      break;
+    } catch {
+      // Vercel root filesystem is read-only; falls back cleanly to /tmp
+    }
   }
+
+  return { savedToFile: savedToPermanentFile, config: merged };
 }
 
 export function resolveEffectiveServerConfig() {
@@ -132,6 +155,26 @@ export function maskSecretUrl(url) {
   return `${match[1]}${id.slice(0, 8)}...${id.slice(-4)}${match[3]}`;
 }
 
+function delayMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableGasResult(resObj, action, isGetAction) {
+  if (!resObj) return true;
+  if (resObj.status === 502 || resObj.status === 503 || resObj.status === 504 || resObj.status === 429) {
+    // Only retry 504 on read actions or lock-busy messages so writes aren't blindly duplicated
+    return isGetAction || resObj.status === 429 || resObj.status === 503;
+  }
+  const msg = String(resObj.body?.message || '').toLowerCase();
+  if (msg.includes('servidor ocupado') || msg.includes('lock') || msg.includes('simultanea')) {
+    return true;
+  }
+  if (isGetAction && action !== 'get_file' && msg.includes('falha de comunicação')) {
+    return true;
+  }
+  return false;
+}
+
 export async function forwardToGoogleAppsScript(params) {
   const effectiveServer = resolveEffectiveServerConfig();
   const candidateUrl = String(params.targetUrl || effectiveServer.webappUrl || '').trim();
@@ -152,7 +195,7 @@ export async function forwardToGoogleAppsScript(params) {
     : '';
 
   const effectiveToken = String(
-    params.apiToken || params.token || headerToken || effectiveServer.apiToken || ''
+    effectiveServer.apiToken || params.apiToken || params.token || headerToken || ''
   ).trim();
 
   const action = String(params.action || 'get').trim();
@@ -168,103 +211,117 @@ export async function forwardToGoogleAppsScript(params) {
     'get_guie_sign',
   ].includes(action);
 
-  const requestTimeoutMs = isGetAction ? 45000 : 60000;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
+  const requestTimeoutMs = isGetAction ? 30000 : 45000;
+  const maxAttempts = isGetAction || action === 'save' || action === 'save_chunk' ? 2 : 1;
 
-  try {
-    let fetchUrl = validation.normalizedUrl;
-    const fetchOptions = {
-      redirect: 'follow',
-      signal: controller.signal,
-    };
-
-    if (isGetAction) {
-      const urlObj = new URL(validation.normalizedUrl);
-      urlObj.searchParams.set('action', action);
-      if (effectiveToken) urlObj.searchParams.set('token', effectiveToken);
-      if (params.fileName) urlObj.searchParams.set('fileName', String(params.fileName));
-      const folderParam = params.extraBody?.folder ?? params.extraBody?.category;
-      if (folderParam) urlObj.searchParams.set('folder', String(folderParam));
-      if (params.extraBody?.chunkIndex !== undefined) {
-        urlObj.searchParams.set('chunkIndex', String(params.extraBody.chunkIndex));
-      }
-      if (params.extraBody?.chunkSize !== undefined) {
-        urlObj.searchParams.set('chunkSize', String(params.extraBody.chunkSize));
-      }
-      if (params.nocache === true || params.nocache === '1' || params.nocache === 'true') {
-        urlObj.searchParams.set('nocache', '1');
-      }
-      urlObj.searchParams.set('t', String(Date.now()));
-      fetchUrl = urlObj.toString();
-      fetchOptions.method = 'GET';
-      fetchOptions.headers = {
-        Accept: 'application/json, text/plain, */*',
-      };
-    } else {
-      fetchOptions.method = 'POST';
-      fetchOptions.headers = {
-        'Content-Type': 'text/plain;charset=utf-8',
-        Accept: 'application/json, text/plain, */*',
-      };
-
-      const postPayload = {
-        ...(params.extraBody || {}),
-        action,
-      };
-      delete postPayload.targetUrl;
-      if (params.data !== undefined) postPayload.data = params.data;
-      if (params.fileName !== undefined) postPayload.fileName = params.fileName;
-      if (effectiveToken && !postPayload.token) {
-        postPayload.token = effectiveToken;
-      }
-
-      fetchOptions.body = JSON.stringify(postPayload);
-    }
-
-    const response = await fetch(fetchUrl, fetchOptions);
-    clearTimeout(timeout);
-    const rawText = await response.text();
-    const trimmed = rawText.trim();
-
-    if (trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html') || trimmed.includes('accounts.google.com')) {
-      return {
-        status: 502,
-        body: {
-          status: 'error',
-          message:
-            'O Google Apps Script retornou uma página HTML em vez de JSON. Verifique se a implantação está publicada como "App da Web", "Executar como: Eu" e "Quem tem acesso: Qualquer pessoa".',
-        },
-      };
-    }
+  const attemptOnce = async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
 
     try {
-      const parsed = JSON.parse(trimmed);
-      const httpCode = parsed?.status === 'unauthorized' ? 401 : response.ok ? 200 : response.status;
-      return { status: httpCode, body: parsed };
-    } catch {
+      let fetchUrl = validation.normalizedUrl;
+      const fetchOptions = {
+        redirect: 'follow',
+        signal: controller.signal,
+      };
+
+      if (isGetAction) {
+        const urlObj = new URL(validation.normalizedUrl);
+        urlObj.searchParams.set('action', action);
+        if (effectiveToken) urlObj.searchParams.set('token', effectiveToken);
+        if (params.fileName) urlObj.searchParams.set('fileName', String(params.fileName));
+        const folderParam = params.extraBody?.folder ?? params.extraBody?.category;
+        if (folderParam) urlObj.searchParams.set('folder', String(folderParam));
+        if (params.extraBody?.chunkIndex !== undefined) {
+          urlObj.searchParams.set('chunkIndex', String(params.extraBody.chunkIndex));
+        }
+        if (params.extraBody?.chunkSize !== undefined) {
+          urlObj.searchParams.set('chunkSize', String(params.extraBody.chunkSize));
+        }
+        if (params.nocache === true || params.nocache === '1' || params.nocache === 'true') {
+          urlObj.searchParams.set('nocache', '1');
+        }
+        urlObj.searchParams.set('t', String(Date.now()));
+        fetchUrl = urlObj.toString();
+        fetchOptions.method = 'GET';
+        fetchOptions.headers = {
+          Accept: 'application/json, text/plain, */*',
+        };
+      } else {
+        fetchOptions.method = 'POST';
+        fetchOptions.headers = {
+          'Content-Type': 'text/plain;charset=utf-8',
+          Accept: 'application/json, text/plain, */*',
+        };
+
+        const postPayload = {
+          ...(params.extraBody || {}),
+          action,
+        };
+        delete postPayload.targetUrl;
+        if (params.data !== undefined) postPayload.data = params.data;
+        if (params.fileName !== undefined) postPayload.fileName = params.fileName;
+        if (effectiveToken && !postPayload.token) {
+          postPayload.token = effectiveToken;
+        }
+
+        fetchOptions.body = JSON.stringify(postPayload);
+      }
+
+      const response = await fetch(fetchUrl, fetchOptions);
+      clearTimeout(timeout);
+      const rawText = await response.text();
+      const trimmed = rawText.trim();
+
+      if (trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html') || trimmed.includes('accounts.google.com')) {
+        return {
+          status: 502,
+          body: {
+            status: 'error',
+            message:
+              'O Google Apps Script retornou uma página HTML em vez de JSON. Verifique se a implantação está publicada como "App da Web", "Executar como: Eu" e "Quem tem acesso: Qualquer pessoa".',
+          },
+        };
+      }
+
+      try {
+        const parsed = JSON.parse(trimmed);
+        const httpCode = parsed?.status === 'unauthorized' ? 401 : response.ok ? 200 : response.status;
+        return { status: httpCode, body: parsed };
+      } catch {
+        return {
+          status: response.ok ? 200 : 502,
+          body: {
+            status: response.ok ? 'success' : 'error',
+            raw: trimmed.slice(0, 2000),
+            message: response.ok
+              ? 'Resposta textual recebida do Apps Script.'
+              : 'Resposta não-JSON recebida do Google Apps Script.',
+          },
+        };
+      }
+    } catch (err) {
+      clearTimeout(timeout);
+      const isTimeout = err?.name === 'AbortError';
       return {
-        status: response.ok ? 200 : 502,
+        status: isTimeout ? 504 : 502,
         body: {
-          status: response.ok ? 'success' : 'error',
-          raw: trimmed.slice(0, 2000),
-          message: response.ok
-            ? 'Resposta textual recebida do Apps Script.'
-            : 'Resposta não-JSON recebida do Google Apps Script.',
+          status: 'error',
+          message: isTimeout
+            ? `Tempo limite (${Math.round(requestTimeoutMs / 1000)}s) excedido ao aguardar o Google Apps Script.`
+            : err?.message || 'Falha de comunicação com o servidor do Google.',
         },
       };
     }
-  } catch (err) {
-    clearTimeout(timeout);
-    const isTimeout = err?.name === 'AbortError';
-    return {
-      status: isTimeout ? 504 : 502,
-      body: {
-        status: 'error',
-        message: isTimeout
-          ? `Tempo limite (${Math.round(requestTimeoutMs / 1000)}s) excedido ao aguardar o Google Apps Script.`
-          : err?.message || 'Falha de comunicação com o servidor do Google.',
-      },
-    };
+  };
+
+  let lastResult = await attemptOnce();
+  for (let attempt = 1; attempt < maxAttempts; attempt++) {
+    if (!isRetryableGasResult(lastResult, action, isGetAction)) {
+      break;
+    }
+    await delayMs(800 + Math.floor(Math.random() * 500));
+    lastResult = await attemptOnce();
   }
+  return lastResult;
 }

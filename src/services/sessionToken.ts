@@ -90,7 +90,10 @@ export async function tryRenewSessionTokenDetailed(
         method: 'GET',
         credentials: 'include',
         cache: 'no-store',
-        headers: buildAuthHeaders({ Accept: 'application/json' }),
+        headers: buildAuthHeaders({
+          Accept: 'application/json',
+          ...(cleanTarget ? { 'X-Guie-Target-Url': cleanTarget } : {}),
+        }),
       });
 
       if (res.status === 401 || res.status === 403) {

@@ -298,6 +298,7 @@ function doGet(e) {
             spreadsheetUrl: ssGet.getUrl(),
             spreadsheetId: ssGet.getId(),
             exportXlsxUrl: exportUrlGet,
+            folders: buildFoldersUrlMap(folders),
             data: cachedData
           });
         }
@@ -329,7 +330,8 @@ function doGet(e) {
           spreadsheetName: ssGet.getName(),
           spreadsheetUrl: ssGet.getUrl(),
           spreadsheetId: ssGet.getId(),
-          exportXlsxUrl: exportUrlGet
+          exportXlsxUrl: exportUrlGet,
+          folders: buildFoldersUrlMap(folders)
         });
       }
 
@@ -346,6 +348,7 @@ function doGet(e) {
         spreadsheetUrl: ssGet.getUrl(),
         spreadsheetId: ssGet.getId(),
         exportXlsxUrl: exportUrlGet,
+        folders: buildFoldersUrlMap(folders),
         data: loadedState.parsed
       });
     }
@@ -563,6 +566,11 @@ function doPost(e) {
         status: "success",
         fileName: restoreName,
         rev: nextRestoredRev,
+        spreadsheetName: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        spreadsheetId: ss.getId(),
+        exportXlsxUrl: exportUrl,
+        folders: buildFoldersUrlMap(folders),
         data: restoredData,
         message: "Checkpoint restaurado como Banco Mestre (database_root.json)!"
       });
@@ -1572,6 +1580,7 @@ function persistFullDatabaseSnapshot(folders, dataFolder, ss, exportUrl, rawData
     spreadsheetUrl: ss.getUrl(),
     spreadsheetId: ss.getId(),
     exportXlsxUrl: exportUrl,
+    folders: buildFoldersUrlMap(folders),
     collectionsSynced: mirrorStats.collectionsSynced,
     rowsWritten: mirrorStats.rowsWritten,
     truncatedCells: mirrorStats.truncatedCells || 0,
