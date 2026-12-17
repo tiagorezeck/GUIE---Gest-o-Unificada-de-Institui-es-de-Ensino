@@ -756,7 +756,7 @@ export const INITIAL_CONTRACT_TEMPLATES: import('../types').ContractTemplate[] =
         id: 'cls-3',
         title: 'DO MATERIAL DIDÁTICO',
         body:
-          'O material didático terá que ser comprado antes do início do curso.\nQuantidade de Apostilas: {{material.apostilas}}\nForma de Pagamento: {{material.forma_pagamento}}\nQuantidade de Parcelas: {{material.parcelas}}',
+          'O material didático terá que ser comprado antes do início do curso.\nValor do Material: {{material.valor}}\nQuantidade de Apostilas: {{material.apostilas}}\nForma de Pagamento: {{material.forma_pagamento}}\nQuantidade de Parcelas: {{material.parcelas}}',
       },
       {
         id: 'cls-4',

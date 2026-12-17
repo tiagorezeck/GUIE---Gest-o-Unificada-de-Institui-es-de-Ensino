@@ -719,16 +719,23 @@ export const ContractManagementView: React.FC = () => {
                         )}
                       </div>
 
-                      <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100 flex items-center justify-between text-xs">
-                        <div>
-                          <span className="text-[10px] uppercase font-bold text-slate-400 block">Valor Contratado</span>
-                          <span className="font-mono font-black text-slate-900 text-sm">{formatBRL(c.totalAmount)}</span>
+                      <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Valor Total</span>
+                            <span className="font-mono font-black text-slate-900 text-sm">{formatBRL(c.totalAmount)}</span>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Condições</span>
+                            <span className="font-mono font-bold text-slate-700">
+                              {c.installments}x de {formatBRL(c.installmentValue)}
+                            </span>
+                          </div>
                         </div>
-                        <div className="text-right">
-                          <span className="text-[10px] uppercase font-bold text-slate-400 block">Condições</span>
-                          <span className="font-mono font-bold text-slate-700">
-                            {c.installments}x de {formatBRL(c.installmentValue)}
-                          </span>
+                        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] font-mono text-slate-500 pt-1 border-t border-slate-200/70">
+                          <span>Matrícula: {formatBRL(c.enrollmentFee || 0)}</span>
+                          <span>Curso: {formatBRL((c.installments || 0) * (c.installmentValue || 0))}</span>
+                          <span>Material: {formatBRL(c.materialFee || 0)}</span>
                         </div>
                       </div>
 
@@ -884,7 +891,12 @@ export const ContractManagementView: React.FC = () => {
                           </td>
 
                           <td className="p-4 text-right font-mono font-bold text-slate-900 text-sm">
-                            {formatBRL(c.totalAmount)}
+                            <div>{formatBRL(c.totalAmount)}</div>
+                            {(Number(c.enrollmentFee || 0) > 0 || Number(c.materialFee || 0) > 0) && (
+                              <div className="text-[10px] font-normal text-slate-500">
+                                Mat. {formatBRL(c.enrollmentFee || 0)} • Mat.Did. {formatBRL(c.materialFee || 0)}
+                              </div>
+                            )}
                           </td>
 
                           <td className="p-4 text-center">

@@ -116,6 +116,10 @@ interface Props {
       packageName?: string;
       enrollmentFee?: number;
       enrollmentPaymentStatus?: 'Pago' | 'Agendado';
+      materialFee?: number;
+      workbooksCount?: number;
+      materialPaymentMethod?: string;
+      materialInstallments?: number;
       entryPaymentDate?: string;
       paymentMethod?: string;
       sellerName?: string;
@@ -243,6 +247,7 @@ export const AddStudentTab: React.FC<Props> = ({
   const [enrollmentPaymentStatus, setEnrollmentPaymentStatus] = useState<'Pago' | 'Agendado'>('Agendado');
   const [paymentMethod, setPaymentMethod] = useState('PIX');
   const [entryPaymentDate, setEntryPaymentDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [materialFee, setMaterialFee] = useState(0);
   const [workbooksCount, setWorkbooksCount] = useState(4);
   const [materialPaymentMethod, setMaterialPaymentMethod] = useState('Isento');
   const [materialInstallments, setMaterialInstallments] = useState(0);
@@ -524,7 +529,9 @@ export const AddStudentTab: React.FC<Props> = ({
       calculateInstallmentEndDate(startIso, effectiveInstallments) ||
       new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().split('T')[0];
     const coursesSubtotal = roundCurrency(effectiveInstallmentValue * effectiveInstallments);
-    const totalAmt = Number((coursesSubtotal + (enrollmentFee || 0)).toFixed(2));
+    const totalAmt = Number(
+      (coursesSubtotal + Math.max(0, Number(enrollmentFee || 0)) + Math.max(0, Number(materialFee || 0))).toFixed(2)
+    );
     const targetClass = chosenClass || classes[0];
 
     const effectiveRespName = isSelfResponsible ? name || 'Contratante' : parentName || name || 'Contratante';
@@ -575,6 +582,10 @@ export const AddStudentTab: React.FC<Props> = ({
       enrollmentFee: Number(enrollmentFee || 0),
       enrollmentDueDate: enrollmentDueDate || enrollmentDate || startIso,
       enrollmentPaymentStatus,
+      materialFee: Math.max(0, Number(materialFee || 0)),
+      workbooksCount,
+      materialPaymentMethod,
+      materialInstallments,
       baseMonthlyFee: baseInstallmentPrice > 0 ? baseInstallmentPrice : undefined,
       discountPercent: discountPercent > 0 ? discountPercent : undefined,
       discountReason: discountReason.trim() || undefined,
@@ -596,6 +607,7 @@ export const AddStudentTab: React.FC<Props> = ({
       course: currentCourse,
       contractNumber,
       totalAmount: totalAmt,
+      courseAmount: coursesSubtotal,
       enrollmentFee,
       enrollmentDueDate: enrollmentDueDate || startIso,
       enrollmentDate: startIso,
@@ -622,6 +634,7 @@ export const AddStudentTab: React.FC<Props> = ({
       entryPaymentDate,
       administrativeFee: 0,
       punctualityDiscountPercent: 10,
+      materialFee: Math.max(0, Number(materialFee || 0)),
       workbooksCount,
       materialPaymentMethod,
       materialInstallments,
@@ -670,6 +683,7 @@ export const AddStudentTab: React.FC<Props> = ({
     enrollmentPaymentStatus,
     paymentMethod,
     entryPaymentDate,
+    materialFee,
     workbooksCount,
     materialPaymentMethod,
     materialInstallments,
@@ -1044,6 +1058,10 @@ export const AddStudentTab: React.FC<Props> = ({
           enrollmentPaymentStatus === 'Pago'
             ? new Date().toISOString().split('T')[0]
             : undefined,
+        materialFee: Math.max(0, Number(materialFee || 0)),
+        workbooksCount,
+        materialPaymentMethod,
+        materialInstallments,
         baseMonthlyFee: baseInstallmentPrice > 0 ? baseInstallmentPrice : undefined,
         discountPercent: discountPercent > 0 ? discountPercent : undefined,
         discountReason: discountReason.trim() || undefined,
@@ -1079,6 +1097,10 @@ export const AddStudentTab: React.FC<Props> = ({
         packageName: packageName.trim() || undefined,
         enrollmentFee: Number(enrollmentFee || 0),
         enrollmentPaymentStatus,
+        materialFee: Math.max(0, Number(materialFee || 0)),
+        workbooksCount,
+        materialPaymentMethod,
+        materialInstallments,
         entryPaymentDate: entryPaymentDate || contractStartDate,
         paymentMethod,
         sellerName: sellerName.trim(),
@@ -1123,6 +1145,7 @@ export const AddStudentTab: React.FC<Props> = ({
           entryPaymentDate,
           administrativeFee: 0,
           punctualityDiscountPercent: 10,
+          materialFee: Math.max(0, Number(materialFee || 0)),
           workbooksCount,
           materialPaymentMethod,
           materialInstallments,
@@ -1175,6 +1198,7 @@ export const AddStudentTab: React.FC<Props> = ({
           entryPaymentDate,
           administrativeFee: 0,
           punctualityDiscountPercent: 10,
+          materialFee: Math.max(0, Number(materialFee || 0)),
           workbooksCount,
           materialPaymentMethod,
           materialInstallments,
@@ -2464,8 +2488,13 @@ export const AddStudentTab: React.FC<Props> = ({
                   <span className="text-slate-600 font-medium block mb-1">
                     Resumo Financeiro do Contrato ({effectiveInstallments}x)
                   </span>
-                  <div className="w-full border border-indigo-200 bg-white rounded-lg p-2 font-mono font-bold text-indigo-900">
-                    {effectiveInstallments}x {formatBRL(effectiveInstallmentValue)} • Total: {formatBRL(contractTotalAmount)}
+                  <div className="w-full border border-indigo-200 bg-white rounded-lg p-2 font-mono text-indigo-900 space-y-0.5">
+                    <div className="font-bold">
+                      Total: {formatBRL(contractTotalAmount)}
+                    </div>
+                    <div className="text-[10px] text-slate-600">
+                      Matrícula: {formatBRL(enrollmentFee || 0)} • Curso: {formatBRL(roundCurrency(effectiveInstallmentValue * effectiveInstallments))} • Material: {formatBRL(materialFee || 0)}
+                    </div>
                   </div>
                 </div>
 
@@ -2501,7 +2530,7 @@ export const AddStudentTab: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+            <div className="grid grid-cols-2 md:grid-cols-6 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Forma de Pagamento</label>
                 <select
@@ -2524,6 +2553,18 @@ export const AddStudentTab: React.FC<Props> = ({
                   value={entryPaymentDate}
                   onChange={(e) => setEntryPaymentDate(e.target.value)}
                   className="w-full border border-slate-300 rounded-lg p-2 bg-white font-mono outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Valor Material (R$)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={materialFee}
+                  onChange={(e) => setMaterialFee(Math.max(0, Number(e.target.value || 0)))}
+                  className="w-full border border-indigo-300 bg-indigo-50/40 rounded-lg p-2 font-mono font-bold text-indigo-900 tabular-nums outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 

@@ -244,12 +244,17 @@ export const GenerateContractModal: React.FC<Props> = ({
   const [punctualityDiscountPercent, setPunctualityDiscountPercent] = useState<number>(
     editingContract?.punctualityDiscountPercent ?? 10
   );
-  const [workbooksCount, setWorkbooksCount] = useState<number>(editingContract?.workbooksCount ?? 4);
+  const [materialFee, setMaterialFee] = useState<number>(
+    editingContract?.materialFee ?? selectedStudent?.materialFee ?? 0
+  );
+  const [workbooksCount, setWorkbooksCount] = useState<number>(
+    editingContract?.workbooksCount ?? selectedStudent?.workbooksCount ?? 4
+  );
   const [materialPaymentMethod, setMaterialPaymentMethod] = useState<string>(
-    editingContract?.materialPaymentMethod || 'Isento'
+    editingContract?.materialPaymentMethod || selectedStudent?.materialPaymentMethod || 'Isento'
   );
   const [materialInstallments, setMaterialInstallments] = useState<number>(
-    editingContract?.materialInstallments ?? 0
+    editingContract?.materialInstallments ?? selectedStudent?.materialInstallments ?? 0
   );
 
   // Turma, Horário e Pormenores (puxados do sistema e editáveis após o cadastro)
@@ -373,6 +378,18 @@ export const GenerateContractModal: React.FC<Props> = ({
       if (typeof selectedStudent.enrollmentFee === 'number') {
         setEnrollmentFee(selectedStudent.enrollmentFee);
       }
+      if (typeof selectedStudent.materialFee === 'number') {
+        setMaterialFee(selectedStudent.materialFee);
+      }
+      if (typeof selectedStudent.workbooksCount === 'number') {
+        setWorkbooksCount(selectedStudent.workbooksCount);
+      }
+      if (selectedStudent.materialPaymentMethod) {
+        setMaterialPaymentMethod(selectedStudent.materialPaymentMethod);
+      }
+      if (typeof selectedStudent.materialInstallments === 'number') {
+        setMaterialInstallments(selectedStudent.materialInstallments);
+      }
       if (selectedStudent.enrollmentDate) {
         setStartDate(selectedStudent.enrollmentDate);
         setEntryPaymentDate(selectedStudent.enrollmentDate);
@@ -401,9 +418,14 @@ export const GenerateContractModal: React.FC<Props> = ({
     return calculateInstallmentEndDate(baseEntry, installments) || baseEntry || startDate;
   }, [startDate, entryPaymentDate, installments, editingContract]);
 
+  const courseSubtotal = useMemo(
+    () => Number((installments * installmentValue).toFixed(2)),
+    [installments, installmentValue]
+  );
+
   const totalAmount = useMemo(
-    () => installments * installmentValue + (enrollmentFee || 0),
-    [installments, installmentValue, enrollmentFee]
+    () => Number((courseSubtotal + (enrollmentFee || 0) + (materialFee || 0)).toFixed(2)),
+    [courseSubtotal, enrollmentFee, materialFee]
   );
 
   const [contractNumber, setContractNumber] = useState<string>(
@@ -432,6 +454,7 @@ export const GenerateContractModal: React.FC<Props> = ({
       course: selectedCourse,
       contractNumber,
       totalAmount,
+      courseAmount: courseSubtotal,
       enrollmentFee,
       enrollmentDueDate:
         editingContract?.enrollmentDueDate ||
@@ -459,6 +482,7 @@ export const GenerateContractModal: React.FC<Props> = ({
       entryPaymentDate,
       administrativeFee: editingContract?.administrativeFee ?? 0,
       punctualityDiscountPercent,
+      materialFee: Math.max(0, Number(materialFee || 0)),
       workbooksCount,
       materialPaymentMethod,
       materialInstallments,
@@ -476,6 +500,7 @@ export const GenerateContractModal: React.FC<Props> = ({
     studentCoursesSummary,
     contractNumber,
     totalAmount,
+    courseSubtotal,
     enrollmentFee,
     installments,
     installmentValue,
@@ -493,6 +518,7 @@ export const GenerateContractModal: React.FC<Props> = ({
     paymentMethod,
     entryPaymentDate,
     punctualityDiscountPercent,
+    materialFee,
     workbooksCount,
     materialPaymentMethod,
     materialInstallments,
@@ -628,6 +654,7 @@ export const GenerateContractModal: React.FC<Props> = ({
       entryPaymentDate,
       administrativeFee: editingContract?.administrativeFee ?? 0,
       punctualityDiscountPercent,
+      materialFee: Math.max(0, Number(materialFee || 0)),
       workbooksCount,
       materialPaymentMethod,
       materialInstallments,
@@ -1094,6 +1121,27 @@ export const GenerateContractModal: React.FC<Props> = ({
               </div>
             </div>
 
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-mono tabular-nums">
+              <div>
+                <span className="text-[10px] font-sans font-bold uppercase text-slate-400 block">Matrícula</span>
+                <strong className="text-slate-900">{formatBRL(enrollmentFee || 0)}</strong>
+              </div>
+              <div>
+                <span className="text-[10px] font-sans font-bold uppercase text-slate-400 block">
+                  Valor do Curso ({installments}x)
+                </span>
+                <strong className="text-slate-900">{formatBRL(courseSubtotal)}</strong>
+              </div>
+              <div>
+                <span className="text-[10px] font-sans font-bold uppercase text-slate-400 block">Valor de Material</span>
+                <strong className="text-slate-900">{formatBRL(materialFee || 0)}</strong>
+              </div>
+              <div className="sm:text-right">
+                <span className="text-[10px] font-sans font-bold uppercase text-indigo-700 block">Valor Total</span>
+                <strong className="text-emerald-700 font-black">{formatBRL(totalAmount)}</strong>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <span className="text-slate-500 font-bold block mb-1">Dia Vencimento</span>
@@ -1127,7 +1175,7 @@ export const GenerateContractModal: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 md:grid-cols-6 gap-3 pt-2 border-t border-slate-100">
+            <div className="grid grid-cols-2 md:grid-cols-7 gap-3 pt-2 border-t border-slate-100">
               <div className="col-span-2 md:col-span-2">
                 <span className="text-slate-500 font-bold block mb-1">Profissão do Aluno</span>
                 <input
@@ -1164,6 +1212,18 @@ export const GenerateContractModal: React.FC<Props> = ({
                     setStartDate(e.target.value);
                   }}
                   className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono text-[11px] outline-none"
+                />
+              </div>
+
+              <div>
+                <span className="text-slate-500 font-bold block mb-1">Valor Material (R$)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={materialFee}
+                  onChange={(e) => setMaterialFee(Math.max(0, Number(e.target.value || 0)))}
+                  className="w-full px-2.5 py-1.5 border border-indigo-300 bg-indigo-50/40 rounded-lg font-mono font-bold text-indigo-900 tabular-nums outline-none"
                 />
               </div>
 

@@ -76,6 +76,10 @@ interface Props {
       packageName?: string;
       enrollmentFee?: number;
       enrollmentPaymentStatus?: 'Pago' | 'Agendado';
+      materialFee?: number;
+      workbooksCount?: number;
+      materialPaymentMethod?: string;
+      materialInstallments?: number;
       entryPaymentDate?: string;
       paymentMethod?: string;
       sellerName?: string;

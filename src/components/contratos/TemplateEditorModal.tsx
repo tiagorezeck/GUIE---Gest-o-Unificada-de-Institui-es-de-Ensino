@@ -926,9 +926,13 @@ export const TemplateEditorModal: React.FC<Props> = ({
                       </div>
                       <div className="p-2.5 space-y-1.5 text-[10.5px]">
                         <div>
-                          <strong>Valor Total:</strong> {renderPreviewText('{{contrato.valor_total}}')} •{' '}
-                          <strong>Mensalidade:</strong> {renderPreviewText('{{contrato.valor_parcela}}')} •{' '}
                           <strong>Matrícula:</strong> {renderPreviewText('{{contrato.valor_matricula}}')} •{' '}
+                          <strong>Valor do Curso:</strong> {renderPreviewText('{{contrato.valor_curso}}')} •{' '}
+                          <strong>Valor de Material:</strong> {renderPreviewText('{{material.valor}}')} •{' '}
+                          <strong>Valor Total:</strong> {renderPreviewText('{{contrato.valor_total}}')}
+                        </div>
+                        <div>
+                          <strong>Mensalidade:</strong> {renderPreviewText('{{contrato.valor_parcela}}')} •{' '}
                           <strong>Parcelas:</strong> {renderPreviewText('{{contrato.quantidade_parcelas}}')} •{' '}
                           <strong>Vencimento:</strong> Dia {renderPreviewText('{{contrato.dia_vencimento}}')}
                         </div>

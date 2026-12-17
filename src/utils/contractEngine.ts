@@ -36,6 +36,7 @@ export const CONTRACT_PLACEHOLDERS: PlaceholderInfo[] = [
   { tag: '{{contrato.cursos_contratados}}', label: 'Cursos Contratados (Detalhado)', category: 'curso', example: 'ADM (Seg 19h) + Informática (Qua 19h)' },
   { tag: '{{plano.nome}}', label: 'Nome da Turma / Modalidade', category: 'turma', example: 'ING-A1-NOTURNO' },
   { tag: '{{contrato.valor_total}}', label: 'Valor Total Contratado', category: 'contrato', example: 'R$ 3.360,00' },
+  { tag: '{{contrato.valor_curso}}', label: 'Valor do Curso (Soma das Parcelas)', category: 'contrato', example: 'R$ 3.000,00' },
   { tag: '{{contrato.valor_matricula}}', label: 'Valor da Matrícula', category: 'contrato', example: 'R$ 99,90' },
   { tag: '{{contrato.vencimento_matricula}}', label: 'Vencimento da Matrícula', category: 'contrato', example: '10/10/2026' },
   { tag: '{{contrato.quantidade_parcelas}}', label: 'Quantidade de Parcelas', category: 'contrato', example: '12' },
@@ -71,6 +72,7 @@ export const CONTRACT_PLACEHOLDERS: PlaceholderInfo[] = [
   { tag: '{{contrato.forma_pagamento}}', label: 'Forma de Pagamento', category: 'contrato', example: 'PIX' },
   { tag: '{{contrato.taxa_administrativa}}', label: 'Taxa Administrativa por Boleto', category: 'contrato', example: 'R$ 0,00' },
   { tag: '{{contrato.desconto_pontualidade}}', label: 'Desconto de Pontualidade (%)', category: 'contrato', example: '10%' },
+  { tag: '{{material.valor}}', label: 'Valor do Material Didático', category: 'material', example: 'R$ 350,00' },
   { tag: '{{material.apostilas}}', label: 'Quantidade de Apostilas', category: 'material', example: '4' },
   { tag: '{{material.forma_pagamento}}', label: 'Forma de Pagamento do Material', category: 'material', example: 'Isento' },
   { tag: '{{material.parcelas}}', label: 'Quantidade de Parcelas do Material', category: 'material', example: '0' },
@@ -347,6 +349,7 @@ export interface ContractDataMap {
   course?: Course;
   contractNumber: string;
   totalAmount: number;
+  courseAmount?: number;
   enrollmentFee?: number;
   enrollmentDueDate?: string;
   enrollmentDate?: string;
@@ -365,6 +368,7 @@ export interface ContractDataMap {
   entryPaymentDate?: string;
   administrativeFee?: number;
   punctualityDiscountPercent?: number;
+  materialFee?: number;
   workbooksCount?: number;
   materialPaymentMethod?: string;
   materialInstallments?: number;
@@ -469,7 +473,12 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
       : data.customCourseName || data.student.courseName || data.course?.name || 'Curso Regular';
 
   const punctuality = data.punctualityDiscountPercent ?? 10;
-  const enrollmentFeeVal = data.enrollmentFee ?? data.student.enrollmentFee ?? 0;
+  const enrollmentFeeVal = Math.max(0, Number(data.enrollmentFee ?? data.student.enrollmentFee ?? 0));
+  const materialFeeVal = Math.max(0, Number(data.materialFee ?? data.student.materialFee ?? 0));
+  const courseAmountVal =
+    typeof data.courseAmount === 'number' && !Number.isNaN(data.courseAmount)
+      ? Math.max(0, Number(data.courseAmount.toFixed(2)))
+      : Number((Math.max(0, Number(data.installments || 0)) * Math.max(0, Number(data.installmentValue || 0))).toFixed(2));
   const enrollmentDueVal =
     data.enrollmentDueDate || data.student.enrollmentDueDate || data.enrollmentDate || data.student.enrollmentDate || data.startDate;
   const effectiveDueDay = Math.max(1, Math.min(31, Number(data.dueDay || data.student.dueDay || 10)));
@@ -503,6 +512,7 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
       data.classItem?.name ||
       'Turma Regular',
     '{{contrato.valor_total}}': formatBRL(data.totalAmount),
+    '{{contrato.valor_curso}}': formatBRL(courseAmountVal),
     '{{contrato.valor_matricula}}': formatBRL(enrollmentFeeVal),
     '{{contrato.vencimento_matricula}}': formatDateBRL(enrollmentDueVal) || 'Não informado',
     '{{contrato.quantidade_parcelas}}': String(data.installments || 12),
@@ -554,9 +564,11 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
         : 'Sem desconto',
     '{{contrato.motivo_desconto}}': data.discountReason || data.student.discountReason || '',
     '{{pacote.nome}}': resolvedPackageName,
-    '{{material.apostilas}}': String(data.workbooksCount ?? 4),
-    '{{material.forma_pagamento}}': data.materialPaymentMethod || 'Isento',
-    '{{material.parcelas}}': String(data.materialInstallments ?? 0),
+    '{{material.valor}}': formatBRL(materialFeeVal),
+    '{{contrato.valor_material}}': formatBRL(materialFeeVal),
+    '{{material.apostilas}}': String(data.workbooksCount ?? data.student.workbooksCount ?? 4),
+    '{{material.forma_pagamento}}': data.materialPaymentMethod || data.student.materialPaymentMethod || 'Isento',
+    '{{material.parcelas}}': String(data.materialInstallments ?? data.student.materialInstallments ?? 0),
   };
 }
 
@@ -743,12 +755,29 @@ export function renderFichaMatriculaHtml(
 
   <div class="text-center font-extrabold uppercase tracking-wide py-1 px-3 border-b border-slate-400 bg-slate-100">${paymentTitle}</div>
   <div class="p-2.5 space-y-2 leading-relaxed">
-    <div class="flex flex-wrap gap-x-5 gap-y-0.5 font-mono tabular-nums">
-      <span><strong>Valor da Matrícula:</strong> ${e('{{contrato.valor_matricula}}')}</span>
-      <span><strong>Vencimento da Matrícula:</strong> ${e('{{contrato.vencimento_matricula}}')}</span>
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded border border-slate-300 bg-slate-50/80 p-2 font-mono tabular-nums">
+      <div>
+        <div class="text-[9px] font-sans font-bold uppercase tracking-wider text-slate-500">Matrícula</div>
+        <div class="font-bold text-slate-900">${e('{{contrato.valor_matricula}}')}</div>
+      </div>
+      <div>
+        <div class="text-[9px] font-sans font-bold uppercase tracking-wider text-slate-500">Valor do Curso</div>
+        <div class="font-bold text-slate-900">${e('{{contrato.valor_curso}}')}</div>
+      </div>
+      <div>
+        <div class="text-[9px] font-sans font-bold uppercase tracking-wider text-slate-500">Valor de Material</div>
+        <div class="font-bold text-slate-900">${e('{{material.valor}}')}</div>
+      </div>
+      <div class="sm:text-right">
+        <div class="text-[9px] font-sans font-bold uppercase tracking-wider text-indigo-700">Valor Total</div>
+        <div class="font-black text-slate-950">${e('{{contrato.valor_total}}')}</div>
+      </div>
     </div>
     <div class="flex flex-wrap gap-x-5 gap-y-0.5 font-mono tabular-nums">
-      <span><strong>Valor Total do Curso:</strong> ${e('{{contrato.valor_total}}')}</span>
+      <span><strong>Vencimento da Matrícula:</strong> ${e('{{contrato.vencimento_matricula}}')}</span>
+      <span><strong>Material Didático:</strong> ${e('{{material.apostilas}}')} apostila(s) (${e('{{material.forma_pagamento}}')}${Number(data.materialInstallments ?? data.student.materialInstallments ?? 0) > 0 ? ` • ${Number(data.materialInstallments ?? data.student.materialInstallments ?? 0)}x` : ''})</span>
+    </div>
+    <div class="flex flex-wrap gap-x-5 gap-y-0.5 font-mono tabular-nums">
       <span><strong>Mensalidade / Parcela:</strong> ${e('{{contrato.valor_parcela}}')}</span>
       <span><strong>Quantidade de parcelas:</strong> ${e('{{contrato.quantidade_parcelas}}')}</span>
       <span><strong>Data Entrada (Início):</strong> ${e('{{contrato.data_entrada}}')}</span>

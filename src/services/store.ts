@@ -616,9 +616,10 @@ function buildContractHtmlFromDeps(
     entryPaymentDate: c.entryPaymentDate || c.startDate,
     administrativeFee: c.administrativeFee ?? 0,
     punctualityDiscountPercent: c.punctualityDiscountPercent ?? 10,
-    workbooksCount: c.workbooksCount ?? 4,
-    materialPaymentMethod: c.materialPaymentMethod || 'Isento',
-    materialInstallments: c.materialInstallments ?? 0,
+    materialFee: c.materialFee ?? student.materialFee ?? 0,
+    workbooksCount: c.workbooksCount ?? student.workbooksCount ?? 4,
+    materialPaymentMethod: c.materialPaymentMethod || student.materialPaymentMethod || 'Isento',
+    materialInstallments: c.materialInstallments ?? student.materialInstallments ?? 0,
     customCourseName: c.courseName,
     customClassName: c.className,
     customScheduleTime: c.classScheduleOverride,
@@ -3479,6 +3480,10 @@ export const SchoolStore = {
       packageName?: string;
       enrollmentFee?: number;
       enrollmentPaymentStatus?: 'Pago' | 'Agendado';
+      materialFee?: number;
+      workbooksCount?: number;
+      materialPaymentMethod?: string;
+      materialInstallments?: number;
       entryPaymentDate?: string;
       paymentMethod?: string;
       sellerName?: string;
@@ -3542,6 +3547,10 @@ export const SchoolStore = {
       )
     );
     const enrollmentFee = Math.max(0, Number(opts?.enrollmentFee ?? student.enrollmentFee ?? 0));
+    const materialFee = Math.max(0, Number(opts?.materialFee ?? student.materialFee ?? 0));
+    const workbooksCount = Math.max(0, Number(opts?.workbooksCount ?? student.workbooksCount ?? 4));
+    const materialPaymentMethod = (opts?.materialPaymentMethod || student.materialPaymentMethod || 'Isento').trim();
+    const materialInstallments = Math.max(0, Number(opts?.materialInstallments ?? student.materialInstallments ?? 0));
     const hasOverrideTotal =
       typeof opts?.totalAmountOverride === 'number' && opts.totalAmountOverride > 0;
     const hasOverrideInstallment =
@@ -3551,7 +3560,7 @@ export const SchoolStore = {
     const installmentValue = hasOverrideInstallment
       ? Number(opts!.installmentValueOverride!.toFixed(2))
       : hasOverrideTotal
-      ? Number((Math.max(0, opts!.totalAmountOverride! - enrollmentFee) / installments).toFixed(2))
+      ? Number((Math.max(0, opts!.totalAmountOverride! - enrollmentFee - materialFee) / installments).toFixed(2))
       : resolvedPackageId || resolvedPackageName
       ? Number(student.monthlyFee || course?.monthlyFee || 0)
       : isMulti && courseSummary
@@ -3560,10 +3569,10 @@ export const SchoolStore = {
     const totalAmount = hasOverrideTotal
       ? Number(opts!.totalAmountOverride!.toFixed(2))
       : hasOverrideInstallment || resolvedPackageId || resolvedPackageName
-      ? Number((installmentValue * installments + enrollmentFee).toFixed(2))
+      ? Number((installmentValue * installments + enrollmentFee + materialFee).toFixed(2))
       : isMulti && courseSummary
-      ? Number((courseSummary.totalTuitionAmount + enrollmentFee).toFixed(2))
-      : Number((installmentValue * installments + enrollmentFee).toFixed(2));
+      ? Number((courseSummary.totalTuitionAmount + enrollmentFee + materialFee).toFixed(2))
+      : Number((installmentValue * installments + enrollmentFee + materialFee).toFixed(2));
 
     const originalInstallmentValue =
       typeof opts?.originalInstallmentValue === 'number' && opts.originalInstallmentValue > 0
@@ -3644,9 +3653,10 @@ export const SchoolStore = {
       entryPaymentDate: effectiveEntry,
       administrativeFee: 0,
       punctualityDiscountPercent: 10,
-      workbooksCount: 0,
-      materialPaymentMethod: 'Isento',
-      materialInstallments: 0,
+      materialFee,
+      workbooksCount,
+      materialPaymentMethod,
+      materialInstallments,
       customCourseName: combinedCourseName,
       customClassName: combinedClassName,
       packageId: resolvedPackageId,
@@ -3684,6 +3694,10 @@ export const SchoolStore = {
       enrollmentFee,
       enrollmentDueDate,
       enrollmentPaymentStatus,
+      materialFee,
+      workbooksCount,
+      materialPaymentMethod,
+      materialInstallments,
       installments,
       installmentValue,
       dueDay: clampedDueDay,
@@ -3741,6 +3755,10 @@ export const SchoolStore = {
       packageName?: string;
       enrollmentFee?: number;
       enrollmentPaymentStatus?: 'Pago' | 'Agendado';
+      materialFee?: number;
+      workbooksCount?: number;
+      materialPaymentMethod?: string;
+      materialInstallments?: number;
       entryPaymentDate?: string;
       paymentMethod?: string;
       sellerName?: string;
@@ -3850,6 +3868,7 @@ export const SchoolStore = {
       )
     );
     const enrollmentFee = Math.max(0, Number(options?.enrollmentFee ?? newStudent.enrollmentFee ?? 0));
+    const materialFee = Math.max(0, Number(options?.materialFee ?? newStudent.materialFee ?? 0));
 
     if (!options?.skipAutoContract) {
       this.createOfficialContractForStudent(newStudent, {
@@ -3863,6 +3882,10 @@ export const SchoolStore = {
         packageName: newStudent.packageName,
         enrollmentFee,
         enrollmentPaymentStatus,
+        materialFee,
+        workbooksCount: options?.workbooksCount ?? newStudent.workbooksCount,
+        materialPaymentMethod: options?.materialPaymentMethod ?? newStudent.materialPaymentMethod,
+        materialInstallments: options?.materialInstallments ?? newStudent.materialInstallments,
         entryPaymentDate: options?.entryPaymentDate || newStudent.enrollmentDate,
         paymentMethod: options?.paymentMethod,
         sellerName: options?.sellerName,
@@ -3913,7 +3936,7 @@ export const SchoolStore = {
         typeof options?.installmentValueOverride === 'number' && options.installmentValueOverride > 0
           ? Number(options.installmentValueOverride.toFixed(2))
           : typeof options?.totalAmountOverride === 'number' && options.totalAmountOverride > 0
-          ? Number((Math.max(0, options.totalAmountOverride - enrollmentFee) / totalInstallments).toFixed(2))
+          ? Number((Math.max(0, options.totalAmountOverride - enrollmentFee - materialFee) / totalInstallments).toFixed(2))
           : newStudent.packageId || newStudent.packageName
           ? Number(newStudent.monthlyFee || 0)
           : normalizedEnrolledCourses && normalizedEnrolledCourses.length > 1 && courseSummary
@@ -4182,6 +4205,10 @@ export const SchoolStore = {
             enrollmentDueDate: updatedStudent.enrollmentDueDate ?? c.enrollmentDueDate,
             enrollmentPaymentStatus:
               updatedStudent.enrollmentPaymentStatus ?? c.enrollmentPaymentStatus,
+            materialFee: updatedStudent.materialFee ?? c.materialFee,
+            workbooksCount: updatedStudent.workbooksCount ?? c.workbooksCount,
+            materialPaymentMethod: updatedStudent.materialPaymentMethod ?? c.materialPaymentMethod,
+            materialInstallments: updatedStudent.materialInstallments ?? c.materialInstallments,
           };
         }
         return c;

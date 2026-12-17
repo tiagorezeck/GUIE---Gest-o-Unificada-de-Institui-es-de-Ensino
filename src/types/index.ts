@@ -127,6 +127,10 @@ export interface Student {
   enrollmentDueDate?: string;
   enrollmentPaymentStatus?: 'Pago' | 'Agendado';
   enrollmentPaidDate?: string;
+  materialFee?: number;
+  workbooksCount?: number;
+  materialPaymentMethod?: string;
+  materialInstallments?: number;
   baseMonthlyFee?: number;
   discountPercent?: number;
   discountReason?: string;
@@ -634,6 +638,7 @@ export interface Contract {
   entryPaymentDate?: string;
   administrativeFee?: number;
   punctualityDiscountPercent?: number;
+  materialFee?: number;
   workbooksCount?: number;
   materialPaymentMethod?: string;
   materialInstallments?: number;
