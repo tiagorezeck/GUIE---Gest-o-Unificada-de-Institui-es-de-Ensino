@@ -1165,7 +1165,7 @@ export interface SchoolCalendarEvent {
   endDate?: string; // YYYY-MM-DD (optional multi-day range)
   startTime: string; // HH:MM
   endTime?: string; // HH:MM
-  type: 'evento' | 'reuniao' | 'avaliacao' | 'reposicao' | 'feriado' | 'fechamento' | 'workshop';
+  type: 'evento' | 'reuniao' | 'avaliacao' | 'reposicao' | 'feriado' | 'fechamento' | 'workshop' | 'cancelado';
   classId?: string; // Optional: specific class, or empty for all/general
   className?: string;
   room?: string;

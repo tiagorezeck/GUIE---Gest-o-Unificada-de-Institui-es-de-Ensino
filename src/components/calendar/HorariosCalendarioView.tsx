@@ -17,6 +17,7 @@ import {
   X,
   Repeat,
   CalendarOff,
+  CheckCircle2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ClassItem, SchoolCalendarEvent } from '../../types';
@@ -41,7 +42,20 @@ const WEEKDAYS = [
   { short: 'Sáb', full: 'Sábado', key: 'Sábado' },
 ];
 
-const isClosureEventType = (type?: string) => type === 'feriado' || type === 'fechamento';
+const isClosureEventType = (type?: string) =>
+  type === 'feriado' || type === 'fechamento' || type === 'cancelado';
+
+function extractScheduleEndMinutes(scheduleTime?: string): number | null {
+  if (!scheduleTime) return null;
+  const matches = String(scheduleTime).match(/(\d{1,2})[:h](\d{2})?/g);
+  if (!matches || matches.length < 2) return null;
+  const last = matches[matches.length - 1];
+  const parts = last.split(/[:h]/);
+  const hh = Number(parts[0]);
+  const mm = Number(parts[1] || 0);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm)) return null;
+  return hh * 60 + mm;
+}
 
 function enumerateDateRange(startDate: string, endDate?: string): string[] {
   if (!endDate || endDate <= startDate) return [startDate];
@@ -67,11 +81,14 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
   const store = useSchoolStore();
   const classes = store.classes || [];
   const events = store.events || [];
+  const lessonLogs = store.lessonLogs || [];
+  const attendance = store.attendance || [];
+  const pedagogicalExecutions = store.pedagogicalExecutions || [];
 
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const [viewMode, setViewMode] = useState<ViewMode>('tabela');
   const [selectedClassId, setSelectedClassId] = useState<string>('all');
-  const [selectedType, setSelectedType] = useState<string>('all'); // all, aulas, eventos, fechamentos
+  const [selectedType, setSelectedType] = useState<string>('all'); // all, aulas, realizadas, eventos, fechamentos
   const [searchTerm, setSearchTerm] = useState('');
 
   // Modals
@@ -81,9 +98,13 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
     type: 'class' | 'event';
     item: any;
     dateStr: string;
+    isCompleted?: boolean;
+    completionReason?: string;
+    isCancelled?: boolean;
+    cancellationEvent?: SchoolCalendarEvent;
   } | null>(null);
 
-  // New Event Form (extra activities default green)
+  // New Event Form (extra activities default yellow/amber)
   const [newEvent, setNewEvent] = useState<Omit<SchoolCalendarEvent, 'id'>>({
     title: '',
     date: new Date().toISOString().split('T')[0],
@@ -94,16 +115,17 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
     className: '',
     room: '',
     teacherName: '',
-    color: 'emerald',
+    color: 'amber',
     description: '',
     audience: 'todos',
     isRecurring: false,
   });
 
-  // New Holiday / School Closure Form
+  // New Holiday / School Closure / Class Cancellation Form
   const [closureForm, setClosureForm] = useState<{
     title: string;
-    type: 'feriado' | 'fechamento';
+    type: 'feriado' | 'fechamento' | 'cancelado';
+    classId: string;
     startDate: string;
     endDate: string;
     suspendClasses: boolean;
@@ -111,6 +133,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
   }>({
     title: '',
     type: 'feriado',
+    classId: '',
     startDate: new Date().toISOString().split('T')[0],
     endDate: '',
     suspendClasses: true,
@@ -215,18 +238,31 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
     return false;
   };
 
+  const nowLocal = new Date();
+  const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+  const nowMinutes = nowLocal.getHours() * 60 + nowLocal.getMinutes();
+
   // Match Classes & Events for each Day
   const getDayData = (weekdayKey: string, dateStr: string) => {
     const rawEventsOnDay = events.filter((e) => eventMatchesDate(e, dateStr));
-    const closureEventsOnDay = rawEventsOnDay.filter((e) => isClosureEventType(e.type));
+    const schoolWideClosures = rawEventsOnDay.filter(
+      (e) => isClosureEventType(e.type) && !e.classId
+    );
+    const classScopedClosures = rawEventsOnDay.filter(
+      (e) => isClosureEventType(e.type) && Boolean(e.classId)
+    );
     const extraEventsOnDay = rawEventsOnDay.filter((e) => !isClosureEventType(e.type));
-    const hasClosure = closureEventsOnDay.length > 0;
-    const suspendsClasses = closureEventsOnDay.some((e) => e.suspendClasses !== false);
+    const hasClosure = schoolWideClosures.length > 0;
+    const suspendsClasses = schoolWideClosures.some((e) => e.suspendClasses !== false);
     const hasExtraActivity = extraEventsOnDay.length > 0;
+    const matchedClassIdsOnDay = new Set<string>();
 
-    // 1. Fixed Classes on this weekday (suppressed if school is closed with suspendClasses)
+    // 1. Fixed Classes on this weekday (suppressed if school-wide closure suspends all classes)
     const matchedClasses =
-      suspendsClasses || selectedType === 'eventos' || selectedType === 'fechamentos'
+      suspendsClasses || selectedType === 'eventos'
         ? []
         : classes
             .filter((c) => {
@@ -251,32 +287,84 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
 
               return true;
             })
-            .map((c) => ({
-              type: 'class' as const,
-              isClosure: false,
-              isExtraEvent: false,
-              id: `class-${c.id}-${dateStr}`,
-              rawId: c.id,
-              title: c.name,
-              subtitle: `${c.courseName} • ${c.room}`,
-              time: c.scheduleTime,
-              teacher: c.teacherName,
-              room: c.room,
-              color: 'sky',
-              isRecurring: true,
-              item: c,
-            }));
+            .map((c) => {
+              matchedClassIdsOnDay.add(c.id);
+              const cancellationEvent = classScopedClosures.find((e) => e.classId === c.id);
+              const isCancelled = Boolean(cancellationEvent);
+
+              const hasExecutedPonto = pedagogicalExecutions.some(
+                (ex) =>
+                  ex.classId === c.id &&
+                  ex.date === dateStr &&
+                  (ex.status === 'encerrada' || ex.status === 'ajustada')
+              );
+              const hasLog = lessonLogs.some((l) => l.classId === c.id && l.date === dateStr);
+              const hasAttendance = attendance.some(
+                (a) => a.classId === c.id && a.date === dateStr && (a.entries?.length || 0) > 0
+              );
+              const endMins = extractScheduleEndMinutes(c.scheduleTime);
+              const hasElapsedByTime =
+                dateStr < todayStr ||
+                (dateStr === todayStr && endMins !== null && nowMinutes >= endMins) ||
+                c.status === 'Encerrada';
+
+              const isCompleted =
+                !isCancelled && (hasExecutedPonto || hasLog || hasAttendance || hasElapsedByTime);
+              const completionReason = hasExecutedPonto
+                ? 'Ponto Pedagógico encerrado'
+                : hasLog || hasAttendance
+                ? 'Diário / chamada registrada'
+                : hasElapsedByTime
+                ? 'Horário da aula já concluído'
+                : undefined;
+
+              return {
+                type: 'class' as const,
+                isClosure: false,
+                isCancelled,
+                isCompleted,
+                completionReason,
+                cancellationEvent,
+                isExtraEvent: false,
+                id: `class-${c.id}-${dateStr}`,
+                rawId: c.id,
+                title: c.name,
+                subtitle: isCancelled
+                  ? `CANCELADA • ${cancellationEvent?.title || 'Sem aula neste dia'}`
+                  : isCompleted
+                  ? `${c.courseName} • Aula realizada`
+                  : `${c.courseName} • ${c.room}`,
+                time: c.scheduleTime,
+                teacher: c.teacherName,
+                room: c.room,
+                color: isCancelled ? 'rose' : isCompleted ? 'emerald' : 'sky',
+                isRecurring: true,
+                item: c,
+              };
+            })
+            .filter((entry) => {
+              if (selectedType === 'realizadas') return entry.isCompleted;
+              if (selectedType === 'fechamentos') return entry.isCancelled;
+              return true;
+            });
 
     // 2. Scheduled Events & Closures on this date
     const matchedEvents =
-      selectedType === 'aulas'
+      selectedType === 'aulas' || selectedType === 'realizadas'
         ? []
         : rawEventsOnDay
             .filter((e) => {
               const closure = isClosureEventType(e.type);
+              // Skip duplicate standalone event chip if the class-specific cancellation already renders directly on that class card
+              if (closure && e.classId && matchedClassIdsOnDay.has(e.classId)) {
+                return false;
+              }
               if (selectedType === 'fechamentos' && !closure) return false;
               if (selectedType === 'eventos' && closure) return false;
               if (!closure && selectedClassId !== 'all' && e.classId && e.classId !== selectedClassId) {
+                return false;
+              }
+              if (closure && e.classId && selectedClassId !== 'all' && e.classId !== selectedClassId) {
                 return false;
               }
 
@@ -295,6 +383,10 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
               return {
                 type: 'event' as const,
                 isClosure: closure,
+                isCancelled: e.type === 'cancelado',
+                isCompleted: false,
+                completionReason: undefined as string | undefined,
+                cancellationEvent: undefined as SchoolCalendarEvent | undefined,
                 isExtraEvent: !closure,
                 id: `${e.id}-${dateStr}`,
                 rawId: e.id,
@@ -302,24 +394,28 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                 subtitle: closure
                   ? e.type === 'feriado'
                     ? 'FERIADO • Escola Fechada'
+                    : e.type === 'cancelado'
+                    ? `CANCELADA • ${e.className || 'Sem Aula'}`
                     : 'FECHAMENTO • Sem Atendimento'
                   : `${e.type.toUpperCase()} • ${e.room || 'Atividade Extra'}`,
                 time: closure ? 'Dia todo' : e.endTime ? `${e.startTime} - ${e.endTime}` : e.startTime,
                 teacher: e.teacherName || 'Coordenação',
                 room: e.room,
-                color: closure ? 'rose' : 'emerald',
+                color: closure ? 'rose' : 'amber',
                 isRecurring: !!e.isRecurring,
                 item: e,
               };
             });
 
-    // Closures first, then sorted by time
-    const items = [...matchedEvents.filter((m) => m.isClosure), ...matchedClasses, ...matchedEvents.filter((m) => !m.isClosure)].sort(
-      (a, b) => {
-        if (a.isClosure !== b.isClosure) return a.isClosure ? -1 : 1;
-        return a.time.localeCompare(b.time);
-      }
-    );
+    // Closures/Cancellations first, then sorted by time
+    const items = [
+      ...matchedEvents.filter((m) => m.isClosure),
+      ...matchedClasses,
+      ...matchedEvents.filter((m) => !m.isClosure),
+    ].sort((a, b) => {
+      if (a.isClosure !== b.isClosure) return a.isClosure ? -1 : 1;
+      return a.time.localeCompare(b.time);
+    });
 
     return {
       items,
@@ -330,22 +426,35 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
   };
 
   // Color helper for badges and chips:
-  // - Regular classes: sky blue
-  // - Extra events (outside regular classes): GREEN
-  // - Holidays / School closures: ROSE / RED
-  const getColorStyles = (isClass?: boolean, isClosure?: boolean) => {
-    if (isClosure) {
+  // - Regular upcoming classes: sky blue
+  // - Completed classes ("Aulas já realizadas"): GREEN (emerald)
+  // - Extra events ("Atividades extras"): YELLOW (amber)
+  // - Holidays / School closures / Cancelled classes ("sem aula"): RED (rose)
+  const getColorStyles = (opts: {
+    isClass?: boolean;
+    isClosure?: boolean;
+    isCancelled?: boolean;
+    isCompleted?: boolean;
+  }) => {
+    if (opts.isClosure || opts.isCancelled) {
       return {
         bg: 'bg-rose-100 text-rose-950 border-rose-300 hover:bg-rose-200',
         dot: 'bg-rose-600',
         badge: 'bg-rose-600 text-white',
       };
     }
-    if (!isClass) {
+    if (opts.isCompleted) {
       return {
         bg: 'bg-emerald-100/95 text-emerald-950 border-emerald-400 hover:bg-emerald-200',
         dot: 'bg-emerald-600',
         badge: 'bg-emerald-600 text-white',
+      };
+    }
+    if (!opts.isClass) {
+      return {
+        bg: 'bg-amber-100/95 text-amber-950 border-amber-400 hover:bg-amber-200',
+        dot: 'bg-amber-500',
+        badge: 'bg-amber-400 text-amber-950',
       };
     }
     return {
@@ -363,7 +472,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
     const closure = isClosureEventType(newEvent.type);
     store.addEvent({
       ...newEvent,
-      color: closure ? 'rose' : 'emerald',
+      color: closure ? 'rose' : 'amber',
       suspendClasses: closure ? true : false,
       className: newEvent.classId
         ? classes.find((c) => c.id === newEvent.classId)?.name
@@ -372,8 +481,8 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
 
     toast.success(
       closure
-        ? `Feriado/Fechamento "${newEvent.title}" registrado no calendário!`
-        : `Atividade extra "${newEvent.title}" adicionada ao calendário!`
+        ? `Feriado/Cancelamento "${newEvent.title}" registrado em vermelho no calendário!`
+        : `Atividade extra "${newEvent.title}" adicionada em amarelo ao calendário!`
     );
 
     setIsAddEventOpen(false);
@@ -387,56 +496,91 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
       className: '',
       room: '',
       teacherName: '',
-      color: 'emerald',
+      color: 'amber',
       description: '',
       audience: 'todos',
       isRecurring: false,
     });
   };
 
-  // Handle Save Holiday / School Closure
+  // Handle Save Holiday / School Closure / Class Cancellation
   const handleSaveClosure = (e: React.FormEvent) => {
     e.preventDefault();
     if (!closureForm.title.trim() || !closureForm.startDate) return;
+
+    const targetCls =
+      closureForm.type === 'cancelado' && closureForm.classId
+        ? classes.find((c) => c.id === closureForm.classId)
+        : undefined;
 
     const dates = enumerateDateRange(closureForm.startDate, closureForm.endDate);
     dates.forEach((dStr) => {
       store.addEvent({
         title: closureForm.title.trim(),
         date: dStr,
-        startTime: '00:00',
-        endTime: '23:59',
+        startTime: targetCls ? targetCls.scheduleTime.split('-')[0].trim() : '00:00',
+        endTime: targetCls ? targetCls.scheduleTime.split('-')[1]?.trim() || '23:59' : '23:59',
         type: closureForm.type,
-        classId: '',
-        className: 'Toda a Escola (Fechada)',
-        room: 'Unidade Fechada',
+        classId: targetCls?.id || '',
+        className: targetCls ? targetCls.name : 'Toda a Escola (Fechada)',
+        room: targetCls ? targetCls.room : 'Unidade Fechada',
         color: 'rose',
-        suspendClasses: closureForm.suspendClasses,
+        suspendClasses: targetCls ? true : closureForm.suspendClasses,
         description:
           closureForm.description.trim() ||
           (closureForm.type === 'feriado'
             ? 'Feriado cadastrado — sem expediente escolar.'
+            : closureForm.type === 'cancelado'
+            ? 'Aula cancelada — não ocorrerá nesta data.'
             : 'Fechamento programado — unidade não abrirá nesta data.'),
-        audience: 'todos',
+        audience: targetCls ? 'turma' : 'todos',
         isRecurring: false,
       });
     });
 
     toast.success(
       dates.length > 1
-        ? `${dates.length} dias marcados como "${closureForm.title}" (escola fechada).`
-        : `Dia marcado como "${closureForm.title}" (escola fechada).`
+        ? `${dates.length} dias marcados em vermelho como "${closureForm.title}".`
+        : `Dia marcado em vermelho como "${closureForm.title}".`
     );
 
     setIsAddClosureOpen(false);
     setClosureForm({
       title: '',
       type: 'feriado',
+      classId: '',
       startDate: new Date().toISOString().split('T')[0],
       endDate: '',
       suspendClasses: true,
       description: '',
     });
+  };
+
+  const handleToggleCancelClassOnDate = (cls: ClassItem, dateStr: string, existingCancel?: SchoolCalendarEvent) => {
+    if (existingCancel) {
+      store.deleteEvent(existingCancel.id);
+      toast.success(`Aula de "${cls.name}" em ${dateStr} reativada no calendário.`);
+      setSelectedItemDetail(null);
+      return;
+    }
+    store.addEvent({
+      title: `Cancelada: ${cls.name}`,
+      date: dateStr,
+      startTime: cls.scheduleTime.split('-')[0]?.trim() || '00:00',
+      endTime: cls.scheduleTime.split('-')[1]?.trim() || '23:59',
+      type: 'cancelado',
+      classId: cls.id,
+      className: cls.name,
+      room: cls.room,
+      teacherName: cls.teacherName,
+      color: 'rose',
+      suspendClasses: true,
+      description: 'Aula cancelada manualmente no calendário de horários.',
+      audience: 'turma',
+      isRecurring: false,
+    });
+    toast.success(`Aula de "${cls.name}" marcada como cancelada (vermelho) em ${dateStr}.`);
+    setSelectedItemDetail(null);
   };
 
   const agendaList = useMemo(() => {
@@ -473,7 +617,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
       });
 
     return list;
-  }, [calendarDays, classes, events, selectedClassId, selectedType, searchTerm]);
+  }, [calendarDays, classes, events, lessonLogs, attendance, pedagogicalExecutions, selectedClassId, selectedType, searchTerm]);
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
@@ -485,7 +629,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
             <button
               type="button"
               onClick={() => setIsAddEventOpen(true)}
-              className="px-4 py-2 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-700 hover:to-emerald-800 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition"
+              className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition"
             >
               <Plus className="w-4 h-4" />
               <span>Novo Evento</span>
@@ -497,7 +641,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
               className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition"
             >
               <CalendarOff className="w-4 h-4" />
-              <span>Feriado / Fechamento</span>
+              <span>Feriado / Cancelar Aula</span>
             </button>
 
             {/* Navigation Buttons: < Today > */}
@@ -593,24 +737,29 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
               >
                 <option value="all">Aulas, Eventos e Feriados</option>
                 <option value="aulas">Apenas Turmas Fixas</option>
+                <option value="realizadas">Apenas Aulas Já Realizadas</option>
                 <option value="eventos">Apenas Atividades Extras (Eventos)</option>
-                <option value="fechamentos">Apenas Feriados e Fechamentos</option>
+                <option value="fechamentos">Feriados, Fechamentos e Cancelamentos</option>
               </select>
             </div>
 
             {/* Legenda visual rápida */}
-            <div className="hidden xl:flex items-center gap-3 pl-2 text-[11px] font-semibold text-slate-600">
+            <div className="flex flex-wrap items-center gap-3 pl-1 text-[11px] font-semibold text-slate-600">
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-sky-200 border border-sky-400" />
+                <span className="w-3 h-3 rounded-full bg-sky-200 border-2 border-sky-500 inline-block" />
                 Aulas comuns
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-3.5 h-3.5 rounded-full bg-emerald-100 border-2 border-emerald-600 inline-block" />
+                <span className="w-3 h-3 rounded-full bg-emerald-200 border-2 border-emerald-600 inline-block" />
+                Aulas já realizadas
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-full bg-amber-200 border-2 border-amber-500 inline-block" />
                 Atividades extras
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-3.5 h-3.5 rounded-full bg-rose-600 inline-block" />
-                Feriado / Fechado
+                <span className="w-3 h-3 rounded-full bg-rose-600 inline-block" />
+                Feriado / Fechado / Cancelado
               </span>
             </div>
           </div>
@@ -663,8 +812,8 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                   ? 'bg-rose-600 text-white border-2 border-rose-700 shadow-xs'
                   : hasExtraActivity
                   ? day.isToday
-                    ? 'bg-emerald-600 text-white border-2 border-emerald-700 ring-2 ring-blue-500 ring-offset-1 shadow-xs'
-                    : 'bg-emerald-100 text-emerald-900 border-2 border-emerald-600 font-extrabold shadow-2xs'
+                    ? 'bg-amber-500 text-slate-950 border-2 border-amber-600 ring-2 ring-blue-500 ring-offset-1 shadow-xs'
+                    : 'bg-amber-100 text-amber-950 border-2 border-amber-500 font-extrabold shadow-2xs'
                   : day.isToday
                   ? 'bg-blue-600 text-white shadow-xs'
                   : day.isCurrentMonth
@@ -683,7 +832,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                           className={`inline-flex items-center justify-center text-xs font-bold rounded-full w-6 h-6 transition ${dayNumberBadgeClass}`}
                           title={
                             hasClosure
-                              ? 'Dia de feriado / escola fechada'
+                              ? 'Dia de feriado / escola fechada / sem aula'
                               : hasExtraActivity
                               ? 'Dia com atividades extras agendadas'
                               : undefined
@@ -714,7 +863,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                             setIsAddClosureOpen(true);
                           }}
                           className="p-0.5 hover:bg-rose-100 hover:text-rose-700 text-slate-400 rounded transition"
-                          title="Marcar Feriado / Fechamento neste dia"
+                          title="Marcar Feriado / Fechamento / Cancelar Aula"
                         >
                           <CalendarOff className="w-3 h-3" />
                         </button>
@@ -724,7 +873,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                             setNewEvent((prev) => ({ ...prev, date: day.dateStr }));
                             setIsAddEventOpen(true);
                           }}
-                          className="p-0.5 hover:bg-emerald-100 hover:text-emerald-700 text-slate-400 rounded transition"
+                          className="p-0.5 hover:bg-amber-100 hover:text-amber-700 text-slate-400 rounded transition"
                           title="Agendar atividade extra neste dia"
                         >
                           <Plus className="w-3.5 h-3.5" />
@@ -737,7 +886,12 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                       <div className="grid grid-cols-2 gap-1 content-start">
                         {daySchedule.map((item) => {
                           const isClass = item.type === 'class';
-                          const colorStyle = getColorStyles(isClass, item.isClosure);
+                          const colorStyle = getColorStyles({
+                            isClass,
+                            isClosure: item.isClosure,
+                            isCancelled: item.isCancelled,
+                            isCompleted: item.isCompleted,
+                          });
 
                           return (
                             <div
@@ -747,15 +901,23 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                                   type: item.type,
                                   item: item.item,
                                   dateStr: day.dateStr,
+                                  isCompleted: item.isCompleted,
+                                  completionReason: item.completionReason,
+                                  isCancelled: item.isCancelled,
+                                  cancellationEvent: item.cancellationEvent,
                                 })
                               }
                               className={`${
                                 item.isClosure ? 'col-span-2' : 'col-span-1'
                               } px-1.5 py-1 rounded-md text-[9.5px] font-semibold border flex items-center gap-1 cursor-pointer transition shadow-2xs min-w-0 ${colorStyle.bg}`}
-                              title={`${item.time} - ${item.title}${item.room ? ` (${item.room})` : ''}`}
+                              title={`${item.time} - ${item.title}${item.isCompleted ? ' (Aula realizada)' : ''}${
+                                item.isCancelled ? ' (Cancelada / Sem aula)' : ''
+                              }${item.room ? ` (${item.room})` : ''}`}
                             >
-                              {item.isClosure ? (
+                              {item.isClosure || item.isCancelled ? (
                                 <CalendarOff className="w-2.5 h-2.5 text-rose-700 shrink-0" />
+                              ) : item.isCompleted ? (
+                                <CheckCircle2 className="w-2.5 h-2.5 text-emerald-700 shrink-0" />
                               ) : isClass ? (
                                 <Repeat className="w-2.5 h-2.5 text-sky-700 shrink-0" />
                               ) : (
@@ -766,7 +928,9 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                                   {item.time.split('-')[0].trim().replace(':00', 'h')}
                                 </span>
                               )}
-                              <span className="truncate">{item.title}</span>
+                              <span className={`truncate ${item.isCancelled ? 'line-through' : ''}`}>
+                                {item.title}
+                              </span>
                             </div>
                           );
                         })}
@@ -780,7 +944,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
         </div>
       )}
 
-      {/* VIEW MODE 2: LISTA (AGENDA COM DIAS, EVENTOS VERDES E FECHAMENTOS VERMELHOS) */}
+      {/* VIEW MODE 2: LISTA (AGENDA COM DIAS, AULAS REALIZADAS VERDES, EXTRAS AMARELOS E SEM AULA VERMELHOS) */}
       {viewMode === 'lista' && (
         <div className="p-5 space-y-6">
           {agendaList.length === 0 ? (
@@ -797,7 +961,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                   dayGroup.hasClosure
                     ? 'bg-rose-50/70 border-rose-200'
                     : dayGroup.hasExtraActivity
-                    ? 'bg-emerald-50/40 border-emerald-200'
+                    ? 'bg-amber-50/60 border-amber-200'
                     : 'bg-white border-slate-100'
                 }`}
               >
@@ -807,7 +971,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                       dayGroup.hasClosure
                         ? 'bg-rose-600'
                         : dayGroup.hasExtraActivity
-                        ? 'bg-emerald-600'
+                        ? 'bg-amber-500'
                         : 'bg-indigo-600'
                     }`}
                   />
@@ -816,11 +980,11 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                   </h3>
                   {dayGroup.hasClosure && (
                     <span className="text-[10px] font-extrabold px-2 py-0.5 bg-rose-600 text-white rounded-full">
-                      Escola Fechada
+                      Sem Aula / Escola Fechada
                     </span>
                   )}
                   {!dayGroup.hasClosure && dayGroup.hasExtraActivity && (
-                    <span className="text-[10px] font-extrabold px-2 py-0.5 bg-emerald-600 text-white rounded-full">
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 bg-amber-400 text-amber-950 rounded-full">
                       Atividades Extras
                     </span>
                   )}
@@ -832,7 +996,12 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   {dayGroup.items.map((item) => {
                     const isClass = item.type === 'class';
-                    const colorStyle = getColorStyles(isClass, item.isClosure);
+                    const colorStyle = getColorStyles({
+                      isClass,
+                      isClosure: item.isClosure,
+                      isCancelled: item.isCancelled,
+                      isCompleted: item.isCompleted,
+                    });
 
                     return (
                       <div
@@ -842,14 +1011,20 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                             type: item.type,
                             item: item.item,
                             dateStr: dayGroup.dateStr,
+                            isCompleted: item.isCompleted,
+                            completionReason: item.completionReason,
+                            isCancelled: item.isCancelled,
+                            cancellationEvent: item.cancellationEvent,
                           })
                         }
                         className={`p-3.5 rounded-2xl border shadow-2xs hover:shadow-xs transition cursor-pointer flex flex-col justify-between space-y-2 group ${
-                          item.isClosure
+                          item.isClosure || item.isCancelled
                             ? 'bg-rose-100/70 border-rose-300 hover:border-rose-400'
+                            : item.isCompleted
+                            ? 'bg-emerald-50/85 border-emerald-300 hover:border-emerald-400'
                             : !isClass
-                            ? 'bg-emerald-50/80 border-emerald-300 hover:border-emerald-400'
-                            : 'bg-white border-slate-200 hover:border-indigo-300'
+                            ? 'bg-amber-50/85 border-amber-300 hover:border-amber-400'
+                            : 'bg-white border-slate-200 hover:border-sky-300'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -860,7 +1035,21 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                               {item.isClosure ? (
                                 <>
                                   <CalendarOff className="w-2.5 h-2.5" />
-                                  {(item.item as SchoolCalendarEvent).type === 'feriado' ? 'FERIADO' : 'FECHAMENTO'}
+                                  {(item.item as SchoolCalendarEvent).type === 'feriado'
+                                    ? 'FERIADO'
+                                    : (item.item as SchoolCalendarEvent).type === 'cancelado'
+                                    ? 'CANCELADO'
+                                    : 'FECHAMENTO'}
+                                </>
+                              ) : item.isCancelled ? (
+                                <>
+                                  <CalendarOff className="w-2.5 h-2.5" />
+                                  AULA CANCELADA
+                                </>
+                              ) : item.isCompleted ? (
+                                <>
+                                  <CheckCircle2 className="w-2.5 h-2.5" />
+                                  AULA REALIZADA
                                 </>
                               ) : isClass ? (
                                 <>
@@ -874,7 +1063,11 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                                 </>
                               )}
                             </span>
-                            <h4 className="font-bold text-sm text-slate-900 mt-1 group-hover:text-indigo-700 transition">
+                            <h4
+                              className={`font-bold text-sm text-slate-900 mt-1 group-hover:text-indigo-700 transition ${
+                                item.isCancelled ? 'line-through' : ''
+                              }`}
+                            >
                               {item.title}
                             </h4>
                             <p className="text-xs text-slate-600">{item.subtitle}</p>
@@ -901,19 +1094,19 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
         </div>
       )}
 
-      {/* MODAL: NOVO EVENTO AGENDADO (ATIVIDADE EXTRA EM VERDE) */}
+      {/* MODAL: NOVO EVENTO AGENDADO (ATIVIDADE EXTRA EM AMARELO) */}
       {isAddEventOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
           <div className="w-full max-w-lg bg-white border border-slate-200 rounded-3xl shadow-2xl p-6 space-y-4 animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 bg-emerald-100 text-emerald-700 rounded-xl flex items-center justify-center font-bold">
+                <div className="w-9 h-9 bg-amber-100 text-amber-700 rounded-xl flex items-center justify-center font-bold">
                   <CalendarIcon className="w-5 h-5" />
                 </div>
                 <div>
                   <h3 className="font-bold text-base text-slate-900">Agendar Atividade Extra / Evento</h3>
                   <p className="text-xs text-slate-500">
-                    Os cards de eventos extras ficam em verde e circulam a data de verde no calendário
+                    Os cards de eventos extras ficam em amarelo e circulam a data de amarelo no calendário
                   </p>
                 </div>
               </div>
@@ -937,7 +1130,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                   placeholder="Ex: Reunião Pedagógica, Prova Prática, Palestra, Plantão..."
                   value={newEvent.title}
                   onChange={(e) => setNewEvent({ ...newEvent, title: e.target.value })}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-emerald-400"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-amber-400"
                 />
               </div>
 
@@ -953,7 +1146,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                       setNewEvent({
                         ...newEvent,
                         type: nextType,
-                        color: isClosureEventType(nextType) ? 'rose' : 'emerald',
+                        color: isClosureEventType(nextType) ? 'rose' : 'amber',
                       });
                     }}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium outline-none"
@@ -965,6 +1158,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                     <option value="workshop">Workshop / Palestra</option>
                     <option value="feriado">Feriado (Escola Fechada)</option>
                     <option value="fechamento">Fechamento (Sem Aula)</option>
+                    <option value="cancelado">Cancelamento (Sem Aula)</option>
                   </select>
                 </div>
 
@@ -972,16 +1166,22 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                   <label className="text-[10px] font-black uppercase text-slate-500 block mb-1">
                     Destaque no Calendário
                   </label>
-                  <div className="w-full px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-xl font-bold text-emerald-800 flex items-center gap-2">
+                  <div
+                    className={`w-full px-3 py-2 rounded-xl font-bold flex items-center gap-2 border ${
+                      isClosureEventType(newEvent.type)
+                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                    }`}
+                  >
                     <span
                       className={`w-2.5 h-2.5 rounded-full ${
-                        isClosureEventType(newEvent.type) ? 'bg-rose-600' : 'bg-emerald-600'
+                        isClosureEventType(newEvent.type) ? 'bg-rose-600' : 'bg-amber-500'
                       }`}
                     />
                     <span>
                       {isClosureEventType(newEvent.type)
-                        ? 'Vermelho (Fechamento)'
-                        : 'Verde (Atividade Extra)'}
+                        ? 'Vermelho (Sem Aula)'
+                        : 'Amarelo (Atividade Extra)'}
                     </span>
                   </div>
                 </div>
@@ -1082,7 +1282,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition"
+                  className="px-5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl shadow-sm transition"
                 >
                   Salvar Evento
                 </button>
@@ -1092,7 +1292,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
         </div>
       )}
 
-      {/* MODAL: CADASTRAR FERIADO E FECHAMENTO DA ESCOLA */}
+      {/* MODAL: CADASTRAR FERIADO, FECHAMENTO OU CANCELAMENTO DE AULA */}
       {isAddClosureOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
           <div className="w-full max-w-lg bg-white border border-slate-200 rounded-3xl shadow-2xl p-6 space-y-4 animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
@@ -1103,10 +1303,10 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                 </div>
                 <div>
                   <h3 className="font-bold text-base text-slate-900">
-                    Cadastrar Feriado ou Fechamento
+                    Feriado, Fechamento ou Cancelamento
                   </h3>
                   <p className="text-xs text-rose-700 font-medium">
-                    Os dias marcados ficam em vermelho claro e a data destacada em vermelho
+                    Sempre que não houver aula (feriado, fechado ou cancelado), o destaque fica vermelho
                   </p>
                 </div>
               </div>
@@ -1122,12 +1322,12 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
             <form onSubmit={handleSaveClosure} className="space-y-3.5 text-xs">
               <div>
                 <label className="text-[10px] font-black uppercase text-slate-500 block mb-1">
-                  Motivo / Nome do Feriado ou Fechamento *
+                  Motivo / Nome do Feriado, Fechamento ou Cancelamento *
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="Ex: Feriado de Natal, Recesso Escolar, Dedetização, Ponto Facultativo..."
+                  placeholder="Ex: Feriado de Natal, Recesso, Aula cancelada por chuva, Dedetização..."
                   value={closureForm.title}
                   onChange={(e) => setClosureForm({ ...closureForm, title: e.target.value })}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-rose-400"
@@ -1141,16 +1341,19 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                   </label>
                   <select
                     value={closureForm.type}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextType = e.target.value as 'feriado' | 'fechamento' | 'cancelado';
                       setClosureForm({
                         ...closureForm,
-                        type: e.target.value as 'feriado' | 'fechamento',
-                      })
-                    }
+                        type: nextType,
+                        classId: nextType === 'cancelado' ? closureForm.classId : '',
+                      });
+                    }}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold outline-none"
                   >
                     <option value="feriado">Feriado</option>
                     <option value="fechamento">Fechamento / Recesso</option>
+                    <option value="cancelado">Aula Cancelada / Sem Aula</option>
                   </select>
                 </div>
 
@@ -1185,24 +1388,46 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                 </div>
               </div>
 
-              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-50/80 border border-rose-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={closureForm.suspendClasses}
-                  onChange={(e) =>
-                    setClosureForm({ ...closureForm, suspendClasses: e.target.checked })
-                  }
-                  className="mt-0.5 w-4 h-4 text-rose-600 rounded border-rose-300"
-                />
-                <span>
-                  <strong className="text-rose-950 block">
-                    Suspender aulas regulares nestes dias
-                  </strong>
-                  <span className="text-[11px] text-rose-800">
-                    Oculta os cards das turmas comuns na(s) data(s) fechada(s) para deixar claro que a unidade não abrirá.
+              {closureForm.type === 'cancelado' && (
+                <div>
+                  <label className="text-[10px] font-black uppercase text-slate-500 block mb-1">
+                    Turma Cancelada (opcional)
+                  </label>
+                  <select
+                    value={closureForm.classId}
+                    onChange={(e) => setClosureForm({ ...closureForm, classId: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium outline-none"
+                  >
+                    <option value="">Todas as turmas (dia inteiro sem aula)</option>
+                    {classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.courseName} • {c.scheduleTime})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {!closureForm.classId && (
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-50/80 border border-rose-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={closureForm.suspendClasses}
+                    onChange={(e) =>
+                      setClosureForm({ ...closureForm, suspendClasses: e.target.checked })
+                    }
+                    className="mt-0.5 w-4 h-4 text-rose-600 rounded border-rose-300"
+                  />
+                  <span>
+                    <strong className="text-rose-950 block">
+                      Suspender aulas regulares nestes dias
+                    </strong>
+                    <span className="text-[11px] text-rose-800">
+                      Oculta os cards das turmas comuns na(s) data(s) fechada(s) para deixar claro que não haverá aula.
+                    </span>
                   </span>
-                </span>
-              </label>
+                </label>
+              )}
 
               <div>
                 <label className="text-[10px] font-black uppercase text-slate-500 block mb-1">
@@ -1231,7 +1456,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                   type="submit"
                   className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl shadow-sm transition"
                 >
-                  Salvar Feriado / Fechamento
+                  Salvar em Vermelho
                 </button>
               </div>
             </form>
@@ -1239,7 +1464,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
         </div>
       )}
 
-      {/* MODAL: DETALHES DO ITEM (TURMA, ATIVIDADE EXTRA OU FECHAMENTO) */}
+      {/* MODAL: DETALHES DO ITEM (TURMA, AULA REALIZADA, ATIVIDADE EXTRA OU FECHAMENTO/CANCELAMENTO) */}
       {selectedItemDetail && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
           <div className="w-full max-w-md bg-white border border-slate-200 rounded-3xl shadow-2xl p-6 space-y-4 animate-in fade-in zoom-in-95">
@@ -1247,17 +1472,25 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
               <div className="flex items-center gap-2.5">
                 <div
                   className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold ${
-                    selectedItemDetail.type === 'class'
-                      ? 'bg-sky-100 text-sky-700'
-                      : isClosureEventType(selectedItemDetail.item.type)
+                    selectedItemDetail.isCancelled ||
+                    (selectedItemDetail.type === 'event' &&
+                      isClosureEventType(selectedItemDetail.item.type))
                       ? 'bg-rose-100 text-rose-700'
-                      : 'bg-emerald-100 text-emerald-700'
+                      : selectedItemDetail.type === 'class' && selectedItemDetail.isCompleted
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : selectedItemDetail.type === 'class'
+                      ? 'bg-sky-100 text-sky-700'
+                      : 'bg-amber-100 text-amber-700'
                   }`}
                 >
-                  {selectedItemDetail.type === 'class' ? (
-                    <BookOpen className="w-5 h-5" />
-                  ) : isClosureEventType(selectedItemDetail.item.type) ? (
+                  {selectedItemDetail.isCancelled ||
+                  (selectedItemDetail.type === 'event' &&
+                    isClosureEventType(selectedItemDetail.item.type)) ? (
                     <CalendarOff className="w-5 h-5" />
+                  ) : selectedItemDetail.type === 'class' && selectedItemDetail.isCompleted ? (
+                    <CheckCircle2 className="w-5 h-5" />
+                  ) : selectedItemDetail.type === 'class' ? (
+                    <BookOpen className="w-5 h-5" />
                   ) : (
                     <CalendarIcon className="w-5 h-5" />
                   )}
@@ -1268,11 +1501,19 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                       ? selectedItemDetail.item.name
                       : selectedItemDetail.item.title}
                   </h3>
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                    {selectedItemDetail.type === 'class'
-                      ? 'Turma Regular Fixada'
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                    {selectedItemDetail.isCancelled
+                      ? 'Aula Cancelada / Sem Aula'
+                      : selectedItemDetail.type === 'class' && selectedItemDetail.isCompleted
+                      ? `Aula Já Realizada${
+                          selectedItemDetail.completionReason
+                            ? ` • ${selectedItemDetail.completionReason}`
+                            : ''
+                        }`
+                      : selectedItemDetail.type === 'class'
+                      ? 'Turma Regular Prevista'
                       : isClosureEventType(selectedItemDetail.item.type)
-                      ? 'Feriado / Fechamento da Escola'
+                      ? 'Feriado / Fechamento / Sem Aula'
                       : `Atividade Extra • ${selectedItemDetail.item.type || 'Evento'}`}
                   </span>
                 </div>
@@ -1291,6 +1532,10 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                 <div className="p-3 bg-slate-50 rounded-xl space-y-1.5 border border-slate-200">
                   <p className="font-bold text-slate-800 text-sm">
                     {selectedItemDetail.item.courseName}
+                  </p>
+                  <p className="flex items-center gap-1.5 text-slate-600">
+                    <CalendarIcon className="w-3.5 h-3.5 text-slate-400" />
+                    Data selecionada: <strong>{selectedItemDetail.dateStr}</strong>
                   </p>
                   <p className="flex items-center gap-1.5 text-slate-600">
                     <User className="w-3.5 h-3.5 text-slate-400" />
@@ -1353,8 +1598,31 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
               )}
             </div>
 
-            <div className="flex justify-between items-center pt-3 border-t border-slate-100">
-              {selectedItemDetail.type === 'event' && (
+            <div className="flex justify-between items-center pt-3 border-t border-slate-100 gap-2">
+              {selectedItemDetail.type === 'class' ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleToggleCancelClassOnDate(
+                      selectedItemDetail.item,
+                      selectedItemDetail.dateStr,
+                      selectedItemDetail.cancellationEvent
+                    )
+                  }
+                  className={`px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition ${
+                    selectedItemDetail.isCancelled
+                      ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'
+                      : 'text-rose-600 hover:bg-rose-50 border border-rose-200'
+                  }`}
+                >
+                  <CalendarOff className="w-3.5 h-3.5" />
+                  <span>
+                    {selectedItemDetail.isCancelled
+                      ? 'Reativar Aula neste Dia'
+                      : 'Cancelar Aula neste Dia'}
+                  </span>
+                </button>
+              ) : (
                 <button
                   type="button"
                   onClick={() => {
@@ -1366,7 +1634,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>
                     {isClosureEventType(selectedItemDetail.item.type)
-                      ? 'Excluir Feriado / Fechamento'
+                      ? 'Excluir Feriado / Cancelamento'
                       : 'Excluir Evento'}
                   </span>
                 </button>
