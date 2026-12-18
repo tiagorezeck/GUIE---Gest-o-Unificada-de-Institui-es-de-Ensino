@@ -29,6 +29,8 @@ export const CONTRACT_PLACEHOLDERS: PlaceholderInfo[] = [
   { tag: '{{empresa.cnpj}}', label: 'CNPJ da Escola', category: 'empresa', example: '12.345.678/0001-90' },
   { tag: '{{contratante.nome}}', label: 'Nome do Contratante / Responsável', category: 'contratante', example: 'Maria Helena de Oliveira' },
   { tag: '{{contratante.cpf_cnpj}}', label: 'CPF/CNPJ do Contratante', category: 'contratante', example: '211.345.678-90' },
+  { tag: '{{contratante.rg}}', label: 'RG do Contratante / Responsável', category: 'contratante', example: '12.345.678-9' },
+  { tag: '{{contratante.profissao}}', label: 'Profissão do Contratante / Responsável', category: 'contratante', example: 'Comerciante' },
   { tag: '{{contratante.data_nascimento}}', label: 'Data de Nascimento do Contratante', category: 'contratante', example: '15/05/1980' },
   { tag: '{{aluno.nome}}', label: 'Nome do Aluno', category: 'aluno', example: 'Lucas Gabriel Oliveira' },
   { tag: '{{aluno.matricula}}', label: 'Número da Matrícula do Aluno', category: 'aluno', example: 'MAT-0145' },
@@ -80,6 +82,19 @@ export const CONTRACT_PLACEHOLDERS: PlaceholderInfo[] = [
 
 export function formatBRL(amount: number): string {
   return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(amount || 0);
+}
+
+export function parseNumericMaterialFallback(raw?: string): number {
+  if (!raw) return 0;
+  const cleaned = String(raw).trim().replace(/^R\$\s*/i, '');
+  if (!/^\d{1,3}(\.\d{3})*(,\d{1,2})?$|^\d+([.,]\d{1,2})?$/.test(cleaned)) {
+    return 0;
+  }
+  const normalized = cleaned.includes(',')
+    ? cleaned.replace(/\./g, '').replace(',', '.')
+    : cleaned;
+  const num = Number(normalized);
+  return Number.isFinite(num) && num > 0 ? Number(num.toFixed(2)) : 0;
 }
 
 export function formatDateBRL(dateStr?: string): string {
@@ -474,7 +489,15 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
 
   const punctuality = data.punctualityDiscountPercent ?? 10;
   const enrollmentFeeVal = Math.max(0, Number(data.enrollmentFee ?? data.student.enrollmentFee ?? 0));
-  const materialFeeVal = Math.max(0, Number(data.materialFee ?? data.student.materialFee ?? 0));
+  const explicitMaterialFee = data.materialFee ?? data.student.materialFee;
+  const rawMatMethod = data.materialPaymentMethod || data.student.materialPaymentMethod;
+  const legacyMaterialFee =
+    explicitMaterialFee === undefined ? parseNumericMaterialFallback(rawMatMethod) : 0;
+  const materialFeeVal = Math.max(0, Number(explicitMaterialFee ?? legacyMaterialFee ?? 0));
+  const resolvedMatMethod =
+    legacyMaterialFee > 0 && parseNumericMaterialFallback(rawMatMethod) > 0
+      ? data.paymentMethod || 'Conforme Contrato'
+      : rawMatMethod || 'Isento';
   const courseAmountVal =
     typeof data.courseAmount === 'number' && !Number.isNaN(data.courseAmount)
       ? Math.max(0, Number(data.courseAmount.toFixed(2)))
@@ -495,6 +518,10 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
     '{{empresa.cnpj}}': data.schoolInfo.cnpj,
     '{{contratante.nome}}': contratanteName,
     '{{contratante.cpf_cnpj}}': contratanteCpf || 'Não informado',
+    '{{contratante.rg}}': contratante.rg || 'Não informado',
+    '{{contratante.profissao}}':
+      contratante.profession ||
+      (contratante.isSelfResponsible ? data.studentProfession || data.student.profession || 'Estudante' : 'Não informada'),
     '{{contratante.data_nascimento}}': formatDateBRL(contratanteBirthDate) || 'Não informada',
     '{{aluno.nome}}': data.student.name,
     '{{aluno.matricula}}': data.student.enrollmentNumber || data.student.id,
@@ -567,7 +594,7 @@ export function buildDataReplacementMap(data: ContractDataMap): Record<string, s
     '{{material.valor}}': formatBRL(materialFeeVal),
     '{{contrato.valor_material}}': formatBRL(materialFeeVal),
     '{{material.apostilas}}': String(data.workbooksCount ?? data.student.workbooksCount ?? 4),
-    '{{material.forma_pagamento}}': data.materialPaymentMethod || data.student.materialPaymentMethod || 'Isento',
+    '{{material.forma_pagamento}}': resolvedMatMethod,
     '{{material.parcelas}}': String(data.materialInstallments ?? data.student.materialInstallments ?? 0),
   };
 }
@@ -715,7 +742,9 @@ export function renderFichaMatriculaHtml(
     <div class="flex flex-wrap gap-x-6 gap-y-0.5">
       <span><strong>Contratante / Responsável Legal:</strong> ${e('{{contratante.nome}}')}${contratanteInfo.isSelfResponsible ? ' <span class="text-[9.5px] font-semibold text-indigo-700">(Próprio Aluno +18)</span>' : ''}</span>
       <span><strong>CPF/CNPJ do Contratante:</strong> <span class="font-mono tabular-nums">${e('{{contratante.cpf_cnpj}}')}</span></span>
+      ${contratanteInfo.rg ? `<span><strong>RG do Contratante:</strong> <span class="font-mono tabular-nums">${e('{{contratante.rg}}')}</span></span>` : ''}
       <span><strong>Data de Nasc. Contratante:</strong> <span class="font-mono tabular-nums">${e('{{contratante.data_nascimento}}')}</span></span>
+      ${contratanteInfo.profession ? `<span><strong>Profissão do Contratante:</strong> ${e('{{contratante.profissao}}')}</span>` : ''}
     </div>
     <div class="flex flex-wrap gap-x-6 gap-y-0.5">
       <span><strong>Aluno:</strong> ${e('{{aluno.nome}}')}</span>

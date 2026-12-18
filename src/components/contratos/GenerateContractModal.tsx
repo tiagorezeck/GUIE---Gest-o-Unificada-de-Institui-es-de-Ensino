@@ -19,6 +19,7 @@ import {
   renderContractFromTemplate,
   checkMissingContractData,
   formatBRL,
+  parseNumericMaterialFallback,
 } from '../../utils/contractEngine';
 import {
   computeDiscountFromPrice,
@@ -244,14 +245,22 @@ export const GenerateContractModal: React.FC<Props> = ({
   const [punctualityDiscountPercent, setPunctualityDiscountPercent] = useState<number>(
     editingContract?.punctualityDiscountPercent ?? 10
   );
+  const initialExplicitMatFee = editingContract?.materialFee ?? selectedStudent?.materialFee;
+  const initialRawMatMethod =
+    editingContract?.materialPaymentMethod || selectedStudent?.materialPaymentMethod || '';
+  const initialLegacyMatFee =
+    initialExplicitMatFee === undefined ? parseNumericMaterialFallback(initialRawMatMethod) : 0;
+
   const [materialFee, setMaterialFee] = useState<number>(
-    editingContract?.materialFee ?? selectedStudent?.materialFee ?? 0
+    Number((initialExplicitMatFee ?? initialLegacyMatFee ?? 0).toFixed(2))
   );
   const [workbooksCount, setWorkbooksCount] = useState<number>(
     editingContract?.workbooksCount ?? selectedStudent?.workbooksCount ?? 4
   );
   const [materialPaymentMethod, setMaterialPaymentMethod] = useState<string>(
-    editingContract?.materialPaymentMethod || selectedStudent?.materialPaymentMethod || 'Isento'
+    initialLegacyMatFee > 0
+      ? editingContract?.paymentMethod || 'Boleto'
+      : initialRawMatMethod || 'Isento'
   );
   const [materialInstallments, setMaterialInstallments] = useState<number>(
     editingContract?.materialInstallments ?? selectedStudent?.materialInstallments ?? 0
@@ -380,12 +389,19 @@ export const GenerateContractModal: React.FC<Props> = ({
       }
       if (typeof selectedStudent.materialFee === 'number') {
         setMaterialFee(selectedStudent.materialFee);
+      } else {
+        const legacyStudentMat = parseNumericMaterialFallback(selectedStudent.materialPaymentMethod);
+        if (legacyStudentMat > 0) setMaterialFee(legacyStudentMat);
       }
       if (typeof selectedStudent.workbooksCount === 'number') {
         setWorkbooksCount(selectedStudent.workbooksCount);
       }
       if (selectedStudent.materialPaymentMethod) {
-        setMaterialPaymentMethod(selectedStudent.materialPaymentMethod);
+        setMaterialPaymentMethod(
+          parseNumericMaterialFallback(selectedStudent.materialPaymentMethod) > 0
+            ? 'Boleto'
+            : selectedStudent.materialPaymentMethod
+        );
       }
       if (typeof selectedStudent.materialInstallments === 'number') {
         setMaterialInstallments(selectedStudent.materialInstallments);
@@ -1222,6 +1238,7 @@ export const GenerateContractModal: React.FC<Props> = ({
                   step="0.01"
                   min={0}
                   value={materialFee}
+                  onFocus={(e) => e.target.select()}
                   onChange={(e) => setMaterialFee(Math.max(0, Number(e.target.value || 0)))}
                   className="w-full px-2.5 py-1.5 border border-indigo-300 bg-indigo-50/40 rounded-lg font-mono font-bold text-indigo-900 tabular-nums outline-none"
                 />

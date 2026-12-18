@@ -313,10 +313,13 @@ export function CaixaVendasView() {
       if (filtroStatusBoletos === 'pagos' && b.status !== 'Pago') return false;
 
       if (buscaBoletos.trim()) {
-        const q = buscaBoletos.toLowerCase();
-        const matchesName = b.studentName.toLowerCase().includes(q);
-        const matchesCpf = b.studentCpf.includes(q);
-        const matchesRef = b.referenceMonth.includes(q);
+        const q = buscaBoletos.trim().toLowerCase();
+        const qDigits = buscaBoletos.replace(/\D/g, '');
+        const matchesName = (b.studentName || '').toLowerCase().includes(q);
+        const matchesCpf =
+          (b.studentCpf || '').toLowerCase().includes(q) ||
+          (qDigits.length > 0 && (b.studentCpf || '').replace(/\D/g, '').includes(qDigits));
+        const matchesRef = (b.referenceMonth || '').toLowerCase().includes(q);
         if (!matchesName && !matchesCpf && !matchesRef) return false;
       }
       return true;

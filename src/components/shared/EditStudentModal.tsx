@@ -69,6 +69,7 @@ import {
   formatDateBRL,
   getCertificateReleaseStatus,
   getEnrollmentFeeStatusInfo,
+  parseNumericMaterialFallback,
 } from '../../utils/contractEngine';
 import {
   getEligibleConsultores,
@@ -182,6 +183,12 @@ export const EditStudentModal: React.FC<Props> = ({
   );
   const [parentCpf, setParentCpf] = useState(
     maskCpfOrCnpj(initialSelfResp ? student.cpf || '' : student.parent?.cpf || '')
+  );
+  const [parentRg, setParentRg] = useState(
+    maskRG(initialSelfResp ? student.rg || '' : student.parent?.rg || '')
+  );
+  const [parentProfession, setParentProfession] = useState(
+    initialSelfResp ? student.profession || '' : student.parent?.profession || ''
   );
   const [parentBirthDate, setParentBirthDate] = useState(
     initialSelfResp ? student.birthDate || '' : student.parent?.birthDate || ''
@@ -386,15 +393,27 @@ export const EditStudentModal: React.FC<Props> = ({
   const [ctrStartDate, setCtrStartDate] = useState(
     (selectedContract?.entryPaymentDate || selectedContract?.startDate || '').split('T')[0] || ''
   );
-  const [ctrInstallments, setCtrInstallments] = useState<number>(
-    Number(selectedContract?.installments || 12)
-  );
-  const [ctrInstallmentValue, setCtrInstallmentValue] = useState<number>(
-    Number(selectedContract?.installmentValue || student.monthlyFee || 0)
-  );
-  const [ctrTotalAmount, setCtrTotalAmount] = useState<number>(
-    Number(selectedContract?.totalAmount || 0)
-  );
+  const initialExplicitMatFee = selectedContract?.materialFee ?? student.materialFee;
+  const initialLegacyMatMethod =
+    selectedContract?.materialPaymentMethod || student.materialPaymentMethod || '';
+  const initialLegacyMatFee =
+    initialExplicitMatFee === undefined ? parseNumericMaterialFallback(initialLegacyMatMethod) : 0;
+  const initialResolvedMatFee = Number((initialExplicitMatFee ?? initialLegacyMatFee ?? 0).toFixed(2));
+  const initialEnrFee = Number(selectedContract?.enrollmentFee ?? student.enrollmentFee ?? 0);
+  const initialInstCount = Number(selectedContract?.installments || 12);
+  const initialInstVal = Number(selectedContract?.installmentValue || student.monthlyFee || 0);
+
+  const [ctrInstallments, setCtrInstallments] = useState<number>(initialInstCount);
+  const [ctrInstallmentValue, setCtrInstallmentValue] = useState<number>(initialInstVal);
+  const [ctrTotalAmount, setCtrTotalAmount] = useState<number>(() => {
+    const storedTotal = Number(selectedContract?.totalAmount || 0);
+    if (initialLegacyMatFee > 0 || storedTotal <= 0) {
+      return Number(
+        (initialEnrFee + initialInstCount * initialInstVal + initialResolvedMatFee).toFixed(2)
+      );
+    }
+    return storedTotal;
+  });
   const [ctrDueDay, setCtrDueDay] = useState<number>(
     Math.max(1, Math.min(31, Number(selectedContract?.dueDay || student.dueDay || 10)))
   );
@@ -417,18 +436,25 @@ export const EditStudentModal: React.FC<Props> = ({
   const [ctrPunctualityDiscount, setCtrPunctualityDiscount] = useState<number>(
     Number(selectedContract?.punctualityDiscountPercent ?? 10)
   );
-  const [ctrMaterialFee, setCtrMaterialFee] = useState<number>(
-    Number(selectedContract?.materialFee ?? student.materialFee ?? 0)
-  );
+  const [ctrMaterialFee, setCtrMaterialFee] = useState<number>(initialResolvedMatFee);
   const [ctrWorkbooksCount, setCtrWorkbooksCount] = useState<number>(
     Number(selectedContract?.workbooksCount ?? student.workbooksCount ?? 4)
   );
   const [ctrMaterialPaymentMethod, setCtrMaterialPaymentMethod] = useState(
-    selectedContract?.materialPaymentMethod || student.materialPaymentMethod || 'Isento'
+    initialLegacyMatFee > 0
+      ? selectedContract?.paymentMethod || 'Boleto'
+      : initialLegacyMatMethod || 'Isento'
   );
   const [ctrMaterialInstallments, setCtrMaterialInstallments] = useState<number>(
     Number(selectedContract?.materialInstallments ?? student.materialInstallments ?? 0)
   );
+  const lastSyncedTotalInputsRef = useRef({
+    contractId: selectedContract?.id || '',
+    enrollmentFee: initialEnrFee,
+    installments: initialInstCount,
+    installmentValue: initialInstVal,
+    materialFee: initialResolvedMatFee,
+  });
   const [ctrSellerName, setCtrSellerName] = useState(() =>
     isGenericSellerPlaceholder(selectedContract?.sellerName) ? '' : selectedContract?.sellerName || ''
   );
@@ -466,13 +492,15 @@ export const EditStudentModal: React.FC<Props> = ({
     if (isSelfResponsible) {
       setParentName(name.trim());
       setParentCpf(maskCpfOrCnpj(cpf));
+      setParentRg(maskRG(rg));
+      setParentProfession(profession);
       setParentBirthDate(birthDate);
       setParentRelationship('Próprio');
       setParentPhone(maskPhone(phone));
       setParentEmail(normalizeEmail(email));
       setIsFinancialResponsible(false);
     }
-  }, [isSelfResponsible, name, cpf, birthDate, phone, email]);
+  }, [isSelfResponsible, name, cpf, rg, birthDate, profession, phone, email]);
 
   // Mantém Contratante do contrato sincronizado com a Ficha (responsável ou aluno +18)
   useEffect(() => {
@@ -515,7 +543,19 @@ export const EditStudentModal: React.FC<Props> = ({
     );
     setCtrStartDate(nextStart);
     setCtrEndDate(nextEnd);
-    setEnrollmentFee(Number(selectedContract.enrollmentFee ?? student.enrollmentFee ?? 0));
+    const nextEnrFee = Number(selectedContract.enrollmentFee ?? student.enrollmentFee ?? 0);
+    const nextInstVal = Number(selectedContract.installmentValue || 0);
+    const explicitMat = selectedContract.materialFee ?? student.materialFee;
+    const rawMatPay = selectedContract.materialPaymentMethod || student.materialPaymentMethod || '';
+    const legacyMat = explicitMat === undefined ? parseNumericMaterialFallback(rawMatPay) : 0;
+    const nextMatFee = Number((explicitMat ?? legacyMat ?? 0).toFixed(2));
+    const storedTotal = Number(selectedContract.totalAmount || 0);
+    const nextTotal =
+      legacyMat > 0 || storedTotal <= 0
+        ? Number((nextEnrFee + nextInst * nextInstVal + nextMatFee).toFixed(2))
+        : storedTotal;
+
+    setEnrollmentFee(nextEnrFee);
     if (selectedContract.enrollmentDueDate) {
       setEnrollmentDueDate(selectedContract.enrollmentDueDate.split('T')[0]);
     }
@@ -523,7 +563,7 @@ export const EditStudentModal: React.FC<Props> = ({
       setEnrollmentPaymentStatus(selectedContract.enrollmentPaymentStatus);
     }
     setCtrInstallments(nextInst);
-    setCtrInstallmentValue(Number(selectedContract.installmentValue || 0));
+    setCtrInstallmentValue(nextInstVal);
     const origVal = Number(
       selectedContract.originalInstallmentValue ??
         selectedContract.installmentValue ??
@@ -533,21 +573,30 @@ export const EditStudentModal: React.FC<Props> = ({
     setBaseMonthlyFee(origVal);
     setDiscountPercent(
       selectedContract.discountPercent ??
-        computeDiscountFromPrice(origVal, Number(selectedContract.installmentValue || 0)).discountPercent
+        computeDiscountFromPrice(origVal, nextInstVal).discountPercent
     );
     setDiscountReason(selectedContract.discountReason || student.discountReason || '');
     if (selectedContract.packageId) setPackageId(selectedContract.packageId);
     if (selectedContract.packageName) setPackageName(selectedContract.packageName);
-    setCtrTotalAmount(Number(selectedContract.totalAmount || 0));
+    lastSyncedTotalInputsRef.current = {
+      contractId: selectedContract.id,
+      enrollmentFee: nextEnrFee,
+      installments: nextInst,
+      installmentValue: nextInstVal,
+      materialFee: nextMatFee,
+    };
+    setCtrTotalAmount(nextTotal);
     setCtrDueDay(nextDue);
     setDueDay(nextDue);
     setCtrPaymentMethod(selectedContract.paymentMethod || 'PIX');
     setCtrEntryPaymentDate(nextEntry);
     setCtrAdminFee(Number(selectedContract.administrativeFee || 0));
     setCtrPunctualityDiscount(Number(selectedContract.punctualityDiscountPercent ?? 10));
-    setCtrMaterialFee(Number(selectedContract.materialFee ?? student.materialFee ?? 0));
+    setCtrMaterialFee(nextMatFee);
     setCtrWorkbooksCount(Number(selectedContract.workbooksCount ?? student.workbooksCount ?? 4));
-    setCtrMaterialPaymentMethod(selectedContract.materialPaymentMethod || student.materialPaymentMethod || 'Isento');
+    setCtrMaterialPaymentMethod(
+      legacyMat > 0 ? selectedContract.paymentMethod || 'Boleto' : rawMatPay || 'Isento'
+    );
     setCtrMaterialInstallments(Number(selectedContract.materialInstallments ?? student.materialInstallments ?? 0));
     setCtrSellerName(
       isGenericSellerPlaceholder(selectedContract.sellerName) ? '' : selectedContract.sellerName || ''
@@ -555,6 +604,52 @@ export const EditStudentModal: React.FC<Props> = ({
     setCtrSchoolRepName(selectedContract.schoolRepresentativeName || repPool.defaultName || '');
     setCtrNotes(selectedContract.notes || '');
   }, [selectedContract?.id]);
+
+  // Mantém Valor Total sempre recalculado automaticamente quando Matrícula, Parcelas, Valor da Parcela ou Valor do Material mudar
+  useEffect(() => {
+    if (isContractImmutable) return;
+    const prev = lastSyncedTotalInputsRef.current;
+    const currContractId = selectedContract?.id || '';
+    if (prev.contractId !== currContractId) {
+      lastSyncedTotalInputsRef.current = {
+        contractId: currContractId,
+        enrollmentFee,
+        installments: ctrInstallments,
+        installmentValue: ctrInstallmentValue,
+        materialFee: ctrMaterialFee,
+      };
+      return;
+    }
+    const changed =
+      prev.enrollmentFee !== enrollmentFee ||
+      prev.installments !== ctrInstallments ||
+      prev.installmentValue !== ctrInstallmentValue ||
+      prev.materialFee !== ctrMaterialFee;
+    if (!changed) return;
+
+    lastSyncedTotalInputsRef.current = {
+      contractId: currContractId,
+      enrollmentFee,
+      installments: ctrInstallments,
+      installmentValue: ctrInstallmentValue,
+      materialFee: ctrMaterialFee,
+    };
+    const nextAutoTotal = Number(
+      (
+        Math.max(0, Number(enrollmentFee || 0)) +
+        Math.max(0, Number(ctrInstallments || 0)) * Math.max(0, Number(ctrInstallmentValue || 0)) +
+        Math.max(0, Number(ctrMaterialFee || 0))
+      ).toFixed(2)
+    );
+    setCtrTotalAmount(nextAutoTotal);
+  }, [
+    selectedContract?.id,
+    isContractImmutable,
+    enrollmentFee,
+    ctrInstallments,
+    ctrInstallmentValue,
+    ctrMaterialFee,
+  ]);
 
   // Photo modal state
   const [showPhotoModal, setShowPhotoModal] = useState(false);
@@ -943,6 +1038,8 @@ export const EditStudentModal: React.FC<Props> = ({
       setIsFinancialResponsible(false);
       setParentName(name.trim() || student.name);
       setParentCpf(maskCpfOrCnpj(cpf));
+      setParentRg(maskRG(rg));
+      setParentProfession(profession);
       setParentBirthDate(birthDate);
       setParentRelationship('Próprio');
       setParentPhone(maskPhone(phone));
@@ -953,6 +1050,8 @@ export const EditStudentModal: React.FC<Props> = ({
       if (parentName.trim().toLowerCase() === name.trim().toLowerCase()) {
         setParentName('');
         setParentCpf('');
+        setParentRg('');
+        setParentProfession('');
         setParentBirthDate('');
         setParentPhone('');
         setParentEmail('');
@@ -1164,6 +1263,8 @@ export const EditStudentModal: React.FC<Props> = ({
       ? {
           name: name.trim() || student.name,
           cpf: maskCPF(cpf) || student.cpf,
+          rg: maskRG(rg) || student.rg || undefined,
+          profession: profession.trim() || undefined,
           birthDate: birthDate || undefined,
           relationship: 'Próprio',
           phone: maskPhone(phone),
@@ -1174,6 +1275,8 @@ export const EditStudentModal: React.FC<Props> = ({
       : {
           name: parentName.trim() || name.trim(),
           cpf: parentCpf.trim() || cpf.trim(),
+          rg: maskRG(parentRg) || undefined,
+          profession: parentProfession.trim() || undefined,
           birthDate: parentBirthDate || undefined,
           relationship: parentRelationship,
           phone: maskPhone(parentPhone) || maskPhone(phone),
@@ -1328,6 +1431,8 @@ export const EditStudentModal: React.FC<Props> = ({
         ? {
             name: name.trim(),
             cpf: maskCPF(cpf),
+            rg: maskRG(rg) || undefined,
+            profession: profession.trim() || undefined,
             birthDate: birthDate || undefined,
             relationship: 'Próprio',
             phone: maskPhone(phone),
@@ -1338,6 +1443,8 @@ export const EditStudentModal: React.FC<Props> = ({
         : {
             name: parentName.trim(),
             cpf: parentCpf.trim(),
+            rg: maskRG(parentRg) || undefined,
+            profession: parentProfession.trim() || undefined,
             birthDate: parentBirthDate || undefined,
             relationship: parentRelationship,
             phone: maskPhone(parentPhone),
@@ -1925,7 +2032,7 @@ export const EditStudentModal: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
                         CPF / CNPJ do Responsável
@@ -1941,6 +2048,19 @@ export const EditStudentModal: React.FC<Props> = ({
                     </div>
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
+                        RG do Responsável
+                      </label>
+                      <input
+                        type="text"
+                        placeholder={STANDARD_PLACEHOLDERS.rg}
+                        disabled={isSelfResponsible}
+                        value={parentRg}
+                        onChange={(e) => setParentRg(maskRG(e.target.value))}
+                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
                         Data de Nasc. Responsável
                       </label>
                       <input
@@ -1949,6 +2069,19 @@ export const EditStudentModal: React.FC<Props> = ({
                         value={parentBirthDate}
                         onChange={(e) => setParentBirthDate(e.target.value)}
                         className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 bg-white disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Profissão do Responsável
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ex: Autônomo, Comerciante, Professor..."
+                        disabled={isSelfResponsible}
+                        value={parentProfession}
+                        onChange={(e) => setParentProfession(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                     </div>
                     <div>
@@ -2723,6 +2856,7 @@ export const EditStudentModal: React.FC<Props> = ({
                           step="0.01"
                           min={0}
                           value={enrollmentFee}
+                          onFocus={(e) => e.target.select()}
                           onChange={(e) => {
                             const nextEnr = Math.max(0, Number(e.target.value || 0));
                             setEnrollmentFee(nextEnr);
@@ -3136,7 +3270,7 @@ export const EditStudentModal: React.FC<Props> = ({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 items-end">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 items-end">
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">
                               Dia Vencimento (Boleto)
@@ -3195,7 +3329,36 @@ export const EditStudentModal: React.FC<Props> = ({
                               step="0.01"
                               min={0}
                               value={ctrInstallmentValue}
+                              onFocus={(e) => e.target.select()}
                               onChange={(e) => handleFinalPriceChange(Number(e.target.value), true)}
+                              className="w-full border border-indigo-300 bg-indigo-50/40 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono font-bold text-indigo-900"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">
+                              Valor Material (R$)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={0}
+                              value={ctrMaterialFee}
+                              onFocus={(e) => e.target.select()}
+                              onChange={(e) => {
+                                const nextMat = Math.max(0, Number(e.target.value || 0));
+                                setCtrMaterialFee(nextMat);
+                                if (!isContractImmutable) {
+                                  setCtrTotalAmount(
+                                    Number(
+                                      (
+                                        Number(enrollmentFee || 0) +
+                                        Number(ctrInstallments || 0) * Number(ctrInstallmentValue || 0) +
+                                        nextMat
+                                      ).toFixed(2)
+                                    )
+                                  );
+                                }
+                              }}
                               className="w-full border border-indigo-300 bg-indigo-50/40 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono font-bold text-indigo-900"
                             />
                           </div>
@@ -3209,7 +3372,7 @@ export const EditStudentModal: React.FC<Props> = ({
                               min={0}
                               value={ctrTotalAmount}
                               onChange={(e) => setCtrTotalAmount(Number(e.target.value))}
-                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono font-bold"
+                              className="w-full border border-emerald-300 bg-emerald-50/40 rounded-lg p-2 outline-none focus:ring-2 focus:ring-emerald-500 font-mono font-bold text-emerald-900"
                             />
                           </div>
                           <button
@@ -3363,7 +3526,7 @@ export const EditStudentModal: React.FC<Props> = ({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">
                               Taxa Adm. Boleto (R$)
@@ -3373,35 +3536,9 @@ export const EditStudentModal: React.FC<Props> = ({
                               step="0.01"
                               min={0}
                               value={ctrAdminFee}
+                              onFocus={(e) => e.target.select()}
                               onChange={(e) => setCtrAdminFee(Number(e.target.value))}
                               className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
-                            />
-                          </div>
-                          <div>
-                            <label className="block font-semibold text-slate-700 mb-1">
-                              Valor Material (R$)
-                            </label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min={0}
-                              value={ctrMaterialFee}
-                              onChange={(e) => {
-                                const nextMat = Math.max(0, Number(e.target.value || 0));
-                                setCtrMaterialFee(nextMat);
-                                if (!isContractImmutable) {
-                                  setCtrTotalAmount(
-                                    Number(
-                                      (
-                                        Number(enrollmentFee || 0) +
-                                        Number(ctrInstallments || 0) * Number(ctrInstallmentValue || 0) +
-                                        nextMat
-                                      ).toFixed(2)
-                                    )
-                                  );
-                                }
-                              }}
-                              className="w-full border border-indigo-300 bg-indigo-50/40 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 font-mono font-bold text-indigo-900"
                             />
                           </div>
                           <div>
@@ -3418,14 +3555,28 @@ export const EditStudentModal: React.FC<Props> = ({
                           </div>
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">
-                              Pgto. Material
+                              Forma Pgto. Material
                             </label>
-                            <input
-                              type="text"
+                            <select
                               value={ctrMaterialPaymentMethod}
                               onChange={(e) => setCtrMaterialPaymentMethod(e.target.value)}
-                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500"
-                            />
+                              className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                            >
+                              <option value="Isento">Isento</option>
+                              <option value="PIX">PIX</option>
+                              <option value="Cartão">Cartão</option>
+                              <option value="Boleto">Boleto</option>
+                              <option value="Dinheiro">Dinheiro</option>
+                              <option value="Transferência">Transferência</option>
+                              {ctrMaterialPaymentMethod &&
+                                !['Isento', 'PIX', 'Cartão', 'Boleto', 'Dinheiro', 'Transferência'].includes(
+                                  ctrMaterialPaymentMethod
+                                ) && (
+                                  <option value={ctrMaterialPaymentMethod}>
+                                    {ctrMaterialPaymentMethod}
+                                  </option>
+                                )}
+                            </select>
                           </div>
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">

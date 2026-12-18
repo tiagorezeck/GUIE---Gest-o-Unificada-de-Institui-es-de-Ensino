@@ -472,9 +472,21 @@ export const StudentDetailsModal: React.FC<Props> = ({
                         </p>
                       </div>
                       <div>
+                        <span className="text-slate-400 block">RG</span>
+                        <p className="font-medium text-slate-800">
+                          {(selfResp ? student.rg : student.parent.rg) || '—'}
+                        </p>
+                      </div>
+                      <div>
                         <span className="text-slate-400 block">Data de Nascimento</span>
                         <p className="font-medium text-slate-800">
                           {formatSafeDateBRL(selfResp ? student.birthDate : student.parent.birthDate)}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">Profissão</span>
+                        <p className="font-medium text-slate-800">
+                          {(selfResp ? student.profession : student.parent.profession) || '—'}
                         </p>
                       </div>
                       <div>

@@ -286,6 +286,8 @@ export function getEffectiveContratanteFromStudent(student: Partial<Student>): {
   isSelfResponsible: boolean;
   name: string;
   cpf: string;
+  rg: string;
+  profession: string;
   birthDate: string;
   phone: string;
   email: string;
@@ -297,6 +299,8 @@ export function getEffectiveContratanteFromStudent(student: Partial<Student>): {
       isSelfResponsible: true,
       name: (student.name || '').trim(),
       cpf: (student.cpf || '').trim(),
+      rg: (student.rg || '').trim(),
+      profession: (student.profession || '').trim(),
       birthDate: student.birthDate || '',
       phone: (student.phone || '').trim(),
       email: (student.email || '').trim(),
@@ -308,6 +312,8 @@ export function getEffectiveContratanteFromStudent(student: Partial<Student>): {
     isSelfResponsible: false,
     name: (student.parent.name || '').trim(),
     cpf: (student.parent.cpf || student.cpf || '').trim(),
+    rg: (student.parent.rg || '').trim(),
+    profession: (student.parent.profession || '').trim(),
     birthDate: student.parent.birthDate || '',
     phone: (student.parent.phone || student.phone || '').trim(),
     email: (student.parent.email || student.email || '').trim(),

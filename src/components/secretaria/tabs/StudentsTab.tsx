@@ -139,13 +139,24 @@ export const StudentsTab: React.FC<Props> = ({
     );
   };
 
+  const trimmedSearch = searchTerm.trim();
+  const normalizedSearch = trimmedSearch.toLowerCase();
+  const searchDigits = trimmedSearch.replace(/\D/g, '');
+
   const filteredStudents = students.filter((student) => {
     const matchesSearch =
-      student.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      student.cpf.includes(searchTerm) ||
-      (student.enrollmentNumber || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (student.email || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      student.className.toLowerCase().includes(searchTerm.toLowerCase());
+      !normalizedSearch ||
+      (student.name || '').toLowerCase().includes(normalizedSearch) ||
+      (student.cpf || '').toLowerCase().includes(normalizedSearch) ||
+      (searchDigits.length > 0 && (student.cpf || '').replace(/\D/g, '').includes(searchDigits)) ||
+      (student.parent?.cpf || '').toLowerCase().includes(normalizedSearch) ||
+      (searchDigits.length > 0 && (student.parent?.cpf || '').replace(/\D/g, '').includes(searchDigits)) ||
+      (student.enrollmentNumber || '').toLowerCase().includes(normalizedSearch) ||
+      (student.email || '').toLowerCase().includes(normalizedSearch) ||
+      (student.phone || '').toLowerCase().includes(normalizedSearch) ||
+      (searchDigits.length > 0 && (student.phone || '').replace(/\D/g, '').includes(searchDigits)) ||
+      (student.className || '').toLowerCase().includes(normalizedSearch) ||
+      (student.courseName || '').toLowerCase().includes(normalizedSearch);
 
     const overdueList = getStudentOverdueBillets(student.id);
     const studentContract = contracts.find((c) => c.studentId === student.id);
@@ -340,6 +351,9 @@ export const StudentsTab: React.FC<Props> = ({
                           <div>
                             <p className="font-bold text-slate-900 text-sm">
                               {student.name}
+                            </p>
+                            <p className="text-[11px] text-slate-500 font-mono mt-0.5">
+                              CPF: {student.cpf || 'Não informado'}
                             </p>
                             <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                               {student.enrollmentNumber && (

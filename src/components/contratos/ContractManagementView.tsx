@@ -101,12 +101,18 @@ export const ContractManagementView: React.FC = () => {
 
   // Filtered Contracts
   const filteredContracts = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    const qDigits = searchTerm.replace(/\D/g, '');
     return (store.contracts || []).filter((c) => {
       const matchesSearch =
-        c.contractNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        c.studentName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        c.studentCpf.includes(searchTerm) ||
-        c.courseName.toLowerCase().includes(searchTerm.toLowerCase());
+        !q ||
+        (c.contractNumber || '').toLowerCase().includes(q) ||
+        (c.studentName || '').toLowerCase().includes(q) ||
+        (c.studentCpf || '').toLowerCase().includes(q) ||
+        (qDigits.length > 0 && (c.studentCpf || '').replace(/\D/g, '').includes(qDigits)) ||
+        (c.responsibleCpf || '').toLowerCase().includes(q) ||
+        (qDigits.length > 0 && (c.responsibleCpf || '').replace(/\D/g, '').includes(qDigits)) ||
+        (c.courseName || '').toLowerCase().includes(q);
 
       const matchesStatus = statusFilter === 'Todos' || c.status === statusFilter;
 

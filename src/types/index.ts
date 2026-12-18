@@ -11,6 +11,8 @@ export interface Address {
 export interface ParentInfo {
   name: string;
   cpf: string;
+  rg?: string;
+  profession?: string;
   birthDate?: string;
   relationship: string;
   phone: string;

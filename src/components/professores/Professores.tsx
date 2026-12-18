@@ -340,11 +340,14 @@ export const Professores: React.FC<Props> = ({
     }
 
     if (!query) return list;
+    const queryDigits = myStudentsSearch.replace(/\D/g, '');
     return list.filter(
       (s) =>
-        s.name.toLowerCase().includes(query) ||
-        (s.cpf || '').includes(myStudentsSearch.trim()) ||
+        (s.name || '').toLowerCase().includes(query) ||
+        (s.cpf || '').toLowerCase().includes(query) ||
+        (queryDigits.length > 0 && (s.cpf || '').replace(/\D/g, '').includes(queryDigits)) ||
         (s.phone || '').includes(myStudentsSearch.trim()) ||
+        (queryDigits.length > 0 && (s.phone || '').replace(/\D/g, '').includes(queryDigits)) ||
         (s.individualCourseName || s.courseName || '').toLowerCase().includes(query) ||
         (s.className || '').toLowerCase().includes(query)
     );
@@ -2304,6 +2307,9 @@ export const Professores: React.FC<Props> = ({
                       />
                       <div className="min-w-0 flex-1">
                         <h4 className="font-bold text-slate-900 text-xs truncate">{st.name}</h4>
+                        {st.cpf && (
+                          <p className="text-[10px] text-slate-500 font-mono truncate">CPF: {st.cpf}</p>
+                        )}
                         <p className="text-[10px] text-indigo-600 font-semibold truncate">
                           {st.individualCourseName || stClass?.courseName || st.courseName}
                         </p>
@@ -2379,6 +2385,9 @@ export const Professores: React.FC<Props> = ({
                               />
                               <div className="min-w-0">
                                 <p className="font-bold text-slate-900 truncate">{st.name}</p>
+                                {st.cpf && (
+                                  <p className="text-[10px] text-slate-500 font-mono">CPF: {st.cpf}</p>
+                                )}
                                 {st.phone && (
                                   <p className="text-[10px] text-slate-400 font-mono">{st.phone}</p>
                                 )}

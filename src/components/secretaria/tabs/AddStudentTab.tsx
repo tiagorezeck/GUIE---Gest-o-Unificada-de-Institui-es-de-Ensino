@@ -193,6 +193,8 @@ export const AddStudentTab: React.FC<Props> = ({
   // Step 3: Parent
   const [parentName, setParentName] = useState('');
   const [parentCpf, setParentCpf] = useState('');
+  const [parentRg, setParentRg] = useState('');
+  const [parentProfession, setParentProfession] = useState('');
   const [parentBirthDate, setParentBirthDate] = useState('');
   const [relationship, setRelationship] = useState('Mãe');
   const [parentPhone, setParentPhone] = useState('');
@@ -562,6 +564,8 @@ export const AddStudentTab: React.FC<Props> = ({
       parent: {
         name: effectiveRespName,
         cpf: effectiveRespCpf,
+        rg: (isSelfResponsible ? rg : parentRg).trim() || undefined,
+        profession: (isSelfResponsible ? profession : parentProfession).trim() || undefined,
         birthDate: (isSelfResponsible ? birthDate : parentBirthDate) || undefined,
         relationship: isSelfResponsible ? 'Próprio' : relationship,
         phone: (isSelfResponsible ? phone : parentPhone) || phone,
@@ -671,6 +675,8 @@ export const AddStudentTab: React.FC<Props> = ({
     zip,
     parentName,
     parentCpf,
+    parentRg,
+    parentProfession,
     parentBirthDate,
     relationship,
     parentPhone,
@@ -713,6 +719,8 @@ export const AddStudentTab: React.FC<Props> = ({
     if (checked) {
       setParentName(name);
       setParentCpf(cpf);
+      setParentRg(rg);
+      setParentProfession(profession);
       setParentBirthDate(birthDate);
       setRelationship('Próprio');
       setParentPhone(phone);
@@ -720,6 +728,8 @@ export const AddStudentTab: React.FC<Props> = ({
     } else {
       setParentName('');
       setParentCpf('');
+      setParentRg('');
+      setParentProfession('');
       setParentBirthDate('');
       setRelationship('Mãe');
       setParentPhone('');
@@ -1034,6 +1044,8 @@ export const AddStudentTab: React.FC<Props> = ({
         parent: {
           name: effectiveRespName,
           cpf: effectiveRespCpf,
+          rg: (isSelfResponsible ? rg : parentRg).trim() || undefined,
+          profession: (isSelfResponsible ? profession : parentProfession).trim() || undefined,
           birthDate: (isSelfResponsible ? birthDate : parentBirthDate) || undefined,
           relationship: isSelfResponsible ? 'Próprio' : relationship,
           phone: (isSelfResponsible ? phone : parentPhone) || phone,
@@ -1845,7 +1857,7 @@ export const AddStudentTab: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">CPF / CNPJ do Responsável</label>
                 <input
@@ -1853,6 +1865,20 @@ export const AddStudentTab: React.FC<Props> = ({
                   placeholder={STANDARD_PLACEHOLDERS.cpf}
                   value={isSelfResponsible ? cpf : parentCpf}
                   onChange={(e) => setParentCpf(maskCpfOrCnpj(e.target.value))}
+                  disabled={isSelfResponsible}
+                  className={`w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono ${
+                    isSelfResponsible ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">RG do Responsável</label>
+                <input
+                  type="text"
+                  placeholder={STANDARD_PLACEHOLDERS.rg}
+                  value={isSelfResponsible ? rg : parentRg}
+                  onChange={(e) => setParentRg(maskRG(e.target.value))}
                   disabled={isSelfResponsible}
                   className={`w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 font-mono ${
                     isSelfResponsible ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''
@@ -1871,6 +1897,20 @@ export const AddStudentTab: React.FC<Props> = ({
                   disabled={isSelfResponsible}
                   className={`w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 ${
                     isSelfResponsible ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-white'
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Profissão do Responsável</label>
+                <input
+                  type="text"
+                  placeholder="Ex: Autônomo, Comerciante, Professor..."
+                  value={isSelfResponsible ? profession : parentProfession}
+                  onChange={(e) => setParentProfession(e.target.value)}
+                  disabled={isSelfResponsible}
+                  className={`w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:ring-2 focus:ring-indigo-500 ${
+                    isSelfResponsible ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''
                   }`}
                 />
               </div>

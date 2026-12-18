@@ -724,11 +724,19 @@ export const Comercial: React.FC<Props> = ({
                     <tbody className="divide-y divide-slate-100">
                       {students
                         .filter((s) => {
+                          const q = searchTerm.trim().toLowerCase();
+                          const qDigits = searchTerm.replace(/\D/g, '');
                           const matches =
-                            s.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                            s.cpf.includes(searchTerm) ||
-                            s.phone.includes(searchTerm) ||
-                            s.courseName.toLowerCase().includes(searchTerm.toLowerCase());
+                            !q ||
+                            (s.name || '').toLowerCase().includes(q) ||
+                            (s.cpf || '').toLowerCase().includes(q) ||
+                            (qDigits.length > 0 && (s.cpf || '').replace(/\D/g, '').includes(qDigits)) ||
+                            (s.parent?.cpf || '').toLowerCase().includes(q) ||
+                            (qDigits.length > 0 && (s.parent?.cpf || '').replace(/\D/g, '').includes(qDigits)) ||
+                            (s.phone || '').toLowerCase().includes(q) ||
+                            (qDigits.length > 0 && (s.phone || '').replace(/\D/g, '').includes(qDigits)) ||
+                            (s.enrollmentNumber || '').toLowerCase().includes(q) ||
+                            (s.courseName || '').toLowerCase().includes(q);
                           if (!matches) return false;
                           if (courseFilter !== 'todos' && s.courseName !== courseFilter) return false;
                           if (clientesFilter === 'ativo') return s.status === 'Ativo';
@@ -759,6 +767,9 @@ export const Comercial: React.FC<Props> = ({
                                     <strong className="text-slate-900 block font-bold text-[12px]">
                                       {student.name}
                                     </strong>
+                                    <span className="text-[10px] text-slate-500 font-mono block">
+                                      CPF: {student.cpf || 'Não informado'}
+                                    </span>
                                     <span className="text-[10px] text-slate-400 font-mono">
                                       {student.enrollmentNumber ? `Mat. ${student.enrollmentNumber} • ` : ''}
                                       Matrícula {formatSafeDateBRL(student.enrollmentDate)}
