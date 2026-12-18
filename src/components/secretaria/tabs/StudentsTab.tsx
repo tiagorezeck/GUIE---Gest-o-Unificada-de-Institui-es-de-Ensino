@@ -180,10 +180,16 @@ export const StudentsTab: React.FC<Props> = ({
     }
 
     const activeEnrollments = getActiveClassEnrollments(student, classes);
+    const hasNoClass =
+      !student.classId &&
+      !student.className &&
+      activeEnrollments.every((ec) => !ec.classId && !ec.className);
     const matchesClass =
       classFilter === 'all' ||
-      student.classId === classFilter ||
-      activeEnrollments.some((ec) => ec.classId === classFilter);
+      (classFilter === 'sem-turma'
+        ? hasNoClass
+        : student.classId === classFilter ||
+          activeEnrollments.some((ec) => ec.classId === classFilter));
 
     return matchesSearch && matchesStatus && matchesClass;
   });
@@ -282,6 +288,7 @@ export const StudentsTab: React.FC<Props> = ({
             className="w-full p-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
           >
             <option value="all">Todas as Turmas</option>
+            <option value="sem-turma">Sem turma (Aguardando enturmação)</option>
             {sortClassesByWeekday(classes).map((c) => {
               const daysLabel = formatShortScheduleDays(c);
               return (
@@ -383,7 +390,9 @@ export const StudentsTab: React.FC<Props> = ({
                             return (
                               <div className="space-y-0.5">
                                 <p className="font-semibold text-slate-900">
-                                  {sum.combinedActiveClassNames || student.className}
+                                  {sum.combinedActiveClassNames || student.className || (
+                                    <span className="text-amber-700">Sem turma</span>
+                                  )}
                                 </p>
                                 <p className="text-[11px] text-slate-500">
                                   {sum.combinedCourseNames || student.courseName}
@@ -397,7 +406,7 @@ export const StudentsTab: React.FC<Props> = ({
                         ) : (
                           <>
                             <p className="font-semibold text-slate-900">
-                              {student.className}
+                              {student.className || <span className="text-amber-700">Sem turma</span>}
                             </p>
                             <p className="text-[11px] text-slate-500">
                               {student.courseName}

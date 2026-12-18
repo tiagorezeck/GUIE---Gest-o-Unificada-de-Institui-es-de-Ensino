@@ -4639,8 +4639,79 @@ export const SchoolStore = {
   },
 
   deleteClass(id: string) {
+    const targetClass = state.classes.find((c) => c.id === id);
+    const remainingClasses = state.classes.filter((c) => c.id !== id);
+    const hasSameNameSibling = targetClass?.name
+      ? remainingClasses.some(
+          (rc) => rc.name.trim().toLowerCase() === targetClass.name.trim().toLowerCase()
+        )
+      : false;
+
+    const isTargetClassMatch = (cId?: string, cName?: string) => {
+      if (cId && cId === id) return true;
+      if (
+        !cId &&
+        targetClass?.name &&
+        cName &&
+        !hasSameNameSibling &&
+        cName.trim().toLowerCase() === targetClass.name.trim().toLowerCase()
+      ) {
+        return true;
+      }
+      return false;
+    };
+
+    const enrolledSet = new Set(targetClass?.enrolledStudentIds || []);
+    let studentsChanged = false;
+
+    const nextStudents = state.students.map((s) => {
+      const hasMainMatch =
+        isTargetClassMatch(s.classId, s.className) ||
+        (enrolledSet.has(s.id) && (!s.classId || s.classId === id));
+
+      let coursesChanged = false;
+      const nextEnrolledCourses = Array.isArray(s.enrolledCourses)
+        ? s.enrolledCourses.map((ec) => {
+            if (isTargetClassMatch(ec.classId, ec.className)) {
+              coursesChanged = true;
+              return {
+                ...ec,
+                classId: '',
+                className: '',
+              };
+            }
+            return ec;
+          })
+        : s.enrolledCourses;
+
+      if (!hasMainMatch && !coursesChanged) return s;
+
+      studentsChanged = true;
+      const updatedStudent: Student = {
+        ...s,
+        ...(hasMainMatch ? { classId: '', className: '' } : {}),
+        ...(coursesChanged ? { enrolledCourses: nextEnrolledCourses } : {}),
+      };
+
+      if (hasMainMatch && Array.isArray(nextEnrolledCourses)) {
+        const anotherWithClass = nextEnrolledCourses.find(
+          (ec) => ec.classId && ec.classId !== id && remainingClasses.some((rc) => rc.id === ec.classId)
+        );
+        if (anotherWithClass) {
+          updatedStudent.classId = anotherWithClass.classId || '';
+          updatedStudent.className = anotherWithClass.className || '';
+        }
+      }
+
+      return updatedStudent;
+    });
+
     trackDeletedId('classes', id);
-    state.classes = state.classes.filter((c) => c.id !== id);
+    state.classes = remainingClasses;
+    if (studentsChanged) {
+      state.students = nextStudents;
+      setStored('students', state.students);
+    }
     setStored('classes', state.classes);
     notify();
   },

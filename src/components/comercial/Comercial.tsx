@@ -782,7 +782,7 @@ export const Comercial: React.FC<Props> = ({
                               <td className="p-3.5">
                                 <span className="font-bold text-slate-800 block">{student.courseName}</span>
                                 <span className="text-[10.5px] text-indigo-600 font-medium">
-                                  {student.className}
+                                  {student.className || 'Sem turma'}
                                 </span>
                               </td>
 
