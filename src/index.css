@@ -114,3 +114,27 @@
     display: none !important;
   }
 }
+
+@keyframes guieArrowBlink {
+  0%, 100% {
+    opacity: 1;
+    color: #fbbf24;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 0.2;
+    color: #ffffff;
+    transform: translateY(1px);
+  }
+}
+
+.guie-arrow-blink {
+  animation: guieArrowBlink 1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .guie-arrow-blink {
+    animation: none;
+    color: #fbbf24;
+  }
+}

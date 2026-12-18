@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   Navigation,
   MessageSquare,
+  ChevronDown,
 } from 'lucide-react';
 import {
   Student,
@@ -67,6 +68,7 @@ export const Home: React.FC<Props> = ({
 }) => {
   const [domainFilter, setDomainFilter] = useState<DomainFilter>('all');
   const [quickPrompt, setQuickPrompt] = useState('');
+  const [prioritiesExpanded, setPrioritiesExpanded] = useState(false);
 
   const activeStudents = students.filter((s) => s.status === 'Ativo');
   const pendingPreEnrollments = preEnrollments.filter((p) => p.status === 'Pendente');
@@ -202,7 +204,7 @@ export const Home: React.FC<Props> = ({
                 className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 whitespace-nowrap shrink-0"
               >
                 <Sparkles className="w-4 h-4" />
-                <span>Abrir Agente de IA</span>
+                <span>Abrir Agente de IA GUIE</span>
               </button>
             </div>
           </div>
@@ -216,7 +218,7 @@ export const Home: React.FC<Props> = ({
                   type="text"
                   value={quickPrompt}
                   onChange={(e) => setQuickPrompt(e.target.value)}
-                  placeholder="Pergunte ao Agente de IA o que precisa resolver, peça análises ou mande abrir qualquer tela..."
+                  placeholder="Pergunte ao Agente de IA GUIE o que precisa resolver, peça análises ou mande abrir qualquer tela..."
                   className="w-full pl-10 pr-4 py-3 bg-slate-950/70 border border-slate-700 focus:border-indigo-500 rounded-xl text-sm text-white placeholder:text-slate-400 outline-none transition"
                 />
               </div>
@@ -225,7 +227,7 @@ export const Home: React.FC<Props> = ({
                 className="px-5 py-3 bg-white text-slate-900 hover:bg-indigo-50 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>Perguntar ao Agente</span>
+                <span>Perguntar ao GUIE</span>
               </button>
             </div>
 
@@ -246,7 +248,52 @@ export const Home: React.FC<Props> = ({
           </form>
         </div>
 
+        {/* Barra de Recolher / Expandir Prioridades (Seta branca quando sem novidades, piscando quando houver algo) */}
+        <button
+          type="button"
+          onClick={() => setPrioritiesExpanded((prev) => !prev)}
+          aria-expanded={prioritiesExpanded}
+          className="w-full bg-slate-950/70 hover:bg-slate-950 border-t border-slate-800 px-5 sm:px-7 py-3 flex items-center justify-between gap-3 text-left transition cursor-pointer"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <ShieldAlert className={`w-4 h-4 shrink-0 ${diagnostics.length > 0 ? 'text-amber-300' : 'text-white/80'}`} />
+            <span className="text-xs font-bold text-white truncate">
+              Prioridades para Ver e Resolver Agora
+            </span>
+            <span className="text-xs text-slate-400 font-mono tabular-nums whitespace-nowrap">
+              · {diagnostics.length === 0
+                ? 'Sem pendências novas'
+                : `${diagnostics.length} item(ns)${criticalCount > 0 ? ` (${criticalCount} crítico)` : ''}`}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-[11px] font-semibold text-slate-300">
+              {prioritiesExpanded ? 'Recolher' : 'Expandir'}
+            </span>
+            <span
+              className={`inline-flex items-center justify-center w-7 h-7 rounded-lg border transition-colors ${
+                diagnostics.length > 0
+                  ? 'border-amber-400/50 bg-amber-400/10'
+                  : 'border-white/25 bg-white/5'
+              }`}
+              title={
+                diagnostics.length > 0
+                  ? 'Há prioridades novas aguardando atenção'
+                  : 'Nenhuma novidade pendente'
+              }
+            >
+              <ChevronDown
+                className={`w-4 h-4 transition-transform duration-200 ${
+                  prioritiesExpanded ? 'rotate-180' : ''
+                } ${diagnostics.length > 0 ? 'guie-arrow-blink' : 'text-white'}`}
+              />
+            </span>
+          </div>
+        </button>
+
         {/* Real-Time Operational Priorities Strip */}
+        {prioritiesExpanded && (
         <div className="bg-white text-slate-900 border-t border-slate-200 p-5 sm:p-6 space-y-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
@@ -316,7 +363,7 @@ export const Home: React.FC<Props> = ({
                 }
                 className="px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0"
               >
-                Pedir Revisão ao Agente
+                Pedir Revisão ao GUIE
               </button>
             </div>
           ) : (
@@ -383,6 +430,7 @@ export const Home: React.FC<Props> = ({
             </div>
           )}
         </div>
+        )}
       </section>
 
       {/* Pending First-Access Approvals Banner (Admin, Sócio & Diretor) */}

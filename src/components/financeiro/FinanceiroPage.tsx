@@ -14,12 +14,14 @@ import {
   Landmark,
   ShieldCheck,
   AlertTriangle,
+  TrendingUp,
 } from 'lucide-react';
 import { CashFlowTab } from './CashFlowTab';
 import { BalancoPatrimonialTab } from './BalancoPatrimonialTab';
 import { DRETab } from './DRETab';
 import { ManagementDRE } from './ManagementDRE';
 import { DailySalesGoalsView } from './DailySalesGoalsView';
+import { ComercialMarketingBIView } from './ComercialMarketingBIView';
 import { PeriodFilter, getDateRange, type PeriodoPreset } from './PeriodFilter';
 import {
   PieChart as RechartsPie,
@@ -42,11 +44,12 @@ interface Props {
   embeddedInAdmin?: boolean;
 }
 
-type Tab = 'caixa_vendas' | 'resumo' | 'fluxo_caixa' | 'metas' | 'dre' | 'dre_gerencial' | 'balanco';
+type Tab = 'caixa_vendas' | 'resumo' | 'fluxo_caixa' | 'metas' | 'comercial_marketing' | 'dre' | 'balanco';
 
 export function FinanceiroPage({ externalDates, onBackToDashboard, embeddedInAdmin }: Props) {
   const store = useSchoolStore();
   const [tab, setTab] = useState<Tab>('caixa_vendas');
+  const [dreSubTab, setDreSubTab] = useState<'contabil' | 'gerencial'>('contabil');
 
   const [periodo, setPeriodo] = useState<PeriodoPreset>('mes_atual');
   const [customInicio, setCustomInicio] = useState('');
@@ -183,11 +186,11 @@ export function FinanceiroPage({ externalDates, onBackToDashboard, embeddedInAdm
 
   const tabs: { key: Tab; label: string; icon: ComponentType<{ className?: string }> }[] = [
     { key: 'caixa_vendas', label: 'Caixa & Vendas (PDV)', icon: DollarSign },
-    { key: 'resumo', label: 'Resumo de Produtividade', icon: PieChart },
+    { key: 'resumo', label: 'Produtividade', icon: PieChart },
     { key: 'fluxo_caixa', label: 'FDC - Fluxo de Caixa', icon: ArrowLeftRight },
     { key: 'metas', label: 'Metas', icon: Target },
-    { key: 'dre', label: 'DRE Contábil', icon: FileText },
-    { key: 'dre_gerencial', label: 'DRE Gerencial', icon: Layers },
+    { key: 'comercial_marketing', label: 'Comercial & Marketing', icon: TrendingUp },
+    { key: 'dre', label: 'DRE', icon: FileText },
     { key: 'balanco', label: 'Balanço Patrimonial', icon: Scale },
   ];
 
@@ -501,8 +504,40 @@ export function FinanceiroPage({ externalDates, onBackToDashboard, embeddedInAdm
       {tab === 'caixa_vendas' && <CaixaVendasView />}
       {tab === 'fluxo_caixa' && <CashFlowTab periodoInicio={inicio} periodoFim={fim} />}
       {tab === 'metas' && <DailySalesGoalsView />}
-      {tab === 'dre' && <DRETab />}
-      {tab === 'dre_gerencial' && <ManagementDRE />}
+      {tab === 'comercial_marketing' && (
+        <ComercialMarketingBIView periodoInicio={inicio} periodoFim={fim} />
+      )}
+      {tab === 'dre' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-2 inline-flex items-center gap-1.5 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setDreSubTab('contabil')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+                dreSubTab === 'contabil'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <FileText className="w-4 h-4" />
+              <span>DRE Contábil</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDreSubTab('gerencial')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+                dreSubTab === 'gerencial'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Layers className="w-4 h-4" />
+              <span>DRE Gerencial</span>
+            </button>
+          </div>
+          {dreSubTab === 'contabil' ? <DRETab /> : <ManagementDRE />}
+        </div>
+      )}
       {tab === 'balanco' && <BalancoPatrimonialTab />}
     </div>
   );

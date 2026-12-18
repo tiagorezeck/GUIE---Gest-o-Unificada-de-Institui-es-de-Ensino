@@ -256,10 +256,10 @@ export const Navbar: React.FC<Props> = ({
                 type="button"
                 onClick={onOpenAiAgent}
                 className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition whitespace-nowrap shrink-0"
-                title="Abrir Agente de IA do Sistema"
+                title="Abrir Agente de IA GUIE"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Agente IA</span>
+                <span className="hidden sm:inline">IA GUIE</span>
                 {diagnosticsCount > 0 && (
                   <span className="font-mono tabular-nums text-[10px] px-1.5 py-0.2 bg-indigo-900/70 text-indigo-100 rounded">
                     {diagnosticsCount}

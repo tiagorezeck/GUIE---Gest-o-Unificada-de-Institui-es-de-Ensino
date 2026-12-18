@@ -246,7 +246,7 @@ export const GlobalAiAgentDrawer: React.FC<Props> = ({
               <Sparkles className="w-4 h-4 text-white" />
             </div>
             <div className="min-w-0">
-              <h2 className="font-bold text-sm truncate">Agente Operacional do Sistema</h2>
+              <h2 className="font-bold text-sm truncate">Agente de IA GUIE</h2>
               <p className="text-[11px] text-slate-400 truncate">
                 Consulta dados reais, navega até telas e executa ações com confirmação
               </p>
