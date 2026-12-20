@@ -1407,6 +1407,12 @@ export type EmployeeDocumentCategory =
   | 'Folha de Ponto'
   | 'Recibo'
   | 'Contrato'
+  | 'Admissional'
+  | 'Atestado'
+  | 'ASO'
+  | 'Certificado'
+  | 'Avaliação'
+  | 'Termo'
   | 'Advertência'
   | 'Outros';
 
@@ -1486,6 +1492,8 @@ export interface RbacRolePermission {
   rh: boolean;
   ponto: boolean;
   calendario: boolean;
+  tasks?: boolean;
+  agenda_ativa?: boolean;
   aluno: boolean;
   familia: boolean;
   configuracoes: boolean;
@@ -1800,4 +1808,8 @@ export interface DayConsolidationResult {
     estimatedValue: number;
   }>;
 }
+
+export * from './tasks';
+export * from './surveys';
+export * from './rh';
 

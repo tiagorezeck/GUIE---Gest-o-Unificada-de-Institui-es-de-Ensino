@@ -33,7 +33,15 @@ import { WhatsAppNotificationModal } from './components/shared/WhatsAppNotificat
 import { FinanceiroPage } from './components/financeiro/FinanceiroPage';
 import { Configuracoes } from './components/configuracoes/Configuracoes';
 import { ColaboradoresRH } from './components/rh/ColaboradoresRH';
+import { GuieRhModule } from './components/rh/guie/GuieRhModule';
 import { ControleJornadaWorkspace } from './components/ponto/ControleJornadaWorkspace';
+import { GuieTasksModule } from './components/tasks/GuieTasksModule';
+import AgendaAtivaModuleApp from './modules/agenda-ativa/App';
+import type { ActiveTab as AgendaAtivaTab } from './modules/agenda-ativa/components/layout/Sidebar';
+import { parsePublicBookingPath } from './modules/agenda-ativa/services/driveSyncService';
+import { storage as agendaAtivaStorage } from './modules/agenda-ativa/services/storageService';
+import { PublicSurveyPage } from './components/surveys/PublicSurveyPage';
+import { parsePublicSurveyPath } from './utils/surveyEngine';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 import { FirstOpenInstallModal } from './components/pwa/FirstOpenInstallModal';
 import { AuthPortal } from './components/auth/AuthPortal';
@@ -118,11 +126,13 @@ const ALL_SCHOOL_ROUTES: string[] = [
   '/secretaria',
   '/comercial',
   '/marketing',
+  '/agenda-ativa',
   '/professores',
   '/adm',
   '/financeiro',
   '/rh',
   '/ponto',
+  '/tarefas',
   '/aluno',
   '/familia',
   '/configuracoes',
@@ -132,13 +142,13 @@ const ROLE_ALLOWED_ROUTES: Record<UserProfile['role'], string[]> = {
   master: ALL_SCHOOL_ROUTES,
   socio: ALL_SCHOOL_ROUTES,
   diretor: ALL_SCHOOL_ROUTES,
-  secretaria: ['/', '/secretaria', '/rh', '/ponto', '/configuracoes'],
-  comercial: ['/', '/comercial', '/ponto', '/configuracoes'],
-  marketing: ['/', '/marketing', '/ponto', '/configuracoes'],
-  professor: ['/', '/professores', '/ponto'],
-  instrutor: ['/', '/professores', '/ponto'],
-  limpeza: ['/', '/ponto'],
-  freelancer: ['/', '/ponto'],
+  secretaria: ['/', '/secretaria', '/rh', '/ponto', '/tarefas', '/configuracoes'],
+  comercial: ['/', '/comercial', '/agenda-ativa', '/ponto', '/tarefas', '/configuracoes'],
+  marketing: ['/', '/marketing', '/agenda-ativa', '/ponto', '/tarefas', '/configuracoes'],
+  professor: ['/', '/professores', '/ponto', '/tarefas'],
+  instrutor: ['/', '/professores', '/ponto', '/tarefas'],
+  limpeza: ['/', '/ponto', '/tarefas'],
+  freelancer: ['/', '/ponto', '/tarefas'],
   aluno: ['/', '/aluno'],
   familia: ['/', '/aluno', '/familia'],
 };
@@ -147,6 +157,7 @@ export default function App() {
   const store = useSchoolStore();
 
   const [activePortalApp] = useState<PortalAppKey>(() => resolvePortalAppFromLocation());
+  const [agendaAtivaInitialTab, setAgendaAtivaInitialTab] = useState<AgendaAtivaTab>('dashboard');
   const [currentRoute, setCurrentRoute] = useState<string>(() => {
     const path = window.location.pathname;
     if (
@@ -154,11 +165,13 @@ export default function App() {
         '/secretaria',
         '/comercial',
         '/marketing',
+        '/agenda-ativa',
         '/professores',
         '/adm',
         '/financeiro',
         '/rh',
         '/ponto',
+        '/tarefas',
         '/estudante/matricula',
         '/aluno',
         '/familia',
@@ -266,19 +279,24 @@ export default function App() {
     const roles: UserProfile['role'][] = Array.from(
       new Set([role, ...(Array.isArray(secondaryRoles) ? secondaryRoles : [])])
     );
+    const enabledMods = store.rbacConfig?.enabledModules;
     if (roles.some((r) => r === 'master' || r === 'socio' || r === 'diretor')) {
-      return ALL_SCHOOL_ROUTES;
+      return enabledMods?.agenda_ativa === false
+        ? ALL_SCHOOL_ROUTES.filter((rt) => rt !== '/agenda-ativa')
+        : ALL_SCHOOL_ROUTES;
     }
     const base = new Set<string>(['/']);
     const routeToModule: Record<string, string> = {
       '/secretaria': 'secretaria',
       '/comercial': 'comercial',
       '/marketing': 'marketing',
+      '/agenda-ativa': 'agenda_ativa',
       '/professores': 'professores',
       '/adm': 'adm',
       '/financeiro': 'financeiro',
       '/rh': 'rh',
       '/ponto': 'ponto',
+      '/tarefas': 'tasks',
       '/aluno': 'aluno',
       '/familia': 'familia',
     };
@@ -294,7 +312,6 @@ export default function App() {
       }
       roleSet.forEach((rt) => base.add(rt));
     }
-    const enabledMods = store.rbacConfig?.enabledModules;
     if (enabledMods && typeof enabledMods === 'object') {
       Object.entries(routeToModule).forEach(([route, modKey]) => {
         if ((enabledMods as any)[modKey] === false) base.delete(route);
@@ -308,6 +325,14 @@ export default function App() {
     store.currentUser.role,
     store.currentUser.secondaryRoles
   );
+  const agendaAtivaEnabled = store.rbacConfig?.enabledModules?.agenda_ativa !== false;
+  const canAccessAgendaAtiva =
+    agendaAtivaEnabled && effectiveAllowedRoutes.includes('/agenda-ativa');
+
+  const openAgendaAtiva = (tab: AgendaAtivaTab = 'dashboard') => {
+    setAgendaAtivaInitialTab(tab);
+    navigate('/agenda-ativa');
+  };
 
   const diagnostics = useMemo(
     () =>
@@ -332,6 +357,7 @@ export default function App() {
           pontoAdjustments: store.pontoAdjustments,
           userAccounts: store.userAccounts,
           events: store.events,
+          tasks: store.tasks,
         },
         store.currentUser,
         effectiveAllowedRoutes
@@ -356,6 +382,7 @@ export default function App() {
       store.pontoAdjustments,
       store.userAccounts,
       store.events,
+      store.tasks,
       store.currentUser,
       store.rbacConfig,
     ]
@@ -387,6 +414,7 @@ export default function App() {
             .finally(() => {
               if (active) store.startCloudLiveSync(30000);
             });
+          void agendaAtivaStorage.bootstrapFromCloud().catch(() => {});
           const restoredNeedsAdmin = userRequiresAdminSetup(sessionRes.user);
           const restoredDbConnected = Boolean(
             statusRes?.driveConnected || urlInviteInfo.gasLinkedFromUrl || getEffectiveDriveUrl()
@@ -818,6 +846,32 @@ export default function App() {
     );
   }
 
+  const parsedPublicBooking =
+    typeof window !== 'undefined'
+      ? parsePublicBookingPath(window.location.pathname)
+      : { isPublic: false, slug: '', stageSegment: '', isThankYou: false };
+
+  if (parsedPublicBooking.isPublic) {
+    return (
+      <AgendaAtivaModuleApp
+        publicRoute={{
+          isPublic: true,
+          slug: parsedPublicBooking.slug,
+          isThankYou: parsedPublicBooking.isThankYou,
+        }}
+      />
+    );
+  }
+
+  const parsedPublicSurvey =
+    typeof window !== 'undefined'
+      ? parsePublicSurveyPath(window.location.pathname)
+      : { isPublic: false, slug: '' };
+
+  if (parsedPublicSurvey.isPublic) {
+    return <PublicSurveyPage slug={parsedPublicSurvey.slug} />;
+  }
+
   if (!sessionUser) {
     const rawPath = typeof window !== 'undefined' ? window.location.pathname : '/';
     return (
@@ -877,6 +931,7 @@ export default function App() {
               .finally(() => {
                 store.startCloudLiveSync(30000);
               });
+            void agendaAtivaStorage.bootstrapFromCloud().catch(() => {});
             const allowedForUser = getEffectiveAllowedRoutes(user.role);
             const portalMeta = getPortalAppMeta(activePortalApp);
             if (urlInviteInfo.initialConfigTab && allowedForUser.includes('/configuracoes')) {
@@ -929,6 +984,22 @@ export default function App() {
       ? store.students[0] || null
       : null;
 
+  if (currentRoute === '/agenda-ativa' && agendaAtivaEnabled && canAccessAgendaAtiva) {
+    return (
+      <AgendaAtivaModuleApp
+        guieUser={{
+          id: store.currentUser.id,
+          name: store.currentUser.name,
+          email: store.currentUser.email,
+          role: store.currentUser.role,
+          avatarUrl: store.currentUser.avatar,
+        }}
+        initialTab={agendaAtivaInitialTab}
+        onBackToGuie={() => navigate('/')}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col text-slate-800">
       <Navbar
@@ -961,10 +1032,17 @@ export default function App() {
         onClearNotifications={() => store.clearNotifications()}
         onNavigate={(r) => {
           if (r === '/configuracoes') setConfigInitialTab(defaultConfigTabForSession);
+          if (r === '/agenda-ativa') {
+            openAgendaAtiva('dashboard');
+            return;
+          }
           navigate(r);
         }}
         onOpenAiAgent={() => handleOpenAiAgent()}
         diagnosticsCount={diagnostics.length}
+        agendaAtivaEnabled={agendaAtivaEnabled}
+        canAccessAgendaAtiva={canAccessAgendaAtiva}
+        schoolInfo={store.schoolInfo}
       />
 
       <Drawer
@@ -1239,6 +1317,9 @@ export default function App() {
             onDeepNavigate={handleDeepNavigate}
             onOpenAiAgent={handleOpenAiAgent}
             onOpenAccessManagement={handleOpenAccessManagement}
+            agendaAtivaEnabled={agendaAtivaEnabled}
+            canAccessAgendaAtiva={canAccessAgendaAtiva}
+            onOpenAgendaAtiva={() => openAgendaAtiva('dashboard')}
           />
         )}
 
@@ -1436,6 +1517,8 @@ export default function App() {
             }
             onOpenStudentDetails={(st) => setSelectedStudentForDetails(st)}
             onOpenBillet={(b) => setActiveBillet(b)}
+            agendaAtivaEnabled={agendaAtivaEnabled}
+            onOpenAgendaAtiva={() => openAgendaAtiva('crm')}
           />
         )}
 
@@ -1451,6 +1534,8 @@ export default function App() {
               store.sendAutomatedNotification(channel, targetGroup, msg);
             }}
             onNavigateToExternalPortal={() => navigate('/estudante/matricula')}
+            agendaAtivaEnabled={agendaAtivaEnabled}
+            onOpenAgendaAtiva={(tab) => openAgendaAtiva(tab || 'eventos')}
           />
         )}
 
@@ -1504,55 +1589,56 @@ export default function App() {
         )}
 
         {currentRoute === '/rh' && (
-          <ColaboradoresRH
-            colaboradores={store.colaboradores}
-            pontos={store.pontos}
-            pontoAdjustments={store.pontoAdjustments}
-            ocorrenciasRH={store.ocorrenciasRH}
-            cargosRH={store.cargosRH}
-            schoolInfo={store.schoolInfo}
-            classes={store.classes}
-            contracts={store.contracts}
-            leads={store.leads}
-            currentUser={store.currentUser}
-            onAddColaborador={(c) => store.addColaborador(c)}
-            onUpdateColaborador={(id, u) => store.updateColaborador(id, u)}
-            onDeleteColaborador={(id) => store.deleteColaborador(id)}
-            onRegistrarPontoManual={(p) => store.registrarPontoManual(p)}
-            onAjustarPontoGestor={(id, adj) => store.ajustarPontoGestor(id, adj)}
-            onAddOcorrenciaRH={(o) => store.addOcorrenciaRH(o)}
-            onUpdateOcorrenciaRH={(id, u) => store.updateOcorrenciaRH(id, u)}
-            onDeleteOcorrenciaRH={(id) => store.deleteOcorrenciaRH(id)}
-            onAddCargoRH={(c) => store.addCargoRH(c)}
-            onUpdateCargoRH={(id, u) => store.updateCargoRH(id, u)}
-            onDeleteCargoRH={(id) => store.deleteCargoRH(id)}
-            onRestoreBasicCargosRH={() => store.restoreBasicCargosRH()}
-            onIniciarPausaPonto={(pId, tipo, mot) => store.iniciarPausaPonto(pId, tipo, mot)}
-            onFinalizarPausaPonto={(pId, pausaId) => store.finalizarPausaPonto(pId, pausaId)}
-            onFecharPontoColaborador={(pId, end, notes) => store.fecharPontoColaborador(pId, end, notes)}
-            onUpdateSchoolInfo={(info) => store.updateSchoolInfo(info)}
-            onReviewPontoAdjustment={(reqId, decision, rev, opts) =>
-              store.reviewPontoAdjustment(reqId, decision, rev, opts)
-            }
-            onEditPontoFullAdmin={(pId, updates) => store.editPontoFullAdmin(pId, updates)}
-            onDeletePonto={(pId) => store.deletePonto(pId)}
-            onUpdateColaboradorHourBank={(cId, min, opts) =>
-              store.updateColaboradorHourBank(cId, min, opts)
-            }
-            employeeDocuments={store.rhDocuments || []}
-            onAddEmployeeDocument={(docData) => store.addEmployeeDocument(docData)}
-            onDeleteEmployeeDocument={(docId) => store.deleteEmployeeDocument(docId)}
-            onOpenStandalonePonto={() => navigate('/ponto')}
-            financialAccounts={store.financialAccounts}
-            onPostPayrollToFinance={(monthRef, totalAmount, description, contaId) =>
-              store.postMonthlyPayrollToFinance(monthRef, totalAmount, description, contaId)
-            }
-            currentUserId={sessionUser?.id || store.currentUser.id}
-            userAccounts={store.userAccounts || []}
-            inviteLinks={store.inviteLinks || []}
-            onUpdateAuthCollections={(payload) => store.setAuthCollections(payload, true)}
-            initialTab={rhInitialTab}
+          <GuieRhModule
+            initialLegacyTab={rhInitialTab}
             tabSyncNonce={tabSyncNonce}
+            legacyProps={{
+              colaboradores: store.colaboradores,
+              pontos: store.pontos,
+              pontoAdjustments: store.pontoAdjustments,
+              ocorrenciasRH: store.ocorrenciasRH,
+              cargosRH: store.cargosRH,
+              schoolInfo: store.schoolInfo,
+              classes: store.classes,
+              contracts: store.contracts,
+              leads: store.leads,
+              currentUser: store.currentUser,
+              onAddColaborador: (c) => store.addColaborador(c),
+              onUpdateColaborador: (id, u) => store.updateColaborador(id, u),
+              onDeleteColaborador: (id) => store.deleteColaborador(id),
+              onRegistrarPontoManual: (p) => store.registrarPontoManual(p),
+              onAjustarPontoGestor: (id, adj) => store.ajustarPontoGestor(id, adj),
+              onAddOcorrenciaRH: (o) => store.addOcorrenciaRH(o),
+              onUpdateOcorrenciaRH: (id, u) => store.updateOcorrenciaRH(id, u),
+              onDeleteOcorrenciaRH: (id) => store.deleteOcorrenciaRH(id),
+              onAddCargoRH: (c) => store.addCargoRH(c),
+              onUpdateCargoRH: (id, u) => store.updateCargoRH(id, u),
+              onDeleteCargoRH: (id) => store.deleteCargoRH(id),
+              onRestoreBasicCargosRH: () => store.restoreBasicCargosRH(),
+              onIniciarPausaPonto: (pId, tipo, mot) => store.iniciarPausaPonto(pId, tipo, mot),
+              onFinalizarPausaPonto: (pId, pausaId) => store.finalizarPausaPonto(pId, pausaId),
+              onFecharPontoColaborador: (pId, end, notes) => store.fecharPontoColaborador(pId, end, notes),
+              onUpdateSchoolInfo: (info) => store.updateSchoolInfo(info),
+              onReviewPontoAdjustment: (reqId, decision, rev, opts) =>
+                store.reviewPontoAdjustment(reqId, decision, rev, opts),
+              onEditPontoFullAdmin: (pId, updates) => store.editPontoFullAdmin(pId, updates),
+              onDeletePonto: (pId) => store.deletePonto(pId),
+              onUpdateColaboradorHourBank: (cId, min, opts) =>
+                store.updateColaboradorHourBank(cId, min, opts),
+              employeeDocuments: store.rhDocuments || [],
+              onAddEmployeeDocument: (docData) => store.addEmployeeDocument(docData),
+              onDeleteEmployeeDocument: (docId) => store.deleteEmployeeDocument(docId),
+              onOpenStandalonePonto: () => navigate('/ponto'),
+              financialAccounts: store.financialAccounts,
+              onPostPayrollToFinance: (monthRef, totalAmount, description, contaId) =>
+                store.postMonthlyPayrollToFinance(monthRef, totalAmount, description, contaId),
+              currentUserId: sessionUser?.id || store.currentUser.id,
+              userAccounts: store.userAccounts || [],
+              inviteLinks: store.inviteLinks || [],
+              onUpdateAuthCollections: (payload) => store.setAuthCollections(payload, true),
+              initialTab: rhInitialTab,
+              tabSyncNonce: tabSyncNonce,
+            }}
           />
         )}
 
@@ -1655,6 +1741,8 @@ export default function App() {
         {currentRoute === '/financeiro' && (
           <FinanceiroPage onBackToDashboard={() => navigate('/adm')} />
         )}
+
+        {currentRoute === '/tarefas' && <GuieTasksModule />}
 
         {currentRoute === '/configuracoes' && (
           <Configuracoes
@@ -1952,6 +2040,7 @@ export default function App() {
               pontoAdjustments: store.pontoAdjustments,
               userAccounts: store.userAccounts,
               events: store.events,
+              tasks: store.tasks,
             },
             diagnostics,
             store.currentUser,

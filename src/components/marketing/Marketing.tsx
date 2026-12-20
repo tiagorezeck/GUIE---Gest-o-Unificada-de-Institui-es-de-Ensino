@@ -18,8 +18,12 @@ import {
   BarChart3,
   X,
   Share2,
+  CalendarClock,
+  ClipboardCheck,
 } from 'lucide-react';
 import { MarketingCampaign, Course, Lead } from '../../types';
+import { AgendaAtivaMarketingTab } from './AgendaAtivaMarketingTab';
+import { SurveysModule } from '../surveys/SurveysModule';
 
 interface Props {
   schoolName?: string;
@@ -30,6 +34,8 @@ interface Props {
   onUpdateCampaign: (id: string, updates: Partial<MarketingCampaign>) => void;
   onSendBulkBroadcast: (channel: 'WhatsApp' | 'Email', recipientGroupName: string, message: string) => void;
   onNavigateToExternalPortal: () => void;
+  agendaAtivaEnabled?: boolean;
+  onOpenAgendaAtiva?: (tab?: 'eventos' | 'qrcode' | 'dashboard') => void;
 }
 
 export const Marketing: React.FC<Props> = ({
@@ -41,8 +47,10 @@ export const Marketing: React.FC<Props> = ({
   onUpdateCampaign,
   onSendBulkBroadcast,
   onNavigateToExternalPortal,
+  agendaAtivaEnabled = true,
+  onOpenAgendaAtiva,
 }) => {
-  const [activeTab, setActiveTab] = useState<'campanhas' | 'links' | 'disparador'>('campanhas');
+  const [activeTab, setActiveTab] = useState<'campanhas' | 'agenda_ativa' | 'pesquisas' | 'links' | 'disparador'>('campanhas');
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Modal new campaign
@@ -223,6 +231,10 @@ export const Marketing: React.FC<Props> = ({
         <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap">
           {[
             { id: 'campanhas', label: 'Campanhas de Captação', icon: Megaphone },
+            ...(agendaAtivaEnabled
+              ? [{ id: 'agenda_ativa', label: 'Agenda Ativa (Eventos & QR)', icon: CalendarClock }]
+              : []),
+            { id: 'pesquisas', label: 'Pesquisas & Avaliações', icon: ClipboardCheck },
             { id: 'links', label: 'Gerador de Links de Inscrição (UTM)', icon: Link },
             { id: 'disparador', label: 'Disparo em Massa (WhatsApp & E-mail)', icon: Send },
           ].map((tab) => {
@@ -321,6 +333,16 @@ export const Marketing: React.FC<Props> = ({
             })}
           </div>
         </div>
+      )}
+
+      {/* TAB: AGENDA ATIVA (EVENTOS, LINKS & QR CODES) */}
+      {activeTab === 'agenda_ativa' && agendaAtivaEnabled && (
+        <AgendaAtivaMarketingTab onOpenAgendaAtiva={onOpenAgendaAtiva} />
+      )}
+
+      {/* TAB: PESQUISAS & AVALIAÇÕES */}
+      {activeTab === 'pesquisas' && (
+        <SurveysModule contextLabel="Marketing & Captação" />
       )}
 
       {/* TAB 2: LINK GENERATOR (UTM) */}

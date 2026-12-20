@@ -23,6 +23,8 @@ import {
   AlertTriangle,
   ChevronRight,
   Tag,
+  CalendarClock,
+  ClipboardCheck,
 } from 'lucide-react';
 import { formatSafeDateBRL } from '../../utils/contractEngine';
 import {
@@ -42,6 +44,8 @@ import { maskPhone, normalizeEmail, STANDARD_PLACEHOLDERS } from '../../utils/ma
 import { CRMKanban } from './CRMKanban';
 import { calculateLeadSLA } from './CRMCard';
 import { LeadClosingSplitModal, LeadClosingConfirmPayload } from './LeadClosingSplitModal';
+import { AgendaAtivaEventFunnels } from './AgendaAtivaEventFunnels';
+import { SurveysModule } from '../surveys/SurveysModule';
 import { useSchoolStore } from '../../services/store';
 
 interface Props {
@@ -80,6 +84,8 @@ interface Props {
   onOpenWhatsApp: (recipient: string, phone: string, email: string, message: string) => void;
   onOpenStudentDetails?: (student: Student) => void;
   onOpenBillet?: (billet: Billet) => void;
+  agendaAtivaEnabled?: boolean;
+  onOpenAgendaAtiva?: () => void;
 }
 
 const STAGE_CONFIG: Record<
@@ -149,12 +155,14 @@ export const Comercial: React.FC<Props> = ({
   onOpenWhatsApp,
   onOpenStudentDetails,
   onOpenBillet,
+  agendaAtivaEnabled = true,
+  onOpenAgendaAtiva,
 }) => {
   const store = useSchoolStore();
   const resolvedColaboradores = colaboradores ?? store.colaboradores ?? [];
   const resolvedUserAccounts = userAccounts ?? store.userAccounts ?? [];
 
-  const [activeView, setActiveView] = useState<'funil' | 'tabela' | 'metas'>('funil');
+  const [activeView, setActiveView] = useState<'funil' | 'agenda_eventos' | 'pos_vendas' | 'tabela' | 'metas'>('funil');
   const [searchTerm, setSearchTerm] = useState('');
   const [courseFilter, setCourseFilter] = useState('todos');
 
@@ -332,10 +340,12 @@ export const Comercial: React.FC<Props> = ({
 
   const stages: LeadStage[] = ['novo', 'contato', 'visita', 'proposta', 'matriculado', 'perdido'];
 
+  const isCompactKanbanView = activeView === 'funil' || activeView === 'agenda_eventos';
+
   return (
-    <div className={`w-full ${activeView === 'funil' ? 'lg:h-full flex flex-col lg:overflow-hidden space-y-2.5' : 'space-y-6 lg:overflow-y-auto lg:h-full pb-8'}`}>
+    <div className={`w-full ${isCompactKanbanView ? 'lg:h-full flex flex-col lg:overflow-hidden space-y-2.5' : 'space-y-6 lg:overflow-y-auto lg:h-full pb-8'}`}>
       {/* Top Header Toolbar */}
-      {activeView === 'funil' ? (
+      {isCompactKanbanView ? (
         /* Compact 1-line Top Bar for Zero-Scroll Kanban View */
         <div className="bg-white rounded-2xl border border-slate-200 px-3 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           <div className="flex items-center gap-3">
@@ -372,7 +382,11 @@ export const Comercial: React.FC<Props> = ({
             {/* View Switcher */}
             <div className="flex items-center space-x-1 bg-slate-100 p-0.5 rounded-xl border border-slate-200">
               {[
-                { id: 'funil', label: 'Funil', icon: TrendingUp },
+                { id: 'funil', label: 'Funil Comercial', icon: TrendingUp },
+                ...(agendaAtivaEnabled
+                  ? [{ id: 'agenda_eventos', label: 'Funis Agenda Ativa', icon: CalendarClock }]
+                  : []),
+                { id: 'pos_vendas', label: 'Pós-Vendas & Pesquisas', icon: ClipboardCheck },
                 { id: 'tabela', label: 'Contatos', icon: Users },
                 { id: 'metas', label: 'Metas', icon: Target },
               ].map((view) => {
@@ -537,7 +551,11 @@ export const Comercial: React.FC<Props> = ({
           <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl border border-slate-200 p-3 sm:p-4 shadow-sm flex flex-col md:flex-row items-center justify-between gap-3">
             <div className="flex items-center space-x-2 border-b md:border-b-0 pb-2 md:pb-0 w-full md:w-auto overflow-x-auto subtle-scrollbar">
               {[
-                { id: 'funil', label: 'Funil Kanban', icon: TrendingUp },
+                { id: 'funil', label: 'Funil Comercial', icon: TrendingUp },
+                ...(agendaAtivaEnabled
+                  ? [{ id: 'agenda_eventos', label: 'Funis Agenda Ativa', icon: CalendarClock }]
+                  : []),
+                { id: 'pos_vendas', label: 'Pós-Vendas & Pesquisas', icon: ClipboardCheck },
                 { id: 'tabela', label: 'Contatos', icon: Users },
                 { id: 'metas', label: 'Metas & Relatórios', icon: Target },
               ].map((view) => {
@@ -609,6 +627,24 @@ export const Comercial: React.FC<Props> = ({
             onOpenNewLeadModal={() => setIsNewLeadOpen(true)}
           />
         </div>
+      )}
+
+      {/* VIEW: AGENDA ATIVA PER-EVENT FUNNELS */}
+      {activeView === 'agenda_eventos' && agendaAtivaEnabled && (
+        <AgendaAtivaEventFunnels
+          classes={classes}
+          courses={courses}
+          students={students}
+          currentUser={currentUser}
+          onOpenWhatsApp={onOpenWhatsApp}
+          onOpenStudentDetails={onOpenStudentDetails}
+          onOpenAgendaAtivaModule={onOpenAgendaAtiva}
+        />
+      )}
+
+      {/* VIEW: PÓS-VENDAS & PESQUISAS */}
+      {activeView === 'pos_vendas' && (
+        <SurveysModule contextLabel="Comercial · Pós-Vendas" />
       )}
 
       {/* VIEW: CONTATOS (DIVIDIDO EM CLIENTES E LEADS) */}

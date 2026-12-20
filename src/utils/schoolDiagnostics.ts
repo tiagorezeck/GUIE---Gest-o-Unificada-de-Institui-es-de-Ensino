@@ -7,6 +7,7 @@ import {
   DocumentRequest,
   FinancialAccount,
   GradeRecord,
+  GuieTask,
   Lead,
   OcorrenciaRH,
   PedagogicalOccurrence,
@@ -22,6 +23,7 @@ import {
 } from '../types';
 import { formatBRL, formatDateBRL, getEnrollmentFeeStatusInfo } from './contractEngine';
 import { resolveEffectiveGradingConfig } from './gradingConfig';
+import { isTaskOverdue } from './taskEngine';
 
 export type DiagnosticDomain = 'financeiro' | 'pedagogico' | 'secretaria' | 'ouvidoria_rh';
 export type DiagnosticSeverity = 'critico' | 'atencao' | 'info';
@@ -78,6 +80,7 @@ export interface DiagnosticStoreInput {
   pontoAdjustments: PontoAdjustmentRequest[];
   userAccounts: UserAccount[];
   events: SchoolCalendarEvent[];
+  tasks?: GuieTask[];
 }
 
 const DOMAIN_LABELS: Record<DiagnosticDomain, string> = {
@@ -685,6 +688,27 @@ export function buildSchoolDiagnostics(
     }
   }
 
+  if (canAccess('/tarefas') && Array.isArray(data.tasks) && data.tasks.length > 0) {
+    const overdueTasks = data.tasks.filter((t) => isTaskOverdue(t));
+    if (overdueTasks.length > 0) {
+      items.push({
+        id: 'diag-tasks-overdue',
+        domain: 'secretaria',
+        severity: 'atencao',
+        title: `${overdueTasks.length} tarefa(s) em atraso no GUIE Tasks`,
+        summary: `Entregas vencidas: ${overdueTasks
+          .slice(0, 3)
+          .map((t) => `${t.code ? `${t.code} ` : ''}${t.title}`)
+          .join(', ')}.`,
+        count: overdueTasks.length,
+        route: '/tarefas',
+        actionLabel: 'Abrir GUIE Tasks',
+        suggestedAction: 'Revisar responsáveis, subtarefas pendentes e replanejar prazos no Kanban ou Gantt.',
+        aiPrompt: 'Quais tarefas do GUIE Tasks estão atrasadas e de quais departamentos são?',
+      });
+    }
+  }
+
   const severityOrder: Record<DiagnosticSeverity, number> = { critico: 0, atencao: 1, info: 2 };
   return items.sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity]);
 }
@@ -789,6 +813,8 @@ export function buildAiAgentContextSnapshot(
       pedagogicalOccurrencesCount: (data.occurrences || []).length,
       pendingRhOccurrencesCount: (data.ocorrenciasRH || []).filter((o) => o.status === 'Pendente').length,
       pendingPontoAdjustmentsCount: (data.pontoAdjustments || []).filter((p) => p.status === 'Pendente').length,
+      openTasksCount: (data.tasks || []).filter((t) => t.status !== 'concluida').length,
+      overdueTasksCount: (data.tasks || []).filter((t) => isTaskOverdue(t)).length,
     },
     diagnostics: diagnostics.slice(0, 15).map((d) => ({
       id: d.id,

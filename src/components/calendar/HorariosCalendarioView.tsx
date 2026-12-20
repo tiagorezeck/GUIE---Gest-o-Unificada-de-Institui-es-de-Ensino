@@ -18,10 +18,52 @@ import {
   Repeat,
   CalendarOff,
   CheckCircle2,
+  Cake,
+  Phone,
+  Sparkles,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ClassItem, SchoolCalendarEvent } from '../../types';
 import { useSchoolStore } from '../../services/store';
+
+interface BirthdayEntry {
+  id: string;
+  name: string;
+  category: 'Aluno' | 'Colaborador';
+  detail: string;
+  phone?: string;
+  month: number; // 1-12
+  day: number; // 1-31
+  birthYear: number | null;
+  turningAge: number | null;
+  birthDateRaw: string;
+}
+
+function parseBirthMonthDay(raw?: string): { month: number; day: number; year: number | null } | null {
+  if (!raw) return null;
+  const s = String(raw).trim().slice(0, 10);
+  // YYYY-MM-DD
+  const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (isoMatch) {
+    const year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]);
+    const day = Number(isoMatch[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { month, day, year: year >= 1920 && year <= 2100 ? year : null };
+    }
+  }
+  // DD/MM/YYYY
+  const brMatch = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (brMatch) {
+    const day = Number(brMatch[1]);
+    const month = Number(brMatch[2]);
+    const year = Number(brMatch[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { month, day, year: year >= 1920 && year <= 2100 ? year : null };
+    }
+  }
+  return null;
+}
 
 interface Props {
   classes?: ClassItem[];
@@ -84,16 +126,24 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
   const lessonLogs = store.lessonLogs || [];
   const attendance = store.attendance || [];
   const pedagogicalExecutions = store.pedagogicalExecutions || [];
+  const students = store.students || [];
+  const colaboradores = store.colaboradores || [];
 
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const [viewMode, setViewMode] = useState<ViewMode>('tabela');
   const [selectedClassId, setSelectedClassId] = useState<string>('all');
-  const [selectedType, setSelectedType] = useState<string>('all'); // all, aulas, realizadas, eventos, fechamentos
+  const [selectedType, setSelectedType] = useState<string>('all'); // all, aulas, realizadas, eventos, fechamentos, aniversariantes
   const [searchTerm, setSearchTerm] = useState('');
 
   // Modals
   const [isAddEventOpen, setIsAddEventOpen] = useState(false);
   const [isAddClosureOpen, setIsAddClosureOpen] = useState(false);
+  const [birthdayModalData, setBirthdayModalData] = useState<{
+    mode: 'day' | 'month';
+    dateStr?: string;
+    title: string;
+    entries: BirthdayEntry[];
+  } | null>(null);
   const [selectedItemDetail, setSelectedItemDetail] = useState<{
     type: 'class' | 'event';
     item: any;
@@ -176,6 +226,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
       isCurrentMonth: boolean;
       isToday: boolean;
       weekdayKey: string;
+      isLastDayOfMonth: boolean;
     }> = [];
 
     const todayObj = new Date();
@@ -189,6 +240,8 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
         d.getDate()
       ).padStart(2, '0')}`;
 
+    const lastDayOfMonthDate = new Date(year, month + 1, 0).getDate();
+
     for (let i = firstDayWeekday - 1; i >= 0; i--) {
       const d = new Date(year, month - 1, prevMonthLastDay - i);
       const dateStr = formatLocal(d);
@@ -199,6 +252,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
         isCurrentMonth: false,
         isToday: dateStr === todayStr,
         weekdayKey: WEEKDAYS[d.getDay()].key,
+        isLastDayOfMonth: false,
       });
     }
 
@@ -212,6 +266,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
         isCurrentMonth: true,
         isToday: dateStr === todayStr,
         weekdayKey: WEEKDAYS[d.getDay()].key,
+        isLastDayOfMonth: i === lastDayOfMonthDate,
       });
     }
 
@@ -226,11 +281,86 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
         isCurrentMonth: false,
         isToday: dateStr === todayStr,
         weekdayKey: WEEKDAYS[d.getDay()].key,
+        isLastDayOfMonth: false,
       });
     }
 
-    return days;
+    return days as Array<{
+      date: Date;
+      dateStr: string;
+      dayNumber: number;
+      isCurrentMonth: boolean;
+      isToday: boolean;
+      weekdayKey: string;
+      isLastDayOfMonth: boolean;
+    }>;
   }, [year, month]);
+
+  // All active students & collaborators with parsed birthdays
+  const allBirthdayEntries = useMemo(() => {
+    const map = new Map<string, BirthdayEntry>();
+    const q = searchTerm.trim().toLowerCase();
+
+    students.forEach((st) => {
+      if (st.status === 'Cancelado') return;
+      if (selectedClassId !== 'all' && st.classId !== selectedClassId) return;
+      const parsed = parseBirthMonthDay(st.birthDate);
+      if (!parsed) return;
+      const detail = `${st.className || 'Sem turma'} · ${st.courseName || 'Aluno'}`;
+      if (q && !st.name.toLowerCase().includes(q) && !detail.toLowerCase().includes(q)) return;
+      map.set(`st-${st.id}`, {
+        id: `st-${st.id}`,
+        name: st.name,
+        category: 'Aluno',
+        detail,
+        phone: st.phone,
+        month: parsed.month,
+        day: parsed.day,
+        birthYear: parsed.year,
+        turningAge: parsed.year ? year - parsed.year : null,
+        birthDateRaw: st.birthDate,
+      });
+    });
+
+    if (selectedClassId === 'all') {
+      colaboradores.forEach((col) => {
+        if (col.status === 'Desligado') return;
+        const parsed = parseBirthMonthDay(col.birthDate);
+        if (!parsed) return;
+        const detail = `${col.jobTitle || col.role} · ${col.department || 'Equipe'}`;
+        if (q && !col.name.toLowerCase().includes(q) && !detail.toLowerCase().includes(q)) return;
+        map.set(`col-${col.id}`, {
+          id: `col-${col.id}`,
+          name: col.name,
+          category: 'Colaborador',
+          detail,
+          phone: col.phone,
+          month: parsed.month,
+          day: parsed.day,
+          birthYear: parsed.year,
+          turningAge: parsed.year ? year - parsed.year : null,
+          birthDateRaw: col.birthDate || '',
+        });
+      });
+    }
+
+    return Array.from(map.values());
+  }, [students, colaboradores, year, selectedClassId, searchTerm]);
+
+  const monthBirthdays = useMemo(() => {
+    const targetMonth = month + 1;
+    return allBirthdayEntries
+      .filter((b) => b.month === targetMonth)
+      .sort((a, b) => a.day - b.day || a.name.localeCompare(b.name));
+  }, [allBirthdayEntries, month]);
+
+  const getBirthdaysForDateStr = (dateStr: string): BirthdayEntry[] => {
+    const m = Number(dateStr.slice(5, 7));
+    const d = Number(dateStr.slice(8, 10));
+    return allBirthdayEntries
+      .filter((b) => b.month === m && b.day === d)
+      .sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+  };
 
   const eventMatchesDate = (ev: SchoolCalendarEvent, dateStr: string) => {
     if (ev.date === dateStr) return true;
@@ -260,9 +390,14 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
     const hasExtraActivity = extraEventsOnDay.length > 0;
     const matchedClassIdsOnDay = new Set<string>();
 
+    const birthdaysOnDay =
+      selectedType === 'all' || selectedType === 'aniversariantes'
+        ? getBirthdaysForDateStr(dateStr)
+        : [];
+
     // 1. Fixed Classes on this weekday (suppressed if school-wide closure suspends all classes)
     const matchedClasses =
-      suspendsClasses || selectedType === 'eventos'
+      suspendsClasses || selectedType === 'eventos' || selectedType === 'aniversariantes'
         ? []
         : classes
             .filter((c) => {
@@ -350,7 +485,9 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
 
     // 2. Scheduled Events & Closures on this date
     const matchedEvents =
-      selectedType === 'aulas' || selectedType === 'realizadas'
+      selectedType === 'aulas' ||
+      selectedType === 'realizadas' ||
+      selectedType === 'aniversariantes'
         ? []
         : rawEventsOnDay
             .filter((e) => {
@@ -419,6 +556,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
 
     return {
       items,
+      birthdaysOnDay,
       hasClosure,
       suspendsClasses,
       hasExtraActivity,
@@ -590,6 +728,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
       formattedDate: string;
       hasClosure: boolean;
       hasExtraActivity: boolean;
+      birthdaysOnDay: BirthdayEntry[];
       items: ReturnType<typeof getDayData>['items'];
     }> = [];
 
@@ -597,7 +736,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
       .filter((d) => d.isCurrentMonth)
       .forEach((d) => {
         const dayData = getDayData(d.weekdayKey, d.dateStr);
-        if (dayData.items.length > 0) {
+        if (dayData.items.length > 0 || dayData.birthdaysOnDay.length > 0) {
           const dateObj = new Date(d.dateStr + 'T12:00:00');
           const formatted = new Intl.DateTimeFormat('pt-BR', {
             weekday: 'long',
@@ -611,13 +750,25 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
             formattedDate: formatted.charAt(0).toUpperCase() + formatted.slice(1),
             hasClosure: dayData.hasClosure,
             hasExtraActivity: dayData.hasExtraActivity,
+            birthdaysOnDay: dayData.birthdaysOnDay,
             items: dayData.items,
           });
         }
       });
 
     return list;
-  }, [calendarDays, classes, events, lessonLogs, attendance, pedagogicalExecutions, selectedClassId, selectedType, searchTerm]);
+  }, [
+    calendarDays,
+    classes,
+    events,
+    lessonLogs,
+    attendance,
+    pedagogicalExecutions,
+    allBirthdayEntries,
+    selectedClassId,
+    selectedType,
+    searchTerm,
+  ]);
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
@@ -735,11 +886,12 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                 onChange={(e) => setSelectedType(e.target.value)}
                 className="bg-transparent font-medium text-slate-700 outline-none cursor-pointer"
               >
-                <option value="all">Aulas, Eventos e Feriados</option>
+                <option value="all">Aulas, Eventos, Feriados e Aniversariantes</option>
                 <option value="aulas">Apenas Turmas Fixas</option>
                 <option value="realizadas">Apenas Aulas Já Realizadas</option>
                 <option value="eventos">Apenas Atividades Extras (Eventos)</option>
                 <option value="fechamentos">Feriados, Fechamentos e Cancelamentos</option>
+                <option value="aniversariantes">Apenas Aniversariantes ({monthBirthdays.length})</option>
               </select>
             </div>
 
@@ -761,6 +913,21 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                 <span className="w-3 h-3 rounded-full bg-rose-600 inline-block" />
                 Feriado / Fechado / Cancelado
               </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setBirthdayModalData({
+                    mode: 'month',
+                    title: `Aniversariantes de ${monthTitle}`,
+                    entries: monthBirthdays,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 text-fuchsia-700 hover:underline font-bold cursor-pointer"
+                title="Abrir lista completa de aniversariantes do mês"
+              >
+                <Cake className="w-3.5 h-3.5 text-fuchsia-600" />
+                <span>Aniversariantes do mês ({monthBirthdays.length})</span>
+              </button>
             </div>
           </div>
 
@@ -794,11 +961,17 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
             {/* Square Days Grid */}
             <div className="grid grid-cols-7 divide-y divide-slate-200 border-b border-slate-200">
               {calendarDays.map((day, idx) => {
-                const { items: daySchedule, hasClosure, hasExtraActivity } = getDayData(
-                  day.weekdayKey,
-                  day.dateStr
-                );
-                const hasMoreThanEight = daySchedule.length > 8;
+                const {
+                  items: daySchedule,
+                  birthdaysOnDay,
+                  hasClosure,
+                  hasExtraActivity,
+                } = getDayData(day.weekdayKey, day.dateStr);
+                const totalChipsOnDay =
+                  daySchedule.length +
+                  (birthdaysOnDay.length > 0 ? 1 : 0) +
+                  (day.isLastDayOfMonth ? 1 : 0);
+                const hasMoreThanEight = totalChipsOnDay > 8;
 
                 const cellBgClass = hasClosure
                   ? day.isCurrentMonth
@@ -884,6 +1057,31 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                     {/* Half-width 2-Column Scrollable Cards Container (fits 8 visible without scroll; scrolls downward on > 8) */}
                     <div className="flex-1 min-h-0 overflow-y-auto subtle-scrollbar pr-0.5">
                       <div className="grid grid-cols-2 gap-1 content-start">
+                        {birthdaysOnDay.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBirthdayModalData({
+                                mode: 'day',
+                                dateStr: day.dateStr,
+                                title: `Aniversariantes do dia ${day.dayNumber}/${String(
+                                  day.date.getMonth() + 1
+                                ).padStart(2, '0')}`,
+                                entries: birthdaysOnDay,
+                              })
+                            }
+                            className="col-span-2 px-1.5 py-1 rounded-md text-[9.5px] font-bold border border-fuchsia-300 bg-fuchsia-100/90 hover:bg-fuchsia-200 text-fuchsia-950 flex items-center gap-1 cursor-pointer transition min-w-0 text-left"
+                            title={birthdaysOnDay.map((b) => `${b.name} (${b.category})`).join(', ')}
+                          >
+                            <Cake className="w-2.5 h-2.5 text-fuchsia-700 shrink-0" />
+                            <span className="truncate">
+                              {birthdaysOnDay.length === 1
+                                ? `Aniv: ${birthdaysOnDay[0].name}`
+                                : `${birthdaysOnDay.length} Aniversariantes do dia`}
+                            </span>
+                          </button>
+                        )}
+
                         {daySchedule.map((item) => {
                           const isClass = item.type === 'class';
                           const colorStyle = getColorStyles({
@@ -934,6 +1132,30 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                             </div>
                           );
                         })}
+
+                        {day.isLastDayOfMonth && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBirthdayModalData({
+                                mode: 'month',
+                                dateStr: day.dateStr,
+                                title: `Lista Completa — Aniversariantes de ${monthTitle}`,
+                                entries: monthBirthdays,
+                              })
+                            }
+                            className="col-span-2 px-1.5 py-1 rounded-md text-[9.5px] font-extrabold border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 flex items-center justify-between gap-1 cursor-pointer transition min-w-0"
+                            title="Ver lista completa de aniversariantes do mês no fechamento do mês"
+                          >
+                            <span className="inline-flex items-center gap-1 truncate">
+                              <Sparkles className="w-2.5 h-2.5 text-indigo-600 shrink-0" />
+                              <span className="truncate">Aniversariantes do Mês</span>
+                            </span>
+                            <span className="font-mono tabular-nums text-[9px] font-bold shrink-0">
+                              {monthBirthdays.length}
+                            </span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -989,9 +1211,42 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                     </span>
                   )}
                   <span className="text-[10px] font-bold px-2 py-0.5 bg-white text-slate-600 border border-slate-200 rounded-full ml-auto">
-                    {dayGroup.items.length} {dayGroup.items.length === 1 ? 'item' : 'itens'}
+                    {dayGroup.items.length + (dayGroup.birthdaysOnDay.length > 0 ? 1 : 0)}{' '}
+                    {dayGroup.items.length + (dayGroup.birthdaysOnDay.length > 0 ? 1 : 0) === 1 ? 'item' : 'itens'}
                   </span>
                 </div>
+
+                {dayGroup.birthdaysOnDay.length > 0 && (
+                  <div className="p-3 rounded-xl border border-fuchsia-200 bg-fuchsia-50/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Cake className="w-4 h-4 text-fuchsia-700 shrink-0" />
+                      <div>
+                        <span className="font-bold text-fuchsia-950">
+                          Aniversariantes do dia ({dayGroup.birthdaysOnDay.length}):{' '}
+                        </span>
+                        <span className="text-fuchsia-900">
+                          {dayGroup.birthdaysOnDay
+                            .map((b) => `${b.name} (${b.category})`)
+                            .join(' · ')}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBirthdayModalData({
+                          mode: 'day',
+                          dateStr: dayGroup.dateStr,
+                          title: `Aniversariantes — ${dayGroup.formattedDate}`,
+                          entries: dayGroup.birthdaysOnDay,
+                        })
+                      }
+                      className="text-xs font-bold text-fuchsia-800 hover:underline shrink-0"
+                    >
+                      Ver detalhes
+                    </button>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   {dayGroup.items.map((item) => {
@@ -1091,6 +1346,152 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {/* FIM DO MÊS: LISTA COMPLETA DE TODOS OS ANIVERSARIANTES DO MÊS */}
+      <div className="border-t border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-fuchsia-100 text-fuchsia-700 flex items-center justify-center shrink-0">
+              <Cake className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-black text-slate-900">
+                Lembrete de Fim do Mês — Aniversariantes de {monthTitle}
+              </h3>
+              <p className="text-xs text-slate-500">
+                Lista completa de todos os alunos e colaboradores aniversariantes do mês ({monthBirthdays.length} no total)
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              setBirthdayModalData({
+                mode: 'month',
+                title: `Lista Completa — Aniversariantes de ${monthTitle}`,
+                entries: monthBirthdays,
+              })
+            }
+            className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-fuchsia-50 hover:border-fuchsia-300 text-xs font-bold text-fuchsia-800 transition whitespace-nowrap"
+          >
+            Abrir Lista em Tela Cheia ({monthBirthdays.length})
+          </button>
+        </div>
+
+        {monthBirthdays.length === 0 ? (
+          <div className="p-4 bg-white border border-slate-200 rounded-xl text-xs text-slate-500">
+            Nenhum aluno ou colaborador com aniversário cadastrado em {monthTitle}.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {monthBirthdays.map((b) => (
+              <div
+                key={b.id}
+                className="bg-white border border-slate-200 rounded-xl p-3 flex items-start justify-between gap-2 text-xs hover:border-fuchsia-300 transition"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums font-bold text-fuchsia-700">
+                    <span>
+                      {String(b.day).padStart(2, '0')}/{String(b.month).padStart(2, '0')}
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span className="font-sans text-slate-500 font-semibold">{b.category}</span>
+                  </div>
+                  <p className="font-bold text-slate-900 truncate mt-0.5">{b.name}</p>
+                  <p className="text-[11px] text-slate-500 truncate">{b.detail}</p>
+                </div>
+                {b.turningAge !== null && b.turningAge > 0 && (
+                  <span className="font-mono tabular-nums text-[11px] font-bold text-slate-700 shrink-0">
+                    {b.turningAge} anos
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* MODAL: ANIVERSARIANTES (DO DIA OU LISTA COMPLETA DO MÊS) */}
+      {birthdayModalData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-3xl shadow-2xl p-6 space-y-4 animate-in fade-in zoom-in-95 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-fuchsia-100 text-fuchsia-700 flex items-center justify-center">
+                  <Cake className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base text-slate-900">{birthdayModalData.title}</h3>
+                  <p className="text-xs text-slate-500">
+                    {birthdayModalData.entries.length} aniversariante(s) encontrado(s) · Alunos e Equipe
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBirthdayModalData(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto subtle-scrollbar divide-y divide-slate-100">
+              {birthdayModalData.entries.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500">
+                  Nenhum aniversariante registrado para este período.
+                </div>
+              ) : (
+                birthdayModalData.entries.map((entry) => (
+                  <div key={entry.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-fuchsia-50 border border-fuchsia-200 flex flex-col items-center justify-center shrink-0 font-mono tabular-nums">
+                        <span className="text-sm font-black text-fuchsia-700 leading-none">
+                          {String(entry.day).padStart(2, '0')}
+                        </span>
+                        <span className="text-[10px] font-bold text-fuchsia-600">
+                          /{String(entry.month).padStart(2, '0')}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="font-bold text-sm text-slate-900 truncate">{entry.name}</p>
+                        <p className="text-xs text-slate-500 truncate">
+                          {entry.category} · {entry.detail}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0 font-mono tabular-nums">
+                      {entry.turningAge !== null && entry.turningAge > 0 && (
+                        <span className="text-xs font-bold text-slate-700">
+                          {entry.turningAge} anos
+                        </span>
+                      )}
+                      {entry.phone && (
+                        <span className="inline-flex items-center gap-1 text-slate-600">
+                          <Phone className="w-3.5 h-3.5 text-slate-400" />
+                          {entry.phone}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="flex justify-end pt-3 border-t border-slate-100 shrink-0">
+              <button
+                type="button"
+                onClick={() => setBirthdayModalData(null)}
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

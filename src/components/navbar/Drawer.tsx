@@ -14,6 +14,8 @@ import {
   Clock,
   Fingerprint,
   ChevronRight,
+  CheckSquare,
+  CalendarClock,
   X,
 } from 'lucide-react';
 import { UserProfile, SchoolInfo, RbacConfig } from '../../types';
@@ -154,6 +156,15 @@ export const Drawer: React.FC<Props> = ({
           desc: 'Campanhas, captação e CAC',
           roles: ['master', 'diretor', 'marketing'],
         },
+        {
+          id: 'agenda_ativa',
+          label: 'Agenda Ativa',
+          route: '/agenda-ativa',
+          icon: CalendarClock,
+          desc: 'Eventos, agendamento e links públicos',
+          roles: ['master', 'diretor', 'comercial', 'marketing'],
+          meta: 'Eventos',
+        },
       ],
     },
     {
@@ -202,11 +213,20 @@ export const Drawer: React.FC<Props> = ({
         },
         {
           id: 'rh',
-          label: 'Time / RH (Gestão)',
+          label: 'GUIE RH',
           route: '/rh',
           icon: Clock,
-          desc: 'Espelho de ponto, equipe e cargos',
+          desc: 'Pessoas, desempenho 360°, PDI, carreira e ponto',
           roles: ['master', 'diretor', 'secretaria'],
+        },
+        {
+          id: 'tasks',
+          label: 'GUIE Tasks',
+          route: '/tarefas',
+          icon: CheckSquare,
+          desc: 'Tarefas, projetos, times e subtarefas',
+          roles: STAFF_ROLES,
+          meta: 'Projetos',
         },
       ],
     },
@@ -262,18 +282,18 @@ export const Drawer: React.FC<Props> = ({
     const userRoles: UserProfile['role'][] = Array.from(
       new Set([currentUser.role, ...(currentUser.secondaryRoles || [])])
     );
-    // Admin (master), Sócio, and Diretor always see ALL school areas in the sidebar
-    if (userRoles.some((r) => isSchoolManagerRole(r))) return true;
 
     const itemToModuleKey: Record<string, string> = {
       secretaria: 'secretaria',
       comercial: 'comercial',
       marketing: 'marketing',
+      agenda_ativa: 'agenda_ativa',
       pedagogico: 'professores',
       adm: 'adm',
       financeiro: 'financeiro',
       rh: 'rh',
       ponto: 'ponto',
+      tasks: 'tasks',
       aluno: 'aluno',
       familia: 'familia',
     };
@@ -281,6 +301,10 @@ export const Drawer: React.FC<Props> = ({
     if (modKey && rbacConfig?.enabledModules?.[modKey] === false) {
       return false;
     }
+
+    // Admin (master), Sócio, and Diretor always see ALL enabled school areas in the sidebar
+    if (userRoles.some((r) => isSchoolManagerRole(r))) return true;
+
     return userRoles.some((r) => {
       const rolePerm = modKey ? (rbacConfig?.permissions?.[r] as any)?.[modKey] : undefined;
       if (rolePerm === true) return true;

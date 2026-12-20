@@ -33,6 +33,7 @@ export default defineConfig(() => {
   return {
     define: {
       __APP_BUILD_ID__: JSON.stringify(APP_BUILD_ID),
+      __APP_VERSION__: JSON.stringify(APP_BUILD_ID),
     },
     plugins: [
       react(),
@@ -99,7 +100,7 @@ export default defineConfig(() => {
           globIgnores: ['**/version.json'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /\/version\.json/],
-          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 20 * 1024 * 1024,
           runtimeCaching: [
             {
               urlPattern: /\/version\.json(\?.*)?$/i,

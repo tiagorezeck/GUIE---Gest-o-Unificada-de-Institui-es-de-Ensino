@@ -29,6 +29,19 @@ const ADMIN_ONLY_ACTIONS = new Set([
   'create_checkpoint',
   'reset_all',
   'wipe_all',
+  'aa_SET_API_SECRET',
+  'aa_set_as_root',
+  'aa_create_checkpoint',
+]);
+
+const AGENDA_ATIVA_PUBLIC_ACTIONS = new Set([
+  'aa_GET_PUBLIC_BOOKING',
+  'aa_GET_EVENT_BY_SLUG',
+  'aa_CREATE_BOOKING',
+  'aa_CANCEL_BOOKING',
+  'aa_RESCHEDULE_BOOKING',
+  'aa_REGISTER_WAITLIST',
+  'aa_INCREMENT_EVENT_VISIT',
 ]);
 
 const LOCAL_AUTH_FILE = path.resolve(process.cwd(), 'auth-store.json');
@@ -145,12 +158,25 @@ export default async function handler(req: any, res: any) {
     await ensurePersistentSessionSigningKey(requestTargetUrl, requestApiToken);
 
     const session = verifyRequestSession(req);
-    if (!session) {
+    const isPublicAgendaAtivaAction = AGENDA_ATIVA_PUBLIC_ACTIONS.has(requestedAction);
+
+    if (!session && !isPublicAgendaAtivaAction) {
       return res.status(401).json({
         status: 'unauthorized',
         code: 'SESSION_EXPIRED',
         message: 'Sua sessão expirou. Faça login novamente para sincronizar ou acessar os dados da escola.',
       });
+    }
+
+    if (!session && isPublicAgendaAtivaAction) {
+      const ip = getClientIpAddress(req);
+      const rlPub = checkRateLimit(`aa-public:${ip}`, 60, 5 * 60 * 1000);
+      if (!rlPub.allowed) {
+        return res.status(429).json({
+          status: 'error',
+          message: `Muitas solicitações públicas. Aguarde ${rlPub.retryAfterSec}s.`,
+        });
+      }
     }
 
     if (SERVER_ONLY_ACTIONS.has(requestedAction)) {
@@ -160,7 +186,7 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    if (ADMIN_ONLY_ACTIONS.has(requestedAction) && session.role !== 'master') {
+    if (ADMIN_ONLY_ACTIONS.has(requestedAction) && session?.role !== 'master') {
       return res.status(403).json({
         status: 'error',
         message: 'Apenas administradores podem executar esta operação no banco de dados.',
@@ -169,11 +195,14 @@ export default async function handler(req: any, res: any) {
 
     const effectiveServer = resolveEffectiveServerConfig();
     const resolvedTargetUrl =
-      effectiveServer.source === 'env' && session.role !== 'master'
+      !session
+        ? effectiveServer.webappUrl || requestTargetUrl || merged.targetUrl
+        : effectiveServer.source === 'env' && session.role !== 'master'
         ? effectiveServer.webappUrl
         : requestTargetUrl || merged.targetUrl || effectiveServer.webappUrl;
 
     if (
+      session &&
       effectiveServer.source === 'none' &&
       resolvedTargetUrl &&
       (session.role === 'master' || session.role === 'diretor') &&
@@ -186,6 +215,9 @@ export default async function handler(req: any, res: any) {
     if (requestedAction === 'reset_all' || requestedAction === 'wipe_all') {
       if (req.method !== 'POST') {
         return res.status(405).json({ status: 'error', message: 'Use POST para zerar o banco.' });
+      }
+      if (!session) {
+        return res.status(401).json({ status: 'unauthorized', message: 'Sessão obrigatória.' });
       }
       const ip = getClientIpAddress(req);
       const rl = checkRateLimit(`reset-all:${session.sub}:${ip}`, 5, 10 * 60 * 1000);

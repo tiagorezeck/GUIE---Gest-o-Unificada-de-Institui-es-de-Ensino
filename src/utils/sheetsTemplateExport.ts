@@ -57,9 +57,29 @@ export const GOOGLE_SHEETS_TAB_MAP: Record<string, string> = {
   userAccounts: 'Usuarios_Acesso',
   inviteLinks: 'Links_Cadastro',
   rbacConfig: 'Permissoes_RBAC',
+  tasks: 'Tarefas_GUIE',
+  taskTags: 'Tarefas_Tags',
+  taskProjects: 'Tarefas_Projetos',
+  taskSavedViews: 'Tarefas_Visoes',
+  taskDepartments: 'Tarefas_Setores',
+  rhSettings: 'RH_Config',
+  rhProfiles: 'RH_Perfis',
+  rhProactivityBonuses: 'RH_Proatividade',
+  rhScoreOverrides: 'RH_Revisoes_Score',
+  rhCompetencies: 'RH_Competencias',
+  rhEvaluationCycles: 'RH_Ciclos_Avaliacao',
+  rhEvaluations360: 'RH_Avaliacoes_360',
+  rhPdis: 'RH_PDI',
+  rhCargoDescriptors: 'RH_Cargos_Descritivo',
+  rhSalaryHistory: 'RH_Historico_Salarial',
+  rhVacations: 'RH_Ferias',
+  rhJobs: 'RH_Vagas',
+  rhCandidates: 'RH_Candidatos',
+  rhAlertActions: 'RH_Acoes_Alertas',
+  rhAccessAudit: 'RH_Auditoria_LGPD',
 };
 
-export const OBJECT_COLLECTIONS = new Set<string>(['schoolInfo', 'rbacConfig']);
+export const OBJECT_COLLECTIONS = new Set<string>(['schoolInfo', 'rbacConfig', 'rhSettings']);
 
 const MAX_CELL_LEN = 32000;
 const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;

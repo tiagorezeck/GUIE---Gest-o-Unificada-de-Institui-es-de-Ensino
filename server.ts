@@ -13,6 +13,8 @@ import manifestHandler from './api/_handlers/manifest.ts';
 import guieSignHandler from './api/_handlers/guie-sign.ts';
 import publicEnrollHandler from './api/_handlers/public-enroll.ts';
 import aiAgentHandler from './api/_handlers/ai-agent.ts';
+import { handleWhatsAppRequest } from './api/_handlers/agenda-ativa-whatsapp.ts';
+import agendaAtivaLocalBackupHandler from './api/_handlers/agenda-ativa-local-backup.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,6 +36,16 @@ app.all('/api/health', (req, res) => healthHandler(req, res));
 app.all('/api/guie-sign', (req, res) => guieSignHandler(req, res));
 app.all('/api/public-enroll', (req, res) => publicEnrollHandler(req, res));
 app.all('/api/ai-agent', (req, res) => aiAgentHandler(req, res));
+app.use('/api/whatsapp', (req, res) => {
+  handleWhatsAppRequest(req, res, req.path).catch((err: any) => {
+    res.status(500).json({ ok: false, error: err?.message || 'Erro interno no módulo WhatsApp.' });
+  });
+});
+app.use('/api/local-backup', (req, res) => {
+  agendaAtivaLocalBackupHandler(req, res, req.path).catch((err: any) => {
+    res.status(500).json({ status: 'error', message: err?.message || 'Erro interno no backup local.' });
+  });
+});
 
 // Dev / Prod static server routing
 if (process.env.NODE_ENV !== 'production') {

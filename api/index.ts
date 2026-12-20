@@ -4,10 +4,13 @@ import guieSignHandler from './_handlers/guie-sign.js';
 import healthHandler from './_handlers/health.js';
 import manifestHandler from './_handlers/manifest.js';
 import publicEnrollHandler from './_handlers/public-enroll.js';
+import publicSurveyHandler from './_handlers/public-survey.js';
 import runtimeConfigHandler from './_handlers/runtime-config.js';
 import serverConfigHandler from './_handlers/server-config.js';
 import aiAgentHandler from './_handlers/ai-agent.js';
 import pontoHandler from './_handlers/ponto.js';
+import { handleWhatsAppRequest } from './_handlers/agenda-ativa-whatsapp.js';
+import agendaAtivaLocalBackupHandler from './_handlers/agenda-ativa-local-backup.js';
 
 type RouteHandler = (req: any, res: any) => Promise<any> | any;
 
@@ -18,10 +21,33 @@ const ROUTE_MAP: Record<string, RouteHandler> = {
   health: healthHandler,
   manifest: manifestHandler,
   'public-enroll': publicEnrollHandler,
+  'public-survey': publicSurveyHandler,
   'runtime-config': runtimeConfigHandler,
   'server-config': serverConfigHandler,
   'ai-agent': aiAgentHandler,
   ponto: pontoHandler,
+  whatsapp: (req, res) => {
+    const rawUrl = String(req?.url || '/');
+    let subPath = '/';
+    try {
+      const p = new URL(rawUrl, 'http://localhost').pathname;
+      subPath = p.replace(/^\/api\/whatsapp/, '') || '/';
+    } catch {
+      subPath = '/';
+    }
+    return handleWhatsAppRequest(req, res, subPath);
+  },
+  'local-backup': (req, res) => {
+    const rawUrl = String(req?.url || '/');
+    let subPath = '/';
+    try {
+      const p = new URL(rawUrl, 'http://localhost').pathname;
+      subPath = p.replace(/^\/api\/local-backup/, '') || '/';
+    } catch {
+      subPath = '/';
+    }
+    return agendaAtivaLocalBackupHandler(req, res, subPath);
+  },
 };
 
 function resolveApiRoute(req: any): string {

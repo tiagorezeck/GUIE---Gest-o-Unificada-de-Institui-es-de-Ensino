@@ -210,10 +210,19 @@ export async function forwardToGoogleAppsScript(params) {
     'get_file',
     'get_credentials',
     'get_guie_sign',
+    'aa_ping',
+    'aa_test',
+    'aa_get',
+    'aa_GET_DATABASE',
+    'aa_GET_PUBLIC_BOOKING',
+    'aa_GET_EVENT_BY_SLUG',
+    'aa_list_files',
+    'aa_get_file',
   ].includes(action);
 
   const requestTimeoutMs = isGetAction ? 30000 : 45000;
-  const maxAttempts = isGetAction || action === 'save' || action === 'save_chunk' ? 2 : 1;
+  const maxAttempts =
+    isGetAction || action === 'save' || action === 'save_chunk' || action === 'aa_save' ? 2 : 1;
 
   const attemptOnce = async () => {
     const controller = new AbortController();
@@ -231,6 +240,8 @@ export async function forwardToGoogleAppsScript(params) {
         urlObj.searchParams.set('action', action);
         if (effectiveToken) urlObj.searchParams.set('token', effectiveToken);
         if (params.fileName) urlObj.searchParams.set('fileName', String(params.fileName));
+        if (params.extraBody?.slug) urlObj.searchParams.set('slug', String(params.extraBody.slug));
+        if (params.extraBody?.module) urlObj.searchParams.set('module', String(params.extraBody.module));
         const folderParam = params.extraBody?.folder ?? params.extraBody?.category;
         if (folderParam) urlObj.searchParams.set('folder', String(folderParam));
         if (params.extraBody?.chunkIndex !== undefined) {

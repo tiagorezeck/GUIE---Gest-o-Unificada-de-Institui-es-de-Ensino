@@ -66,7 +66,47 @@ import {
   PontoAuditEntry,
   MonthlyPontoClosing,
   DevicePlatform,
+  GuieTask,
+  GuieSubtask,
+  GuieTaskTag,
+  GuieTaskProject,
+  GuieTaskSavedView,
+  GuieTaskFunnelColumn,
+  GuieTaskComment,
+  GuieTaskAttachment,
+  SurveyDefinition,
+  SurveyParticipation,
+  SurveyResponse,
+  SurveyParticipantType,
+  SurveyAnswerValue,
+  RhSettings,
+  RhColaboradorProfile,
+  RhProactivityBonus,
+  RhScoreOverride,
+  RhCompetencyItem,
+  RhEvaluationCycle,
+  RhEvaluationRecord,
+  RhPdiItem,
+  RhCargoDescriptor,
+  RhSalaryHistoryEntry,
+  RhVacationRecord,
+  RhJobOpening,
+  RhCandidate,
+  RhAlertActionRecord,
+  RhAccessAuditEntry,
 } from '../types';
+import { DEFAULT_COMPETENCIES, DEFAULT_RH_SETTINGS } from '../utils/rhEngine';
+import {
+  DEFAULT_TASK_TAGS,
+  createDefaultSavedViews,
+  normalizeTaskDepartment,
+  updateSubtaskInTree,
+  addSubtaskInTree,
+  deleteSubtaskInTree,
+  canCompleteMainTask,
+  getTodayIsoDate,
+  addDaysToIso,
+} from '../utils/taskEngine';
 import {
   getActiveClassEnrollments,
   getEffectiveContratanteFromStudent,
@@ -254,9 +294,33 @@ const PERSISTED_COLLECTIONS = [
   'inviteLinks',
   'rbacConfig',
   'teacherDiaryClosings',
+  'tasks',
+  'taskTags',
+  'taskProjects',
+  'taskSavedViews',
+  'taskDepartments',
+  'taskFunnelColumns',
+  'surveys',
+  'surveyParticipations',
+  'surveyResponses',
+  'rhSettings',
+  'rhProfiles',
+  'rhProactivityBonuses',
+  'rhScoreOverrides',
+  'rhCompetencies',
+  'rhEvaluationCycles',
+  'rhEvaluations360',
+  'rhPdis',
+  'rhCargoDescriptors',
+  'rhSalaryHistory',
+  'rhVacations',
+  'rhJobs',
+  'rhCandidates',
+  'rhAlertActions',
+  'rhAccessAudit',
 ] as const;
 
-const OBJECT_COLLECTION_KEYS = new Set<string>(['schoolInfo', 'rbacConfig']);
+const OBJECT_COLLECTION_KEYS = new Set<string>(['schoolInfo', 'rbacConfig', 'taskFunnelColumns', 'rhSettings']);
 
 export interface CloudSyncState {
   bootstrapping: boolean;
@@ -970,6 +1034,8 @@ const SEED_AND_AUTH_COLLECTION_KEYS = new Set<string>([
   'rbacConfig',
   'userAccounts',
   'inviteLinks',
+  'taskTags',
+  'taskSavedViews',
 ]);
 
 export function hasMeaningfulCloudData(rawData: any): boolean {
@@ -1054,6 +1120,30 @@ function buildEmptyDatabaseState(options?: {
     inviteLinks: options?.keepInvites ? [...options.keepInvites] : ([] as InviteLinkRecord[]),
     rbacConfig: getDefaultRbacConfig(),
     teacherDiaryClosings: [] as TeacherDiaryClosingDocument[],
+    tasks: [] as GuieTask[],
+    taskTags: DEFAULT_TASK_TAGS.map((t) => ({ ...t })),
+    taskProjects: [] as GuieTaskProject[],
+    taskSavedViews: createDefaultSavedViews(),
+    taskDepartments: [] as string[],
+    taskFunnelColumns: {} as Record<string, GuieTaskFunnelColumn[]>,
+    surveys: [] as SurveyDefinition[],
+    surveyParticipations: [] as SurveyParticipation[],
+    surveyResponses: [] as SurveyResponse[],
+    rhSettings: { ...DEFAULT_RH_SETTINGS } as RhSettings,
+    rhProfiles: [] as RhColaboradorProfile[],
+    rhProactivityBonuses: [] as RhProactivityBonus[],
+    rhScoreOverrides: [] as RhScoreOverride[],
+    rhCompetencies: DEFAULT_COMPETENCIES.map((c) => ({ ...c })) as RhCompetencyItem[],
+    rhEvaluationCycles: [] as RhEvaluationCycle[],
+    rhEvaluations360: [] as RhEvaluationRecord[],
+    rhPdis: [] as RhPdiItem[],
+    rhCargoDescriptors: [] as RhCargoDescriptor[],
+    rhSalaryHistory: [] as RhSalaryHistoryEntry[],
+    rhVacations: [] as RhVacationRecord[],
+    rhJobs: [] as RhJobOpening[],
+    rhCandidates: [] as RhCandidate[],
+    rhAlertActions: [] as RhAlertActionRecord[],
+    rhAccessAudit: [] as RhAccessAuditEntry[],
   };
 }
 
@@ -1131,6 +1221,30 @@ let state = {
   inviteLinks: getStored<InviteLinkRecord[]>('inviteLinks', []),
   rbacConfig: getDefaultRbacConfig(),
   teacherDiaryClosings: getStored<TeacherDiaryClosingDocument[]>('teacherDiaryClosings', []),
+  tasks: getStored<GuieTask[]>('tasks', []),
+  taskTags: getStored<GuieTaskTag[]>('taskTags', DEFAULT_TASK_TAGS.map((t) => ({ ...t }))),
+  taskProjects: getStored<GuieTaskProject[]>('taskProjects', []),
+  taskSavedViews: getStored<GuieTaskSavedView[]>('taskSavedViews', createDefaultSavedViews()),
+  taskDepartments: getStored<string[]>('taskDepartments', []),
+  taskFunnelColumns: getStored<Record<string, GuieTaskFunnelColumn[]>>('taskFunnelColumns', {}),
+  surveys: getStored<SurveyDefinition[]>('surveys', []),
+  surveyParticipations: getStored<SurveyParticipation[]>('surveyParticipations', []),
+  surveyResponses: getStored<SurveyResponse[]>('surveyResponses', []),
+  rhSettings: getStored<RhSettings>('rhSettings', { ...DEFAULT_RH_SETTINGS }),
+  rhProfiles: getStored<RhColaboradorProfile[]>('rhProfiles', []),
+  rhProactivityBonuses: getStored<RhProactivityBonus[]>('rhProactivityBonuses', []),
+  rhScoreOverrides: getStored<RhScoreOverride[]>('rhScoreOverrides', []),
+  rhCompetencies: getStored<RhCompetencyItem[]>('rhCompetencies', DEFAULT_COMPETENCIES.map((c) => ({ ...c }))),
+  rhEvaluationCycles: getStored<RhEvaluationCycle[]>('rhEvaluationCycles', []),
+  rhEvaluations360: getStored<RhEvaluationRecord[]>('rhEvaluations360', []),
+  rhPdis: getStored<RhPdiItem[]>('rhPdis', []),
+  rhCargoDescriptors: getStored<RhCargoDescriptor[]>('rhCargoDescriptors', []),
+  rhSalaryHistory: getStored<RhSalaryHistoryEntry[]>('rhSalaryHistory', []),
+  rhVacations: getStored<RhVacationRecord[]>('rhVacations', []),
+  rhJobs: getStored<RhJobOpening[]>('rhJobs', []),
+  rhCandidates: getStored<RhCandidate[]>('rhCandidates', []),
+  rhAlertActions: getStored<RhAlertActionRecord[]>('rhAlertActions', []),
+  rhAccessAudit: getStored<RhAccessAuditEntry[]>('rhAccessAudit', []),
 };
 state.rbacConfig = getStored<RbacConfig>('rbacConfig', getDefaultRbacConfig());
 
@@ -1644,6 +1758,465 @@ export const SchoolStore = {
       pontoOccurrences: [] as PontoOccurrenceRecord[],
       pontoAuditLogs: [] as PontoAuditEntry[],
       monthlyPontoClosings: [] as MonthlyPontoClosing[],
+      tasks: (() => {
+        const todayIso = getTodayIsoDate();
+        const col1 = colaboradores[0] || { id: 'col-demo-1', name: 'Carlos Alberto' };
+        const col2 = colaboradores[1] || { id: 'col-demo-2', name: 'Ana Paula' };
+        const col3 = colaboradores[2] || { id: 'col-demo-3', name: 'Mariana Souza' };
+        const nowIso = new Date().toISOString();
+        return [
+          {
+            id: 'tsk-demo-evento',
+            code: 'TSK-101',
+            title: 'Organizar o evento de encerramento do semestre',
+            description:
+              'Planejamento completo da cerimônia de encerramento com entrega de certificados, convidados e estrutura audiovisual.',
+            status: 'em_andamento',
+            priority: 'alta',
+            assignmentMode: 'time',
+            departments: ['Secretaria', 'Marketing', 'Eventos'],
+            workGroupName: 'Time de Eventos',
+            projectId: 'prj-demo-1',
+            projectName: 'Encerramento & Formatura 2026',
+            primaryAssigneeIds: [col1.id, col2.id],
+            primaryAssigneeNames: [col1.name, col2.name],
+            participantIds: [col3.id],
+            participantNames: [col3.name],
+            tagIds: ['tag-evento', 'tag-reuniao'],
+            startDate: addDaysToIso(todayIso, -2),
+            startTime: '09:00',
+            dueDate: addDaysToIso(todayIso, 6),
+            endTime: '18:00',
+            estimatedMinutes: 600,
+            dependencies: [],
+            maxSubtaskDepth: 3,
+            subtasks: [
+              {
+                id: 'sub-ev-1',
+                title: 'Definir local do evento',
+                assigneeIds: [col1.id],
+                assigneeNames: [col1.name],
+                department: 'Secretaria',
+                priority: 'alta',
+                tagIds: ['tag-evento'],
+                startDate: addDaysToIso(todayIso, -2),
+                startTime: '09:00',
+                dueDate: addDaysToIso(todayIso, -1),
+                endTime: '12:00',
+                estimatedMinutes: 90,
+                weight: 1,
+                isRequired: true,
+                status: 'concluida',
+                completed: true,
+                completedAt: nowIso,
+                completedBy: col1.name,
+                timeLogs: [
+                  {
+                    id: 'tl-1',
+                    userId: col1.id,
+                    userName: col1.name,
+                    startedAt: nowIso,
+                    endedAt: nowIso,
+                    durationSeconds: 3600,
+                  },
+                ],
+                activeTimers: {},
+                comments: [],
+                attachments: [],
+                history: [],
+                createdAt: nowIso,
+              },
+              {
+                id: 'sub-ev-2',
+                title: 'Elaborar lista de convidados',
+                assigneeIds: [col2.id],
+                assigneeNames: [col2.name],
+                department: 'Secretaria',
+                priority: 'media',
+                tagIds: ['tag-documentacao'],
+                startDate: addDaysToIso(todayIso, -1),
+                startTime: '10:00',
+                dueDate: todayIso,
+                endTime: '16:00',
+                estimatedMinutes: 120,
+                weight: 1,
+                isRequired: true,
+                status: 'concluida',
+                completed: true,
+                completedAt: nowIso,
+                completedBy: col2.name,
+                timeLogs: [],
+                activeTimers: {},
+                comments: [],
+                attachments: [],
+                history: [],
+                createdAt: nowIso,
+              },
+              {
+                id: 'sub-ev-3',
+                title: 'Preparar convites digitais e impressos',
+                assigneeIds: [col2.id, col3.id],
+                assigneeNames: [col2.name, col3.name],
+                department: 'Marketing',
+                priority: 'alta',
+                tagIds: ['tag-evento'],
+                startDate: todayIso,
+                startTime: '09:00',
+                dueDate: addDaysToIso(todayIso, 2),
+                endTime: '17:00',
+                estimatedMinutes: 150,
+                weight: 1,
+                isRequired: true,
+                status: 'em_andamento',
+                completed: false,
+                timeLogs: [],
+                activeTimers: {},
+                comments: [],
+                attachments: [],
+                history: [],
+                createdAt: nowIso,
+              },
+              {
+                id: 'sub-ev-4',
+                title: 'Confirmar fornecedores',
+                assigneeIds: [col1.id],
+                assigneeNames: [col1.name],
+                department: 'Financeiro',
+                priority: 'media',
+                tagIds: ['tag-financeiro', 'tag-pendencia-externa'],
+                startDate: addDaysToIso(todayIso, 1),
+                startTime: '14:00',
+                dueDate: addDaysToIso(todayIso, 3),
+                endTime: '18:00',
+                estimatedMinutes: 90,
+                weight: 1,
+                isRequired: true,
+                status: 'a_fazer',
+                completed: false,
+                timeLogs: [],
+                activeTimers: {},
+                comments: [],
+                attachments: [],
+                history: [],
+                createdAt: nowIso,
+              },
+              {
+                id: 'sub-ev-5',
+                title: 'Organizar decoração',
+                assigneeIds: [col2.id, col3.id],
+                assigneeNames: [col2.name, col3.name],
+                department: 'Marketing',
+                priority: 'media',
+                tagIds: ['tag-evento'],
+                startDate: addDaysToIso(todayIso, 3),
+                startTime: '09:00',
+                dueDate: addDaysToIso(todayIso, 5),
+                endTime: '16:00',
+                estimatedMinutes: 120,
+                weight: 1,
+                isRequired: true,
+                status: 'a_fazer',
+                completed: false,
+                timeLogs: [],
+                activeTimers: {},
+                comments: [],
+                attachments: [],
+                history: [],
+                createdAt: nowIso,
+              },
+              {
+                id: 'sub-ev-6',
+                title: 'Preparar estrutura audiovisual',
+                assigneeIds: [col3.id],
+                assigneeNames: [col3.name],
+                department: 'Tecnologia',
+                priority: 'alta',
+                tagIds: ['tag-manutencao'],
+                startDate: addDaysToIso(todayIso, 4),
+                startTime: '10:00',
+                dueDate: addDaysToIso(todayIso, 5),
+                endTime: '17:00',
+                estimatedMinutes: 90,
+                weight: 1,
+                isRequired: true,
+                status: 'a_fazer',
+                completed: false,
+                timeLogs: [],
+                activeTimers: {},
+                comments: [],
+                attachments: [],
+                history: [],
+                createdAt: nowIso,
+              },
+              {
+                id: 'sub-ev-7',
+                title: 'Realizar evento e avaliação pós-encerramento',
+                assigneeIds: [col1.id, col2.id, col3.id],
+                assigneeNames: [col1.name, col2.name, col3.name],
+                department: 'Secretaria',
+                priority: 'urgente',
+                tagIds: ['tag-evento'],
+                startDate: addDaysToIso(todayIso, 6),
+                startTime: '18:00',
+                dueDate: addDaysToIso(todayIso, 6),
+                endTime: '21:30',
+                estimatedMinutes: 210,
+                weight: 1,
+                isRequired: true,
+                status: 'a_fazer',
+                completed: false,
+                timeLogs: [],
+                activeTimers: {},
+                comments: [],
+                attachments: [],
+                history: [],
+                createdAt: nowIso,
+              },
+            ],
+            timeLogs: [],
+            activeTimers: {},
+            comments: [
+              {
+                id: 'cmt-demo-1',
+                authorId: col1.id,
+                authorName: col1.name,
+                authorRole: 'Direção',
+                text: 'Local reservado! Próximo passo é fechar a arte dos convites.',
+                createdAt: nowIso,
+              },
+            ],
+            attachments: [],
+            history: [
+              {
+                id: 'hst-demo-1',
+                at: nowIso,
+                actorId: col1.id,
+                actorName: col1.name,
+                action: 'Tarefa criada',
+                details: 'Demanda coletiva criada para o Time de Eventos.',
+              },
+            ],
+            createdById: col1.id,
+            createdByName: col1.name,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+          {
+            id: 'tsk-demo-comercial',
+            code: 'TSK-102',
+            title: 'Mutirão Comercial — Aluno Nota 10 & Rematrículas',
+            description:
+              'Ação conjunta do Comercial com 3 responsáveis principais e etapas de captação, follow-up e fechamento.',
+            status: 'em_andamento',
+            priority: 'urgente',
+            assignmentMode: 'multiplos',
+            departments: ['Comercial', 'Marketing'],
+            workGroupName: 'Squad Captação',
+            projectId: 'prj-demo-2',
+            projectName: 'Campanha Matrículas & Nota 10',
+            primaryAssigneeIds: [col1.id, col2.id, col3.id],
+            primaryAssigneeNames: [col1.name, col2.name, col3.name],
+            participantIds: [],
+            participantNames: [],
+            tagIds: ['tag-urgente', 'tag-matricula'],
+            startDate: addDaysToIso(todayIso, -1),
+            startTime: '08:30',
+            dueDate: addDaysToIso(todayIso, 3),
+            endTime: '17:30',
+            estimatedMinutes: 480,
+            dependencies: [],
+            maxSubtaskDepth: 3,
+            subtasks: [
+              {
+                id: 'sub-cm-1',
+                title: 'Segmentar lista de leads quentes da semana',
+                assigneeIds: [col1.id],
+                assigneeNames: [col1.name],
+                department: 'Comercial',
+                priority: 'alta',
+                tagIds: ['tag-atendimento'],
+                startDate: addDaysToIso(todayIso, -1),
+                startTime: '08:30',
+                dueDate: todayIso,
+                endTime: '12:00',
+                estimatedMinutes: 90,
+                weight: 1,
+                isRequired: true,
+                status: 'concluida',
+                completed: true,
+                completedAt: nowIso,
+                completedBy: col1.name,
+                timeLogs: [],
+                activeTimers: {},
+                comments: [],
+                attachments: [],
+                history: [],
+                createdAt: nowIso,
+              },
+              {
+                id: 'sub-cm-2',
+                title: 'Rodada de ligações e agendamentos com responsáveis',
+                assigneeIds: [col2.id, col3.id],
+                assigneeNames: [col2.name, col3.name],
+                department: 'Comercial',
+                priority: 'urgente',
+                tagIds: ['tag-atendimento', 'tag-urgente'],
+                startDate: todayIso,
+                startTime: '13:30',
+                dueDate: addDaysToIso(todayIso, 1),
+                endTime: '18:00',
+                estimatedMinutes: 180,
+                weight: 2,
+                isRequired: true,
+                status: 'em_andamento',
+                completed: false,
+                timeLogs: [],
+                activeTimers: {},
+                comments: [],
+                attachments: [],
+                history: [],
+                createdAt: nowIso,
+              },
+              {
+                id: 'sub-cm-3',
+                title: 'Revisar pacotes Aluno Nota 10 e bolsas promocionais',
+                assigneeIds: [col2.id],
+                assigneeNames: [col2.name],
+                department: 'Marketing',
+                priority: 'media',
+                tagIds: ['tag-projeto-especial'],
+                startDate: addDaysToIso(todayIso, 1),
+                startTime: '09:00',
+                dueDate: addDaysToIso(todayIso, 2),
+                endTime: '12:00',
+                estimatedMinutes: 90,
+                weight: 1,
+                isRequired: true,
+                status: 'a_fazer',
+                completed: false,
+                timeLogs: [],
+                activeTimers: {},
+                comments: [],
+                attachments: [],
+                history: [],
+                createdAt: nowIso,
+              },
+              {
+                id: 'sub-cm-4',
+                title: 'Emitir contratos e conferir documentação de entrada',
+                assigneeIds: [col3.id],
+                assigneeNames: [col3.name],
+                department: 'Secretaria',
+                priority: 'alta',
+                tagIds: ['tag-documentacao', 'tag-matricula'],
+                startDate: addDaysToIso(todayIso, 2),
+                startTime: '10:00',
+                dueDate: addDaysToIso(todayIso, 3),
+                endTime: '16:00',
+                estimatedMinutes: 120,
+                weight: 1,
+                isRequired: true,
+                status: 'a_fazer',
+                completed: false,
+                timeLogs: [],
+                activeTimers: {},
+                comments: [],
+                attachments: [],
+                history: [],
+                createdAt: nowIso,
+              },
+              {
+                id: 'sub-cm-5',
+                title: 'Apresentar balanço de metas à Direção',
+                assigneeIds: [col1.id],
+                assigneeNames: [col1.name],
+                department: 'Direção',
+                priority: 'alta',
+                tagIds: ['tag-reuniao'],
+                startDate: addDaysToIso(todayIso, 3),
+                startTime: '16:00',
+                dueDate: addDaysToIso(todayIso, 3),
+                endTime: '17:30',
+                estimatedMinutes: 60,
+                weight: 1,
+                isRequired: true,
+                status: 'a_fazer',
+                completed: false,
+                timeLogs: [],
+                activeTimers: {},
+                comments: [],
+                attachments: [],
+                history: [],
+                createdAt: nowIso,
+              },
+            ],
+            timeLogs: [],
+            activeTimers: {},
+            comments: [],
+            attachments: [],
+            history: [
+              {
+                id: 'hst-demo-2',
+                at: nowIso,
+                actorId: col1.id,
+                actorName: col1.name,
+                action: 'Tarefa criada',
+                details: 'Mutirão Comercial criado com 3 responsáveis principais e 5 subtarefas.',
+              },
+            ],
+            createdById: col1.id,
+            createdByName: col1.name,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+        ] as GuieTask[];
+      })(),
+      taskTags: DEFAULT_TASK_TAGS.map((t) => ({ ...t })),
+      taskProjects: [
+        {
+          id: 'prj-demo-1',
+          name: 'Encerramento & Formatura 2026',
+          description: 'Eventos acadêmicos e cerimônias de conclusão de semestre.',
+          department: 'Secretaria',
+          color: '#4f46e5',
+          startDate: addDaysToIso(getTodayIsoDate(), -5),
+          dueDate: addDaysToIso(getTodayIsoDate(), 15),
+          status: 'ativo',
+          createdAt: new Date().toISOString(),
+        },
+        {
+          id: 'prj-demo-2',
+          name: 'Campanha Matrículas & Nota 10',
+          description: 'Metas comerciais e campanhas de captação e rematrícula.',
+          department: 'Comercial',
+          color: '#059669',
+          startDate: addDaysToIso(getTodayIsoDate(), -3),
+          dueDate: addDaysToIso(getTodayIsoDate(), 20),
+          status: 'ativo',
+          createdAt: new Date().toISOString(),
+        },
+      ] as GuieTaskProject[],
+      taskSavedViews: createDefaultSavedViews(),
+      taskDepartments: ['Eventos'],
+      taskFunnelColumns: {} as Record<string, GuieTaskFunnelColumn[]>,
+      surveys: [] as SurveyDefinition[],
+      surveyParticipations: [] as SurveyParticipation[],
+      surveyResponses: [] as SurveyResponse[],
+      rhSettings: { ...DEFAULT_RH_SETTINGS } as RhSettings,
+      rhProfiles: [] as RhColaboradorProfile[],
+      rhProactivityBonuses: [] as RhProactivityBonus[],
+      rhScoreOverrides: [] as RhScoreOverride[],
+      rhCompetencies: DEFAULT_COMPETENCIES.map((c) => ({ ...c })) as RhCompetencyItem[],
+      rhEvaluationCycles: [] as RhEvaluationCycle[],
+      rhEvaluations360: [] as RhEvaluationRecord[],
+      rhPdis: [] as RhPdiItem[],
+      rhCargoDescriptors: [] as RhCargoDescriptor[],
+      rhSalaryHistory: [] as RhSalaryHistoryEntry[],
+      rhVacations: [] as RhVacationRecord[],
+      rhJobs: [] as RhJobOpening[],
+      rhCandidates: [] as RhCandidate[],
+      rhAlertActions: [] as RhAlertActionRecord[],
+      rhAccessAudit: [] as RhAccessAuditEntry[],
     };
 
     return demoData;
@@ -9227,6 +9800,1215 @@ export const SchoolStore = {
     notify();
     return closing;
   },
+
+  // =========================================================================
+  // MÓDULO GUIE TASKS — TAREFAS, SUBTAREFAS, TIMES, PROJETOS E CRONÔMETRO
+  // =========================================================================
+  addTask(
+    data: Omit<GuieTask, 'id' | 'createdAt' | 'updatedAt' | 'history' | 'timeLogs' | 'activeTimers'> & {
+      history?: GuieTask['history'];
+    }
+  ): GuieTask {
+    const nowIso = new Date().toISOString();
+    const actor = state.currentUser;
+    const seq = (state.tasks || []).length + 101;
+    const newTask: GuieTask = {
+      ...data,
+      id: `tsk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      code: data.code || `TSK-${seq}`,
+      departments: data.departments?.length ? data.departments : ['Geral'],
+      primaryAssigneeIds: data.primaryAssigneeIds || [],
+      primaryAssigneeNames: data.primaryAssigneeNames || [],
+      participantIds: data.participantIds || [],
+      participantNames: data.participantNames || [],
+      tagIds: data.tagIds || [],
+      dependencies: data.dependencies || [],
+      subtasks: data.subtasks || [],
+      comments: data.comments || [],
+      attachments: data.attachments || [],
+      timeLogs: [],
+      activeTimers: {},
+      history: data.history || [
+        {
+          id: `hst-${Date.now()}`,
+          at: nowIso,
+          actorId: actor?.id || 'system',
+          actorName: actor?.name || 'Sistema',
+          action: 'Tarefa criada',
+          details: `Modo ${data.assignmentMode} · Setores: ${(data.departments || []).join(', ')}`,
+        },
+      ],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    state.tasks = [newTask, ...(state.tasks || [])];
+    setStored('tasks', state.tasks);
+
+    if (newTask.primaryAssigneeNames.length > 0) {
+      this.addNotification({
+        title: `Nova tarefa atribuída (${newTask.code})`,
+        message: `"${newTask.title}" para ${newTask.primaryAssigneeNames.join(', ')} · Prazo ${newTask.dueDate || 'a definir'}.`,
+        type: newTask.priority === 'urgente' ? 'warning' : 'info',
+        link: '/tarefas',
+      });
+    }
+    notify();
+    return newTask;
+  },
+
+  updateTask(
+    taskId: string,
+    updates: Partial<GuieTask>,
+    options?: { managerOverride?: boolean; historyNote?: string }
+  ): { ok: boolean; task?: GuieTask; error?: string } {
+    const existing = (state.tasks || []).find((t) => t.id === taskId);
+    if (!existing) return { ok: false, error: 'Tarefa não encontrada.' };
+
+    // Integrity check: main task cannot be completed if required subtasks are pending unless authorized override
+    if (updates.status === 'concluida' && existing.status !== 'concluida') {
+      const check = canCompleteMainTask(existing, state.currentUser?.role);
+      if (!check.allowedWithoutOverride) {
+        if (!options?.managerOverride || !check.canManagerOverride) {
+          return {
+            ok: false,
+            error: `Existem ${check.pendingRequiredCount} subtarefa(s) obrigatória(s) pendente(s). Conclua-as antes de finalizar a tarefa principal.`,
+          };
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const actor = state.currentUser;
+    const historyEntries = [...(existing.history || [])];
+
+    if (updates.status && updates.status !== existing.status) {
+      historyEntries.unshift({
+        id: `hst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        at: nowIso,
+        actorId: actor?.id || 'system',
+        actorName: actor?.name || 'Sistema',
+        action: `Status alterado para "${updates.status}"`,
+        details: options?.managerOverride
+          ? 'Conclusão autorizada pelo gestor com pendências opcionais/override.'
+          : options?.historyNote,
+      });
+    } else if (options?.historyNote) {
+      historyEntries.unshift({
+        id: `hst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        at: nowIso,
+        actorId: actor?.id || 'system',
+        actorName: actor?.name || 'Sistema',
+        action: 'Tarefa atualizada',
+        details: options.historyNote,
+      });
+    }
+
+    const merged: GuieTask = {
+      ...existing,
+      ...updates,
+      completedAt:
+        updates.status === 'concluida'
+          ? updates.completedAt || existing.completedAt || nowIso
+          : updates.status
+          ? undefined
+          : existing.completedAt,
+      completedBy:
+        updates.status === 'concluida'
+          ? updates.completedBy || existing.completedBy || actor?.name || 'Sistema'
+          : updates.status
+          ? undefined
+          : existing.completedBy,
+      managerOverrideCompleted:
+        updates.status === 'concluida' && options?.managerOverride
+          ? true
+          : existing.managerOverrideCompleted,
+      history: historyEntries.slice(0, 60),
+      updatedAt: nowIso,
+    };
+
+    state.tasks = (state.tasks || []).map((t) => (t.id === taskId ? merged : t));
+    setStored('tasks', state.tasks);
+    notify();
+    return { ok: true, task: merged };
+  },
+
+  deleteTask(taskId: string) {
+    state.tasks = (state.tasks || [])
+      .filter((t) => t.id !== taskId)
+      .map((t) => ({
+        ...t,
+        dependencies: (t.dependencies || []).filter((depId) => depId !== taskId),
+      }));
+    setStored('tasks', state.tasks);
+    notify();
+  },
+
+  batchUpdateTasks(
+    taskIds: string[],
+    patch: {
+      status?: GuieTask['status'];
+      priority?: GuieTask['priority'];
+      addDepartment?: string;
+      addTagId?: string;
+      assignUser?: { id: string; name: string };
+    }
+  ): { updated: number; skippedForSubtasks: number } {
+    const targetSet = new Set(taskIds);
+    const nowIso = new Date().toISOString();
+    const actor = state.currentUser;
+    let updated = 0;
+    let skippedForSubtasks = 0;
+
+    state.tasks = (state.tasks || []).map((t) => {
+      if (!targetSet.has(t.id)) return t;
+      let nextStatus = t.status;
+      if (patch.status && patch.status !== t.status) {
+        if (patch.status === 'concluida') {
+          const check = canCompleteMainTask(t, actor?.role);
+          if (!check.allowedWithoutOverride && !check.canManagerOverride) {
+            skippedForSubtasks += 1;
+          } else {
+            nextStatus = 'concluida';
+          }
+        } else {
+          nextStatus = patch.status;
+        }
+      }
+
+      const nextDeps = patch.addDepartment
+        ? Array.from(new Set([...(t.departments || []), patch.addDepartment]))
+        : t.departments;
+      const nextTags = patch.addTagId
+        ? Array.from(new Set([...(t.tagIds || []), patch.addTagId]))
+        : t.tagIds;
+      const nextAssigneeIds = patch.assignUser
+        ? Array.from(new Set([...(t.primaryAssigneeIds || []), patch.assignUser.id]))
+        : t.primaryAssigneeIds;
+      const nextAssigneeNames = patch.assignUser
+        ? Array.from(new Set([...(t.primaryAssigneeNames || []), patch.assignUser.name]))
+        : t.primaryAssigneeNames;
+
+      updated += 1;
+      return {
+        ...t,
+        status: nextStatus,
+        priority: patch.priority || t.priority,
+        departments: nextDeps,
+        tagIds: nextTags,
+        primaryAssigneeIds: nextAssigneeIds,
+        primaryAssigneeNames: nextAssigneeNames,
+        history: [
+          {
+            id: `hst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            at: nowIso,
+            actorId: actor?.id || 'system',
+            actorName: actor?.name || 'Sistema',
+            action: 'Edição em lote',
+          },
+          ...(t.history || []),
+        ].slice(0, 60),
+        updatedAt: nowIso,
+      };
+    });
+
+    setStored('tasks', state.tasks);
+    notify();
+    return { updated, skippedForSubtasks };
+  },
+
+  addSubtask(
+    taskId: string,
+    subtaskData: Omit<
+      GuieSubtask,
+      'id' | 'createdAt' | 'timeLogs' | 'activeTimers' | 'comments' | 'attachments' | 'history'
+    >,
+    parentSubtaskId?: string
+  ): { ok: boolean; subtask?: GuieSubtask; error?: string } {
+    const task = (state.tasks || []).find((t) => t.id === taskId);
+    if (!task) return { ok: false, error: 'Tarefa principal não encontrada.' };
+
+    const nowIso = new Date().toISOString();
+    const actor = state.currentUser;
+    const newSub: GuieSubtask = {
+      ...subtaskData,
+      id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timeLogs: [],
+      activeTimers: {},
+      comments: [],
+      attachments: [],
+      history: [
+        {
+          id: `hst-${Date.now()}`,
+          at: nowIso,
+          actorId: actor?.id || 'system',
+          actorName: actor?.name || 'Sistema',
+          action: 'Subtarefa criada',
+        },
+      ],
+      subtasks: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const res = addSubtaskInTree(
+      task.subtasks || [],
+      newSub,
+      parentSubtaskId,
+      task.maxSubtaskDepth || 3
+    );
+    if (!res.added) {
+      return {
+        ok: false,
+        error: `Profundidade máxima de subtarefas (${task.maxSubtaskDepth || 3} níveis) atingida.`,
+      };
+    }
+
+    const updatedTask: GuieTask = {
+      ...task,
+      subtasks: res.subtasks,
+      history: [
+        {
+          id: `hst-${Date.now()}-p`,
+          at: nowIso,
+          actorId: actor?.id || 'system',
+          actorName: actor?.name || 'Sistema',
+          action: `Subtarefa adicionada: ${newSub.title}`,
+        },
+        ...(task.history || []),
+      ].slice(0, 60),
+      updatedAt: nowIso,
+    };
+
+    state.tasks = (state.tasks || []).map((t) => (t.id === taskId ? updatedTask : t));
+    setStored('tasks', state.tasks);
+
+    if (newSub.assigneeNames.length > 0) {
+      this.addNotification({
+        title: `Subtarefa delegada em ${task.code || task.title}`,
+        message: `"${newSub.title}" atribuída a ${newSub.assigneeNames.join(', ')}.`,
+        type: 'info',
+        link: '/tarefas',
+      });
+    }
+    notify();
+    return { ok: true, subtask: newSub };
+  },
+
+  updateSubtask(taskId: string, subtaskId: string, updates: Partial<GuieSubtask>) {
+    const nowIso = new Date().toISOString();
+    const actor = state.currentUser;
+    state.tasks = (state.tasks || []).map((task) => {
+      if (task.id !== taskId) return task;
+      const nextSubtasks = updateSubtaskInTree(task.subtasks || [], subtaskId, (sub) => {
+        const nextCompleted =
+          updates.completed !== undefined
+            ? updates.completed
+            : updates.status !== undefined
+            ? updates.status === 'concluida'
+            : sub.completed;
+        const nextStatus =
+          updates.status !== undefined
+            ? updates.status
+            : updates.completed !== undefined
+            ? updates.completed
+              ? 'concluida'
+              : sub.status === 'concluida'
+              ? 'a_fazer'
+              : sub.status
+            : sub.status;
+
+        return {
+          ...sub,
+          ...updates,
+          completed: nextCompleted,
+          status: nextStatus,
+          completedAt: nextCompleted ? sub.completedAt || nowIso : undefined,
+          completedBy: nextCompleted ? sub.completedBy || actor?.name || 'Sistema' : undefined,
+          history: [
+            {
+              id: `hst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              at: nowIso,
+              actorId: actor?.id || 'system',
+              actorName: actor?.name || 'Sistema',
+              action:
+                updates.completed !== undefined
+                  ? updates.completed
+                    ? 'Subtarefa concluída'
+                    : 'Subtarefa reaberta'
+                  : 'Subtarefa atualizada',
+            },
+            ...(sub.history || []),
+          ].slice(0, 40),
+          updatedAt: nowIso,
+        };
+      });
+
+      // Completing a subtask NEVER auto-completes the parent task
+      return {
+        ...task,
+        subtasks: nextSubtasks,
+        updatedAt: nowIso,
+      };
+    });
+    setStored('tasks', state.tasks);
+    notify();
+  },
+
+  deleteSubtask(taskId: string, subtaskId: string) {
+    const nowIso = new Date().toISOString();
+    state.tasks = (state.tasks || []).map((t) =>
+      t.id === taskId
+        ? { ...t, subtasks: deleteSubtaskInTree(t.subtasks || [], subtaskId), updatedAt: nowIso }
+        : t
+    );
+    setStored('tasks', state.tasks);
+    notify();
+  },
+
+  toggleTaskTimer(
+    taskId: string,
+    userId: string,
+    userName: string,
+    subtaskId?: string
+  ): { running: boolean; durationAddedSeconds: number } {
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    let running = false;
+    let durationAddedSeconds = 0;
+
+    state.tasks = (state.tasks || []).map((task) => {
+      if (task.id !== taskId) return task;
+
+      if (!subtaskId) {
+        const currentTimers = { ...(task.activeTimers || {}) };
+        const existing = currentTimers[userId];
+        if (existing) {
+          const secs = Math.max(1, Math.floor((nowMs - new Date(existing.startedAt).getTime()) / 1000));
+          delete currentTimers[userId];
+          durationAddedSeconds = secs;
+          running = false;
+          return {
+            ...task,
+            activeTimers: currentTimers,
+            timeLogs: [
+              ...(task.timeLogs || []),
+              {
+                id: `tl-${nowMs}-${Math.random().toString(36).slice(2, 5)}`,
+                userId,
+                userName,
+                startedAt: existing.startedAt,
+                endedAt: nowIso,
+                durationSeconds: secs,
+              },
+            ],
+            updatedAt: nowIso,
+          };
+        } else {
+          currentTimers[userId] = { userId, userName, startedAt: nowIso };
+          running = true;
+          return {
+            ...task,
+            status: task.status === 'a_fazer' ? 'em_andamento' : task.status,
+            activeTimers: currentTimers,
+            updatedAt: nowIso,
+          };
+        }
+      } else {
+        const nextSubtasks = updateSubtaskInTree(task.subtasks || [], subtaskId, (sub) => {
+          const currentTimers = { ...(sub.activeTimers || {}) };
+          const existing = currentTimers[userId];
+          if (existing) {
+            const secs = Math.max(
+              1,
+              Math.floor((nowMs - new Date(existing.startedAt).getTime()) / 1000)
+            );
+            delete currentTimers[userId];
+            durationAddedSeconds = secs;
+            running = false;
+            return {
+              ...sub,
+              activeTimers: currentTimers,
+              timeLogs: [
+                ...(sub.timeLogs || []),
+                {
+                  id: `tl-${nowMs}-${Math.random().toString(36).slice(2, 5)}`,
+                  userId,
+                  userName,
+                  startedAt: existing.startedAt,
+                  endedAt: nowIso,
+                  durationSeconds: secs,
+                },
+              ],
+              updatedAt: nowIso,
+            };
+          } else {
+            currentTimers[userId] = { userId, userName, startedAt: nowIso };
+            running = true;
+            return {
+              ...sub,
+              status: sub.status === 'a_fazer' ? 'em_andamento' : sub.status,
+              activeTimers: currentTimers,
+              updatedAt: nowIso,
+            };
+          }
+        });
+        return {
+          ...task,
+          subtasks: nextSubtasks,
+          updatedAt: nowIso,
+        };
+      }
+    });
+
+    setStored('tasks', state.tasks);
+    notify();
+    return { running, durationAddedSeconds };
+  },
+
+  addTaskComment(
+    taskId: string,
+    text: string,
+    subtaskId?: string,
+    meta?: { mentions?: string[]; mentionedTaskIds?: string[] }
+  ): GuieTaskComment | undefined {
+    const clean = text.trim();
+    if (!clean) return undefined;
+    const nowIso = new Date().toISOString();
+    const actor = state.currentUser;
+    const uniqueMentions = Array.from(new Set((meta?.mentions || []).filter(Boolean)));
+    const uniqueTaskRefs = Array.from(new Set((meta?.mentionedTaskIds || []).filter(Boolean)));
+    const comment: GuieTaskComment = {
+      id: `cmt-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      authorId: actor?.id || 'system',
+      authorName: actor?.name || 'Usuário',
+      authorRole: actor?.role,
+      text: clean,
+      mentions: uniqueMentions.length > 0 ? uniqueMentions : undefined,
+      mentionedTaskIds: uniqueTaskRefs.length > 0 ? uniqueTaskRefs : undefined,
+      createdAt: nowIso,
+    };
+
+    let targetTitle = '';
+    let targetCode = '';
+    state.tasks = (state.tasks || []).map((task) => {
+      if (task.id !== taskId) return task;
+      targetTitle = task.title;
+      targetCode = task.code || '';
+      if (!subtaskId) {
+        return {
+          ...task,
+          comments: [...(task.comments || []), comment],
+          updatedAt: nowIso,
+        };
+      }
+      return {
+        ...task,
+        subtasks: updateSubtaskInTree(task.subtasks || [], subtaskId, (sub) => ({
+          ...sub,
+          comments: [...(sub.comments || []), comment],
+          updatedAt: nowIso,
+        })),
+        updatedAt: nowIso,
+      };
+    });
+
+    const mentionedNames = uniqueMentions
+      .map((id) => (state.colaboradores || []).find((c) => c.id === id)?.name)
+      .filter(Boolean) as string[];
+
+    setStored('tasks', state.tasks);
+    if (mentionedNames.length > 0) {
+      this.addNotification({
+        title: `Menção no chat da tarefa ${targetCode ? `#${targetCode}` : ''}`.trim(),
+        message: `${comment.authorName} marcou ${mentionedNames.join(', ')} em "${targetTitle || 'Tarefa'}": ${clean.slice(0, 90)}`,
+        type: 'warning',
+        link: '/tarefas',
+      });
+    } else {
+      this.addNotification({
+        title: `Nova mensagem no chat da tarefa ${targetCode ? `#${targetCode}` : ''}`.trim(),
+        message: `${comment.authorName} escreveu em "${targetTitle || 'Tarefa'}": ${clean.slice(0, 90)}`,
+        type: 'info',
+        link: '/tarefas',
+      });
+    }
+    notify();
+    return comment;
+  },
+
+  addTaskAttachment(
+    taskId: string,
+    attachment: Omit<GuieTaskAttachment, 'id' | 'addedAt'>,
+    subtaskId?: string
+  ) {
+    const nowIso = new Date().toISOString();
+    const entry: GuieTaskAttachment = {
+      ...attachment,
+      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      addedAt: nowIso,
+    };
+
+    state.tasks = (state.tasks || []).map((task) => {
+      if (task.id !== taskId) return task;
+      if (!subtaskId) {
+        return { ...task, attachments: [...(task.attachments || []), entry], updatedAt: nowIso };
+      }
+      return {
+        ...task,
+        subtasks: updateSubtaskInTree(task.subtasks || [], subtaskId, (sub) => ({
+          ...sub,
+          attachments: [...(sub.attachments || []), entry],
+          updatedAt: nowIso,
+        })),
+        updatedAt: nowIso,
+      };
+    });
+    setStored('tasks', state.tasks);
+    notify();
+  },
+
+  addTaskTag(tag: Omit<GuieTaskTag, 'id' | 'createdAt'>): GuieTaskTag {
+    const created: GuieTaskTag = {
+      ...tag,
+      id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      createdAt: new Date().toISOString(),
+    };
+    state.taskTags = [...(state.taskTags || []), created];
+    setStored('taskTags', state.taskTags);
+    notify();
+    return created;
+  },
+
+  deleteTaskTag(tagId: string) {
+    state.taskTags = (state.taskTags || []).filter((t) => t.id !== tagId);
+    state.tasks = (state.tasks || []).map((t) => ({
+      ...t,
+      tagIds: (t.tagIds || []).filter((id) => id !== tagId),
+    }));
+    setStored('taskTags', state.taskTags);
+    setStored('tasks', state.tasks);
+    notify();
+  },
+
+  addTaskProject(proj: Omit<GuieTaskProject, 'id' | 'createdAt'>): GuieTaskProject {
+    const created: GuieTaskProject = {
+      ...proj,
+      id: `prj-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      createdAt: new Date().toISOString(),
+    };
+    state.taskProjects = [created, ...(state.taskProjects || [])];
+    setStored('taskProjects', state.taskProjects);
+    notify();
+    return created;
+  },
+
+  updateTaskProject(projectId: string, updates: Partial<GuieTaskProject>) {
+    state.taskProjects = (state.taskProjects || []).map((p) =>
+      p.id === projectId ? { ...p, ...updates } : p
+    );
+    setStored('taskProjects', state.taskProjects);
+    notify();
+  },
+
+  deleteTaskProject(projectId: string) {
+    state.taskProjects = (state.taskProjects || []).filter((p) => p.id !== projectId);
+    state.tasks = (state.tasks || []).map((t) =>
+      t.projectId === projectId ? { ...t, projectId: undefined, projectName: undefined } : t
+    );
+    setStored('taskProjects', state.taskProjects);
+    setStored('tasks', state.tasks);
+    notify();
+  },
+
+  addTaskSavedView(view: Omit<GuieTaskSavedView, 'id' | 'createdAt'>): GuieTaskSavedView {
+    const created: GuieTaskSavedView = {
+      ...view,
+      id: `view-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      createdAt: new Date().toISOString(),
+    };
+    state.taskSavedViews = [...(state.taskSavedViews || []), created];
+    setStored('taskSavedViews', state.taskSavedViews);
+    notify();
+    return created;
+  },
+
+  deleteTaskSavedView(viewId: string) {
+    state.taskSavedViews = (state.taskSavedViews || []).filter((v) => v.id !== viewId);
+    setStored('taskSavedViews', state.taskSavedViews);
+    notify();
+  },
+
+  addTaskDepartment(name: string) {
+    const clean = name.trim();
+    if (!clean) return;
+    const set = new Set([...(state.taskDepartments || []), clean]);
+    state.taskDepartments = Array.from(set);
+    setStored('taskDepartments', state.taskDepartments);
+    notify();
+  },
+
+  deleteTaskDepartment(name: string) {
+    state.taskDepartments = (state.taskDepartments || []).filter((d) => d !== name);
+    setStored('taskDepartments', state.taskDepartments);
+    notify();
+  },
+
+  saveTaskFunnelColumns(funnelKey: string, columns: GuieTaskFunnelColumn[]) {
+    if (!funnelKey || columns.length === 0) return;
+    state.taskFunnelColumns = {
+      ...(state.taskFunnelColumns || {}),
+      [funnelKey]: columns.map((c) => ({ ...c })),
+    };
+    setStored('taskFunnelColumns', state.taskFunnelColumns);
+    notify();
+  },
+
+  resetTaskFunnelColumns(funnelKey: string) {
+    if (!funnelKey || !state.taskFunnelColumns?.[funnelKey]) return;
+    const next = { ...(state.taskFunnelColumns || {}) };
+    delete next[funnelKey];
+    state.taskFunnelColumns = next;
+    setStored('taskFunnelColumns', state.taskFunnelColumns);
+    notify();
+  },
+
+  deleteTaskFunnelColumnAndMigrate(
+    funnelKey: string,
+    removeKey: string,
+    moveToKey: string,
+    nextColumns: GuieTaskFunnelColumn[]
+  ) {
+    if (!funnelKey || nextColumns.length === 0) return;
+    const nowIso = new Date().toISOString();
+    state.tasks = (state.tasks || []).map((task) => {
+      if (task.status !== removeKey) return task;
+      const inFunnel =
+        funnelKey === '__all__' ||
+        (task.departments || []).some(
+          (d) => normalizeTaskDepartment(d).toLowerCase() === funnelKey.toLowerCase()
+        ) ||
+        (task.departments || []).length === 0;
+      if (!inFunnel) return task;
+      return {
+        ...task,
+        status: moveToKey,
+        updatedAt: nowIso,
+      };
+    });
+    setStored('tasks', state.tasks);
+    state.taskFunnelColumns = {
+      ...(state.taskFunnelColumns || {}),
+      [funnelKey]: nextColumns.map((c) => ({ ...c })),
+    };
+    setStored('taskFunnelColumns', state.taskFunnelColumns);
+    notify();
+  },
+
+  addSurvey(
+    data: Omit<SurveyDefinition, 'id' | 'createdAt' | 'updatedAt'>
+  ): SurveyDefinition {
+    const nowIso = new Date().toISOString();
+    const created: SurveyDefinition = {
+      ...data,
+      id: `srv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      publishedAt: data.status === 'ativa' ? nowIso : undefined,
+    };
+    state.surveys = [created, ...(state.surveys || [])];
+    setStored('surveys', state.surveys);
+    notify();
+    return created;
+  },
+
+  updateSurvey(id: string, updates: Partial<SurveyDefinition>): SurveyDefinition | undefined {
+    const nowIso = new Date().toISOString();
+    let updated: SurveyDefinition | undefined;
+    state.surveys = (state.surveys || []).map((s) => {
+      if (s.id !== id) return s;
+      updated = {
+        ...s,
+        ...updates,
+        updatedAt: nowIso,
+        publishedAt:
+          updates.status === 'ativa' && !s.publishedAt ? nowIso : s.publishedAt,
+        closedAt:
+          updates.status === 'encerrada' ? nowIso : s.closedAt,
+      };
+      return updated;
+    });
+    setStored('surveys', state.surveys);
+    notify();
+    return updated;
+  },
+
+  deleteSurvey(id: string) {
+    state.surveys = (state.surveys || []).filter((s) => s.id !== id);
+    state.surveyParticipations = (state.surveyParticipations || []).filter(
+      (p) => p.surveyId !== id
+    );
+    state.surveyResponses = (state.surveyResponses || []).filter((r) => r.surveyId !== id);
+    setStored('surveys', state.surveys);
+    setStored('surveyParticipations', state.surveyParticipations);
+    setStored('surveyResponses', state.surveyResponses);
+    notify();
+  },
+
+  submitLocalSurveyResponse(payload: {
+    surveyId: string;
+    respondentType: SurveyParticipantType;
+    respondentName?: string;
+    respondentPhone?: string;
+    respondentEmail?: string;
+    courseOfInterest?: string;
+    linkedEntityId?: string;
+    isNewLead?: boolean;
+    answers: Record<string, SurveyAnswerValue>;
+    computedScorePercent?: number;
+    npsScore?: number;
+  }): { ok: boolean; error?: string; leadId?: string } {
+    const survey = (state.surveys || []).find((s) => s.id === payload.surveyId);
+    if (!survey) return { ok: false, error: 'Pesquisa não encontrada.' };
+    if (survey.status === 'encerrada') {
+      return { ok: false, error: 'Esta pesquisa já foi encerrada.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const cleanName = (payload.respondentName || '').trim();
+    const cleanPhone = (payload.respondentPhone || '').trim();
+    const cleanDigits = cleanPhone.replace(/\D/g, '');
+    const isAnonymous =
+      survey.privacyMode === 'anonima_com_controle' ||
+      (!cleanName && survey.privacyMode === 'geral_aberto');
+
+    if (survey.privacyMode === 'anonima_com_controle' && (cleanName || cleanDigits)) {
+      const duplicate = (state.surveyParticipations || []).some((p) => {
+        if (p.surveyId !== survey.id) return false;
+        const pDigits = (p.participantPhone || '').replace(/\D/g, '');
+        if (cleanDigits && pDigits && pDigits === cleanDigits) return true;
+        if (cleanName && p.participantName.trim().toLowerCase() === cleanName.toLowerCase()) {
+          return true;
+        }
+        return false;
+      });
+      if (duplicate) {
+        return {
+          ok: false,
+          error: 'Sua participação nesta pesquisa já foi registrada anteriormente.',
+        };
+      }
+    }
+
+    let createdLeadId: string | undefined;
+    if (
+      payload.isNewLead &&
+      cleanName &&
+      cleanPhone &&
+      (survey.allowNewLeads || survey.privacyMode === 'geral_aberto')
+    ) {
+      const lead = this.addLead({
+        name: cleanName,
+        phone: cleanPhone,
+        email: (payload.respondentEmail || '').trim(),
+        courseOfInterest: (payload.courseOfInterest || '').trim() || 'Interesse Geral',
+        preferredShift: 'Tarde',
+        stage: 'novo',
+        source: `Pesquisa: ${survey.title}`.slice(0, 80),
+        estimatedValue: 0,
+        assignedTo: 'Equipe Comercial',
+        notes: `Lead captado automaticamente ao responder à pesquisa "${survey.title}".`,
+        noFunil: true,
+        statusLead: 'ativo',
+        classificacao: 'Morno',
+      });
+      createdLeadId = lead.id;
+    }
+
+    let participationId: string | undefined;
+    if (cleanName || cleanPhone) {
+      participationId = `spart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const entry: SurveyParticipation = {
+        id: participationId,
+        surveyId: survey.id,
+        participantType: payload.isNewLead ? 'novo_lead' : payload.respondentType,
+        participantName: cleanName || 'Participante',
+        participantPhone: cleanPhone || undefined,
+        participantEmail: (payload.respondentEmail || '').trim() || undefined,
+        linkedEntityId: payload.linkedEntityId,
+        leadId: createdLeadId,
+        respondedAt: nowIso,
+      };
+      state.surveyParticipations = [entry, ...(state.surveyParticipations || [])];
+      setStored('surveyParticipations', state.surveyParticipations);
+    }
+
+    const roundedDate = new Date(nowIso);
+    roundedDate.setMinutes(0, 0, 0);
+
+    const response: SurveyResponse = isAnonymous
+      ? {
+          id: `sresp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          surveyId: survey.id,
+          anonymous: true,
+          respondentType: 'anonimo',
+          answers: payload.answers,
+          computedScorePercent: payload.computedScorePercent,
+          npsScore: payload.npsScore,
+          submittedAt: roundedDate.toISOString(),
+        }
+      : {
+          id: `sresp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          surveyId: survey.id,
+          anonymous: false,
+          participationId,
+          respondentType: payload.isNewLead ? 'novo_lead' : payload.respondentType,
+          respondentName: cleanName || undefined,
+          respondentPhone: cleanPhone || undefined,
+          respondentEmail: (payload.respondentEmail || '').trim() || undefined,
+          linkedEntityId: payload.linkedEntityId,
+          leadId: createdLeadId,
+          answers: payload.answers,
+          computedScorePercent: payload.computedScorePercent,
+          npsScore: payload.npsScore,
+          submittedAt: nowIso,
+        };
+
+    state.surveyResponses = [response, ...(state.surveyResponses || [])];
+    setStored('surveyResponses', state.surveyResponses);
+    this.addNotification({
+      title: payload.isNewLead ? 'Novo Lead via Pesquisa' : 'Nova Resposta de Pesquisa',
+      message: isAnonymous
+        ? `Nova resposta anônima em "${survey.title}".`
+        : `${cleanName || 'Visitante'} respondeu à pesquisa "${survey.title}".`,
+      type: payload.isNewLead ? 'warning' : 'info',
+      link: payload.isNewLead ? '/comercial' : '/marketing',
+    });
+    notify();
+    return { ok: true, leadId: createdLeadId };
+  },
+
+  // =========================================================================
+  // MÓDULO GUIE RH — GESTÃO DE PESSOAS, DESEMPENHO, PDI, CARREIRA & RECRUTAMENTO
+  // =========================================================================
+  updateRhSettings(updates: Partial<RhSettings>) {
+    const next: RhSettings = {
+      ...(state.rhSettings || DEFAULT_RH_SETTINGS),
+      ...updates,
+      defaultWeights: {
+        ...DEFAULT_RH_SETTINGS.defaultWeights,
+        ...(state.rhSettings?.defaultWeights || {}),
+        ...(updates.defaultWeights || {}),
+      },
+      taskPriorityPoints: {
+        ...DEFAULT_RH_SETTINGS.taskPriorityPoints,
+        ...(state.rhSettings?.taskPriorityPoints || {}),
+        ...(updates.taskPriorityPoints || {}),
+      },
+      updatedAt: new Date().toISOString(),
+      updatedBy: state.currentUser?.name || 'Gestor',
+    };
+    state.rhSettings = next;
+    setStored('rhSettings', next);
+    notify();
+    return next;
+  },
+
+  upsertRhProfile(
+    colaboradorId: string,
+    updates: Partial<Omit<RhColaboradorProfile, 'id' | 'colaboradorId' | 'updatedAt'>>
+  ) {
+    const nowIso = new Date().toISOString();
+    const list = state.rhProfiles || [];
+    const existing = list.find((p) => p.colaboradorId === colaboradorId);
+    let saved: RhColaboradorProfile;
+    if (existing) {
+      saved = {
+        ...existing,
+        ...updates,
+        updatedAt: nowIso,
+        updatedBy: state.currentUser?.name || 'Gestor',
+      };
+      state.rhProfiles = list.map((p) => (p.colaboradorId === colaboradorId ? saved : p));
+    } else {
+      saved = {
+        id: `rhprof-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        colaboradorId,
+        ...updates,
+        updatedAt: nowIso,
+        updatedBy: state.currentUser?.name || 'Gestor',
+      };
+      state.rhProfiles = [saved, ...list];
+    }
+    setStored('rhProfiles', state.rhProfiles);
+    notify();
+    return saved;
+  },
+
+  addRhProactivityBonus(data: Omit<RhProactivityBonus, 'id' | 'createdAt'>) {
+    const item: RhProactivityBonus = {
+      ...data,
+      id: `rhpro-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    state.rhProactivityBonuses = [item, ...(state.rhProactivityBonuses || [])];
+    setStored('rhProactivityBonuses', state.rhProactivityBonuses);
+    notify();
+    return item;
+  },
+
+  reviewRhProactivityBonus(id: string, status: 'aprovado' | 'recusado', reviewNotes?: string) {
+    state.rhProactivityBonuses = (state.rhProactivityBonuses || []).map((b) =>
+      b.id === id
+        ? {
+            ...b,
+            status,
+            reviewedBy: state.currentUser?.name || 'Gestor',
+            reviewedAt: new Date().toISOString(),
+            reviewNotes: reviewNotes || b.reviewNotes,
+          }
+        : b
+    );
+    setStored('rhProactivityBonuses', state.rhProactivityBonuses);
+    notify();
+  },
+
+  addRhScoreOverride(data: Omit<RhScoreOverride, 'id' | 'createdAt' | 'actorId' | 'actorName'>) {
+    const item: RhScoreOverride = {
+      ...data,
+      id: `rhovr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      actorId: state.currentUser?.id || 'system',
+      actorName: state.currentUser?.name || 'Gestor',
+      createdAt: new Date().toISOString(),
+    };
+    state.rhScoreOverrides = [item, ...(state.rhScoreOverrides || [])];
+    setStored('rhScoreOverrides', state.rhScoreOverrides);
+    notify();
+    return item;
+  },
+
+  saveRhCompetency(item: Omit<RhCompetencyItem, 'id'> & { id?: string }) {
+    const list = state.rhCompetencies || [];
+    if (item.id && list.some((c) => c.id === item.id)) {
+      state.rhCompetencies = list.map((c) => (c.id === item.id ? { ...c, ...item } : c));
+    } else {
+      const created: RhCompetencyItem = {
+        ...item,
+        id: item.id || `comp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      };
+      state.rhCompetencies = [...list, created];
+    }
+    setStored('rhCompetencies', state.rhCompetencies);
+    notify();
+  },
+
+  deleteRhCompetency(id: string) {
+    trackDeletedId('rhCompetencies', id);
+    state.rhCompetencies = (state.rhCompetencies || []).filter((c) => c.id !== id);
+    setStored('rhCompetencies', state.rhCompetencies);
+    notify();
+  },
+
+  addRhEvaluationCycle(data: Omit<RhEvaluationCycle, 'id' | 'createdAt'>) {
+    const item: RhEvaluationCycle = {
+      ...data,
+      id: `rhcyc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    state.rhEvaluationCycles = [item, ...(state.rhEvaluationCycles || [])];
+    setStored('rhEvaluationCycles', state.rhEvaluationCycles);
+    notify();
+    return item;
+  },
+
+  updateRhEvaluationCycle(id: string, updates: Partial<RhEvaluationCycle>) {
+    state.rhEvaluationCycles = (state.rhEvaluationCycles || []).map((c) =>
+      c.id === id ? { ...c, ...updates } : c
+    );
+    setStored('rhEvaluationCycles', state.rhEvaluationCycles);
+    notify();
+  },
+
+  submitRhEvaluation(data: Omit<RhEvaluationRecord, 'id' | 'submittedAt'>) {
+    const clean: RhEvaluationRecord = {
+      ...data,
+      // Protect evaluator identity when configured as anonymous
+      evaluatorId: data.anonymous ? undefined : data.evaluatorId,
+      evaluatorName: data.anonymous ? undefined : data.evaluatorName,
+      id: `rheval-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      submittedAt: new Date().toISOString(),
+    };
+    state.rhEvaluations360 = [clean, ...(state.rhEvaluations360 || [])];
+    setStored('rhEvaluations360', state.rhEvaluations360);
+    notify();
+    return clean;
+  },
+
+  addRhPdi(data: Omit<RhPdiItem, 'id' | 'createdAt' | 'updatedAt'>) {
+    const nowIso = new Date().toISOString();
+    const item: RhPdiItem = {
+      ...data,
+      id: `rhpdi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    state.rhPdis = [item, ...(state.rhPdis || [])];
+    setStored('rhPdis', state.rhPdis);
+    notify();
+    return item;
+  },
+
+  updateRhPdi(id: string, updates: Partial<RhPdiItem>) {
+    state.rhPdis = (state.rhPdis || []).map((p) =>
+      p.id === id ? { ...p, ...updates, updatedAt: new Date().toISOString() } : p
+    );
+    setStored('rhPdis', state.rhPdis);
+    notify();
+  },
+
+  deleteRhPdi(id: string) {
+    trackDeletedId('rhPdis', id);
+    state.rhPdis = (state.rhPdis || []).filter((p) => p.id !== id);
+    setStored('rhPdis', state.rhPdis);
+    notify();
+  },
+
+  upsertRhCargoDescriptor(data: Omit<RhCargoDescriptor, 'id' | 'updatedAt'> & { id?: string }) {
+    const nowIso = new Date().toISOString();
+    const list = state.rhCargoDescriptors || [];
+    let saved: RhCargoDescriptor;
+    if (data.id && list.some((d) => d.id === data.id)) {
+      saved = { ...data, id: data.id, updatedAt: nowIso };
+      state.rhCargoDescriptors = list.map((d) => (d.id === data.id ? saved : d));
+    } else if (data.cargoId && list.some((d) => d.cargoId === data.cargoId)) {
+      const existing = list.find((d) => d.cargoId === data.cargoId)!;
+      saved = { ...existing, ...data, id: existing.id, updatedAt: nowIso };
+      state.rhCargoDescriptors = list.map((d) => (d.id === existing.id ? saved : d));
+    } else {
+      saved = {
+        ...data,
+        id: data.id || `rhdesc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        updatedAt: nowIso,
+      };
+      state.rhCargoDescriptors = [saved, ...list];
+    }
+    setStored('rhCargoDescriptors', state.rhCargoDescriptors);
+    notify();
+    return saved;
+  },
+
+  addRhSalaryHistory(data: Omit<RhSalaryHistoryEntry, 'id' | 'createdAt'>) {
+    const item: RhSalaryHistoryEntry = {
+      ...data,
+      id: `rhsal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    state.rhSalaryHistory = [item, ...(state.rhSalaryHistory || [])];
+    setStored('rhSalaryHistory', state.rhSalaryHistory);
+    notify();
+    return item;
+  },
+
+  addRhVacation(data: Omit<RhVacationRecord, 'id' | 'createdAt'>) {
+    const item: RhVacationRecord = {
+      ...data,
+      id: `rhvac-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    state.rhVacations = [item, ...(state.rhVacations || [])];
+    setStored('rhVacations', state.rhVacations);
+    notify();
+    return item;
+  },
+
+  updateRhVacation(id: string, updates: Partial<RhVacationRecord>) {
+    state.rhVacations = (state.rhVacations || []).map((v) =>
+      v.id === id ? { ...v, ...updates } : v
+    );
+    setStored('rhVacations', state.rhVacations);
+    notify();
+  },
+
+  deleteRhVacation(id: string) {
+    trackDeletedId('rhVacations', id);
+    state.rhVacations = (state.rhVacations || []).filter((v) => v.id !== id);
+    setStored('rhVacations', state.rhVacations);
+    notify();
+  },
+
+  addRhJob(data: Omit<RhJobOpening, 'id' | 'openedAt'>) {
+    const item: RhJobOpening = {
+      ...data,
+      id: `rhjob-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      openedAt: new Date().toISOString(),
+    };
+    state.rhJobs = [item, ...(state.rhJobs || [])];
+    setStored('rhJobs', state.rhJobs);
+    notify();
+    return item;
+  },
+
+  updateRhJob(id: string, updates: Partial<RhJobOpening>) {
+    state.rhJobs = (state.rhJobs || []).map((j) => (j.id === id ? { ...j, ...updates } : j));
+    setStored('rhJobs', state.rhJobs);
+    notify();
+  },
+
+  addRhCandidate(data: Omit<RhCandidate, 'id' | 'createdAt' | 'updatedAt'>) {
+    const nowIso = new Date().toISOString();
+    const item: RhCandidate = {
+      ...data,
+      id: `rhcand-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    state.rhCandidates = [item, ...(state.rhCandidates || [])];
+    setStored('rhCandidates', state.rhCandidates);
+    notify();
+    return item;
+  },
+
+  updateRhCandidate(id: string, updates: Partial<RhCandidate>) {
+    state.rhCandidates = (state.rhCandidates || []).map((c) =>
+      c.id === id ? { ...c, ...updates, updatedAt: new Date().toISOString() } : c
+    );
+    setStored('rhCandidates', state.rhCandidates);
+    notify();
+  },
+
+  addRhAlertAction(data: Omit<RhAlertActionRecord, 'id' | 'createdAt'>) {
+    const item: RhAlertActionRecord = {
+      ...data,
+      id: `rhact-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    state.rhAlertActions = [item, ...(state.rhAlertActions || [])];
+    setStored('rhAlertActions', state.rhAlertActions);
+    notify();
+    return item;
+  },
+
+  logRhAccess(
+    action: RhAccessAuditEntry['action'],
+    targetId?: string,
+    targetName?: string,
+    details?: string
+  ) {
+    const entry: RhAccessAuditEntry = {
+      id: `rhaud-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      timestamp: new Date().toISOString(),
+      actorId: state.currentUser?.id || 'system',
+      actorName: state.currentUser?.name || 'Usuário',
+      actorRole: state.currentUser?.role || 'diretor',
+      action,
+      targetId,
+      targetName,
+      details,
+    };
+    // Cap at 300 recent audit entries to avoid bloating snapshots
+    state.rhAccessAudit = [entry, ...(state.rhAccessAudit || [])].slice(0, 300);
+    setStored('rhAccessAudit', state.rhAccessAudit);
+  },
 };
 
 let localHydrationPromise: Promise<void> | null = null;
@@ -9677,6 +11459,119 @@ export function useSchoolStore() {
     ) => SchoolStore.reviewPontoOccurrence(id, decision, reviewer, opts),
     closeMonthlyPontoForColaborador: (month: string, colabId: string, by: string, notes?: string) =>
       SchoolStore.closeMonthlyPontoForColaborador(month, colabId, by, notes),
+    addTask: (data: Parameters<typeof SchoolStore.addTask>[0]) => SchoolStore.addTask(data),
+    updateTask: (
+      id: string,
+      updates: Partial<GuieTask>,
+      opts?: { managerOverride?: boolean; historyNote?: string }
+    ) => SchoolStore.updateTask(id, updates, opts),
+    deleteTask: (id: string) => SchoolStore.deleteTask(id),
+    batchUpdateTasks: (
+      ids: string[],
+      patch: Parameters<typeof SchoolStore.batchUpdateTasks>[1]
+    ) => SchoolStore.batchUpdateTasks(ids, patch),
+    addSubtask: (
+      taskId: string,
+      sub: Parameters<typeof SchoolStore.addSubtask>[1],
+      parentSubtaskId?: string
+    ) => SchoolStore.addSubtask(taskId, sub, parentSubtaskId),
+    updateSubtask: (taskId: string, subId: string, u: Partial<GuieSubtask>) =>
+      SchoolStore.updateSubtask(taskId, subId, u),
+    deleteSubtask: (taskId: string, subId: string) => SchoolStore.deleteSubtask(taskId, subId),
+    toggleTaskTimer: (taskId: string, userId: string, userName: string, subId?: string) =>
+      SchoolStore.toggleTaskTimer(taskId, userId, userName, subId),
+    addTaskComment: (
+      taskId: string,
+      text: string,
+      subId?: string,
+      meta?: { mentions?: string[]; mentionedTaskIds?: string[] }
+    ) => SchoolStore.addTaskComment(taskId, text, subId, meta),
+    addTaskAttachment: (
+      taskId: string,
+      att: Parameters<typeof SchoolStore.addTaskAttachment>[1],
+      subId?: string
+    ) => SchoolStore.addTaskAttachment(taskId, att, subId),
+    addTaskTag: (tag: Omit<GuieTaskTag, 'id' | 'createdAt'>) => SchoolStore.addTaskTag(tag),
+    deleteTaskTag: (id: string) => SchoolStore.deleteTaskTag(id),
+    addTaskProject: (p: Omit<GuieTaskProject, 'id' | 'createdAt'>) => SchoolStore.addTaskProject(p),
+    updateTaskProject: (id: string, u: Partial<GuieTaskProject>) =>
+      SchoolStore.updateTaskProject(id, u),
+    deleteTaskProject: (id: string) => SchoolStore.deleteTaskProject(id),
+    addTaskSavedView: (v: Omit<GuieTaskSavedView, 'id' | 'createdAt'>) =>
+      SchoolStore.addTaskSavedView(v),
+    deleteTaskSavedView: (id: string) => SchoolStore.deleteTaskSavedView(id),
+    addTaskDepartment: (name: string) => SchoolStore.addTaskDepartment(name),
+    deleteTaskDepartment: (name: string) => SchoolStore.deleteTaskDepartment(name),
+    saveTaskFunnelColumns: (funnelKey: string, columns: GuieTaskFunnelColumn[]) =>
+      SchoolStore.saveTaskFunnelColumns(funnelKey, columns),
+    resetTaskFunnelColumns: (funnelKey: string) =>
+      SchoolStore.resetTaskFunnelColumns(funnelKey),
+    deleteTaskFunnelColumnAndMigrate: (
+      funnelKey: string,
+      removeKey: string,
+      moveToKey: string,
+      nextColumns: GuieTaskFunnelColumn[]
+    ) =>
+      SchoolStore.deleteTaskFunnelColumnAndMigrate(
+        funnelKey,
+        removeKey,
+        moveToKey,
+        nextColumns
+      ),
+    addSurvey: (d: Omit<SurveyDefinition, 'id' | 'createdAt' | 'updatedAt'>) =>
+      SchoolStore.addSurvey(d),
+    updateSurvey: (id: string, u: Partial<SurveyDefinition>) =>
+      SchoolStore.updateSurvey(id, u),
+    deleteSurvey: (id: string) => SchoolStore.deleteSurvey(id),
+    submitLocalSurveyResponse: (p: Parameters<typeof SchoolStore.submitLocalSurveyResponse>[0]) =>
+      SchoolStore.submitLocalSurveyResponse(p),
+    updateRhSettings: (u: Partial<RhSettings>) => SchoolStore.updateRhSettings(u),
+    upsertRhProfile: (
+      colaboradorId: string,
+      u: Partial<Omit<RhColaboradorProfile, 'id' | 'colaboradorId' | 'updatedAt'>>
+    ) => SchoolStore.upsertRhProfile(colaboradorId, u),
+    addRhProactivityBonus: (d: Omit<RhProactivityBonus, 'id' | 'createdAt'>) =>
+      SchoolStore.addRhProactivityBonus(d),
+    reviewRhProactivityBonus: (id: string, s: 'aprovado' | 'recusado', notes?: string) =>
+      SchoolStore.reviewRhProactivityBonus(id, s, notes),
+    addRhScoreOverride: (
+      d: Omit<RhScoreOverride, 'id' | 'createdAt' | 'actorId' | 'actorName'>
+    ) => SchoolStore.addRhScoreOverride(d),
+    saveRhCompetency: (d: Omit<RhCompetencyItem, 'id'> & { id?: string }) =>
+      SchoolStore.saveRhCompetency(d),
+    deleteRhCompetency: (id: string) => SchoolStore.deleteRhCompetency(id),
+    addRhEvaluationCycle: (d: Omit<RhEvaluationCycle, 'id' | 'createdAt'>) =>
+      SchoolStore.addRhEvaluationCycle(d),
+    updateRhEvaluationCycle: (id: string, u: Partial<RhEvaluationCycle>) =>
+      SchoolStore.updateRhEvaluationCycle(id, u),
+    submitRhEvaluation: (d: Omit<RhEvaluationRecord, 'id' | 'submittedAt'>) =>
+      SchoolStore.submitRhEvaluation(d),
+    addRhPdi: (d: Omit<RhPdiItem, 'id' | 'createdAt' | 'updatedAt'>) => SchoolStore.addRhPdi(d),
+    updateRhPdi: (id: string, u: Partial<RhPdiItem>) => SchoolStore.updateRhPdi(id, u),
+    deleteRhPdi: (id: string) => SchoolStore.deleteRhPdi(id),
+    upsertRhCargoDescriptor: (d: Omit<RhCargoDescriptor, 'id' | 'updatedAt'> & { id?: string }) =>
+      SchoolStore.upsertRhCargoDescriptor(d),
+    addRhSalaryHistory: (d: Omit<RhSalaryHistoryEntry, 'id' | 'createdAt'>) =>
+      SchoolStore.addRhSalaryHistory(d),
+    addRhVacation: (d: Omit<RhVacationRecord, 'id' | 'createdAt'>) =>
+      SchoolStore.addRhVacation(d),
+    updateRhVacation: (id: string, u: Partial<RhVacationRecord>) =>
+      SchoolStore.updateRhVacation(id, u),
+    deleteRhVacation: (id: string) => SchoolStore.deleteRhVacation(id),
+    addRhJob: (d: Omit<RhJobOpening, 'id' | 'openedAt'>) => SchoolStore.addRhJob(d),
+    updateRhJob: (id: string, u: Partial<RhJobOpening>) => SchoolStore.updateRhJob(id, u),
+    addRhCandidate: (d: Omit<RhCandidate, 'id' | 'createdAt' | 'updatedAt'>) =>
+      SchoolStore.addRhCandidate(d),
+    updateRhCandidate: (id: string, u: Partial<RhCandidate>) =>
+      SchoolStore.updateRhCandidate(id, u),
+    addRhAlertAction: (d: Omit<RhAlertActionRecord, 'id' | 'createdAt'>) =>
+      SchoolStore.addRhAlertAction(d),
+    logRhAccess: (
+      action: RhAccessAuditEntry['action'],
+      targetId?: string,
+      targetName?: string,
+      details?: string
+    ) => SchoolStore.logRhAccess(action, targetId, targetName, details),
     cloudState: SchoolStore.getCloudState(),
     hydratePublicCatalog: () => SchoolStore.hydratePublicCatalog(),
     submitPublicPreEnrollment: (p: Omit<PreEnrollment, 'id' | 'createdAt' | 'status'>) =>

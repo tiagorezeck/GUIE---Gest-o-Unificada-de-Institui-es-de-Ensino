@@ -18,9 +18,10 @@ import {
   UserCheck,
   Clock,
   Sparkles,
+  CalendarClock,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { UserProfile, NotificationItem } from '../../types';
+import { UserProfile, NotificationItem, SchoolInfo } from '../../types';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import {
   applyAppUpdate,
@@ -65,6 +66,9 @@ interface Props {
   onNavigate: (route: string) => void;
   onOpenAiAgent?: () => void;
   diagnosticsCount?: number;
+  agendaAtivaEnabled?: boolean;
+  canAccessAgendaAtiva?: boolean;
+  schoolInfo?: SchoolInfo;
 }
 
 export const Navbar: React.FC<Props> = ({
@@ -83,10 +87,18 @@ export const Navbar: React.FC<Props> = ({
   onNavigate,
   onOpenAiAgent,
   diagnosticsCount = 0,
+  agendaAtivaEnabled = true,
+  canAccessAgendaAtiva = false,
+  schoolInfo,
 }) => {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [logoError, setLogoError] = useState(false);
+
+  useEffect(() => {
+    setLogoError(false);
+  }, [schoolInfo?.logoUrl]);
 
   const notificationsRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -205,16 +217,27 @@ export const Navbar: React.FC<Props> = ({
 
             <div
               onClick={() => onNavigate('/')}
-              className="flex items-center space-x-2.5 cursor-pointer group"
+              className="flex items-center space-x-2.5 cursor-pointer group min-w-0"
             >
-              <div className="w-9 h-9 rounded-lg bg-gradient-to-tr from-indigo-600 to-indigo-500 flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
-                <School className="w-5 h-5 text-white" />
-              </div>
-              <div>
-                <span className="font-bold text-lg tracking-tight text-white block leading-tight">
-                  Sistema Escolar
+              {schoolInfo?.logoUrl && !logoError ? (
+                <div className="w-9 h-9 rounded-lg bg-white p-0.5 flex items-center justify-center shadow-md group-hover:scale-105 transition-transform shrink-0 overflow-hidden">
+                  <img
+                    src={schoolInfo.logoUrl}
+                    alt={schoolInfo.name || 'Logo da Escola'}
+                    onError={() => setLogoError(true)}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="w-9 h-9 rounded-lg bg-gradient-to-tr from-indigo-600 to-indigo-500 flex items-center justify-center shadow-md group-hover:scale-105 transition-transform shrink-0">
+                  <School className="w-5 h-5 text-white" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <span className="font-bold text-base sm:text-lg tracking-tight text-white block leading-tight truncate max-w-[160px] sm:max-w-[260px]">
+                  {schoolInfo?.name?.trim() || 'Sistema Escolar'}
                 </span>
-                <span className="text-[11px] text-indigo-400 font-medium block">
+                <span className="text-[11px] text-indigo-400 font-medium block leading-tight">
                   GUIE • Gestão Escolar
                 </span>
               </div>
@@ -265,6 +288,19 @@ export const Navbar: React.FC<Props> = ({
                     {diagnosticsCount}
                   </span>
                 )}
+              </button>
+            )}
+
+            {/* Direct Launch Button: Agenda Ativa */}
+            {agendaAtivaEnabled && canAccessAgendaAtiva && (
+              <button
+                type="button"
+                onClick={() => onNavigate('/agenda-ativa')}
+                className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-indigo-200 hover:text-white bg-indigo-950/80 hover:bg-indigo-800/80 border border-indigo-600/50 rounded-lg transition whitespace-nowrap shrink-0"
+                title="Abrir Módulo Agenda Ativa (Eventos, Agendamento e CRM)"
+              >
+                <CalendarClock className="w-3.5 h-3.5 text-indigo-400" />
+                <span className="hidden md:inline">Agenda Ativa</span>
               </button>
             )}
 

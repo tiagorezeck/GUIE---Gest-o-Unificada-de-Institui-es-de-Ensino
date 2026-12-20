@@ -18,6 +18,7 @@ import {
   Navigation,
   MessageSquare,
   ChevronDown,
+  CalendarClock,
 } from 'lucide-react';
 import {
   Student,
@@ -48,6 +49,9 @@ interface Props {
   onDeepNavigate: (target: DeepNavTarget) => void;
   onOpenAiAgent: (initialPrompt?: string) => void;
   onOpenAccessManagement?: () => void;
+  agendaAtivaEnabled?: boolean;
+  canAccessAgendaAtiva?: boolean;
+  onOpenAgendaAtiva?: () => void;
 }
 
 type DomainFilter = 'all' | DiagnosticDomain;
@@ -65,6 +69,9 @@ export const Home: React.FC<Props> = ({
   onDeepNavigate,
   onOpenAiAgent,
   onOpenAccessManagement,
+  agendaAtivaEnabled = true,
+  canAccessAgendaAtiva = false,
+  onOpenAgendaAtiva,
 }) => {
   const [domainFilter, setDomainFilter] = useState<DomainFilter>('all');
   const [quickPrompt, setQuickPrompt] = useState('');
@@ -636,6 +643,31 @@ export const Home: React.FC<Props> = ({
               <ExternalLink className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          {agendaAtivaEnabled && canAccessAgendaAtiva && (
+            <div className="bg-slate-900 text-white rounded-2xl p-6 space-y-4 border border-slate-800">
+              <div className="flex items-center space-x-2.5">
+                <span className="p-2 bg-indigo-500/20 border border-indigo-500/30 rounded-xl">
+                  <CalendarClock className="w-5 h-5 text-indigo-400" />
+                </span>
+                <div>
+                  <h3 className="font-bold text-sm">Agenda Ativa</h3>
+                  <p className="text-[11px] text-slate-400">Eventos, Links Públicos & QR Codes</p>
+                </div>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Acesse o motor completo de eventos e agendamentos com sincronização direta para os funis individuais do Comercial e Marketing.
+              </p>
+              <button
+                type="button"
+                onClick={() => (onOpenAgendaAtiva ? onOpenAgendaAtiva() : onNavigate('/agenda-ativa'))}
+                className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-2"
+              >
+                <CalendarClock className="w-4 h-4" />
+                <span>Entrar no Agenda Ativa</span>
+              </button>
+            </div>
+          )}
 
           <div className="bg-white rounded-2xl border border-slate-200 p-6">
             <div className="flex items-center justify-between mb-4">
