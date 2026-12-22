@@ -21,16 +21,19 @@ import {
   PlayCircle,
   Ban,
   AlertTriangle,
+  ClipboardCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatShortScheduleDays, sortClassesByWeekday } from '../../../utils/classSorting';
 import { ConfirmDialog } from '../../shared/ConfirmDialog';
 import { formatDateBRL, getEnrollmentFeeStatusInfo } from '../../../utils/contractEngine';
 import { getActiveClassEnrollments, summarizeContractedCourses } from '../../../utils/staffHelpers';
+import { getStudentEvaluationHistory } from '../../../utils/surveyEngine';
 import {
   detectSequenceFromExisting,
   formatSequentialNumber,
   previewNextEnrollmentNumber,
+  useSchoolStore,
 } from '../../../services/store';
 
 interface Props {
@@ -76,6 +79,8 @@ export const StudentsTab: React.FC<Props> = ({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [classFilter, setClassFilter] = useState<string>('all');
   const [studentPendingDelete, setStudentPendingDelete] = useState<Student | null>(null);
+  const store = useSchoolStore();
+  const currentYear = new Date().getFullYear();
 
   // Sequência de numeração (matrículas e contratos futuros)
   const [showSeqModal, setShowSeqModal] = useState(false);
@@ -378,6 +383,34 @@ export const StudentsTab: React.FC<Props> = ({
                                   Ctr. {studentContract.contractNumber} (Manual)
                                 </span>
                               )}
+                              {(() => {
+                                const evalHist = getStudentEvaluationHistory(
+                                  student,
+                                  store.surveys || [],
+                                  store.surveyParticipations || [],
+                                  store.surveyResponses || []
+                                );
+                                if (evalHist.items.length === 0) return null;
+                                const didCurrentYear = evalHist.hasEvaluatedInYear(currentYear);
+                                const tooltip = evalHist.items
+                                  .map((i) => `${i.year}: ${i.surveyTitle}`)
+                                  .join('\n');
+                                return (
+                                  <span
+                                    title={`Avaliações internas registradas:\n${tooltip}`}
+                                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] font-bold tabular-nums ${
+                                      didCurrentYear
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : 'bg-slate-100 text-slate-600 border-slate-200'
+                                    }`}
+                                  >
+                                    <ClipboardCheck className="w-2.5 h-2.5" />
+                                    {didCurrentYear
+                                      ? `Avaliou ${currentYear}`
+                                      : `Avaliou ${evalHist.evaluatedYears[0]}`}
+                                  </span>
+                                );
+                              })()}
                             </div>
                           </div>
                         </div>

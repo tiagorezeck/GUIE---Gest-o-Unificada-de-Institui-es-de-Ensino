@@ -4,13 +4,18 @@ import {
   ClassItem,
   Colaborador,
   Contract,
+  CourseAssignment,
   DocumentRequest,
   FinancialAccount,
   GradeRecord,
   GuieTask,
   Lead,
+  LessonLog,
   OcorrenciaRH,
+  PedagogicalAlertAck,
+  PedagogicalLessonPlan,
   PedagogicalOccurrence,
+  PedagogicalPpiDocument,
   PontoAdjustmentRequest,
   PreEnrollment,
   SchoolCalendarEvent,
@@ -24,6 +29,7 @@ import {
 import { formatBRL, formatDateBRL, getEnrollmentFeeStatusInfo } from './contractEngine';
 import { resolveEffectiveGradingConfig } from './gradingConfig';
 import { isTaskOverdue } from './taskEngine';
+import { computePedagogicalCompliance } from './pedagogicalComplianceEngine';
 
 export type DiagnosticDomain = 'financeiro' | 'pedagogico' | 'secretaria' | 'ouvidoria_rh';
 export type DiagnosticSeverity = 'critico' | 'atencao' | 'info';
@@ -81,6 +87,11 @@ export interface DiagnosticStoreInput {
   userAccounts: UserAccount[];
   events: SchoolCalendarEvent[];
   tasks?: GuieTask[];
+  lessonLogs?: LessonLog[];
+  assignments?: CourseAssignment[];
+  ppiDocuments?: PedagogicalPpiDocument[];
+  lessonPlans?: PedagogicalLessonPlan[];
+  pedagogicalAlertAcks?: PedagogicalAlertAck[];
 }
 
 const DOMAIN_LABELS: Record<DiagnosticDomain, string> = {
@@ -484,6 +495,119 @@ export function buildSchoolDiagnostics(
         actionLabel: 'Corrigir Entregas',
         suggestedAction: 'Avaliar entregas dos alunos para atualizar notas e feedback no Portal.',
         aiPrompt: 'Quais atividades dos alunos estão aguardando correção dos professores?',
+      });
+    }
+
+    // Conformidade pedagógica (chamada no mesmo dia, diário, notas +7d, exercícios vencidos, PPI/Planos)
+    const comp = computePedagogicalCompliance({
+      schoolInfo: data.schoolInfo,
+      classes: data.classes || [],
+      students: data.students || [],
+      events: data.events || [],
+      attendance: data.attendance || [],
+      lessonLogs: data.lessonLogs || [],
+      grades: data.grades || [],
+      assignments: data.assignments || [],
+      submissions: data.submissions || [],
+      occurrences: data.occurrences || [],
+      ppiDocuments: data.ppiDocuments || [],
+      lessonPlans: data.lessonPlans || [],
+      alertAcks: data.pedagogicalAlertAcks || [],
+    });
+
+    const missingAttAlerts = comp.teacherAlerts.filter((a) => a.category === 'chamada');
+    if (missingAttAlerts.length > 0 && canAccess('/professores')) {
+      items.push({
+        id: 'diag-ped-missing-attendance',
+        domain: 'pedagogico',
+        severity: 'critico',
+        title: `${missingAttAlerts.length} turma(s) com chamada não marcada`,
+        summary: missingAttAlerts
+          .slice(0, 3)
+          .map((a) => a.className || a.title)
+          .join(', '),
+        count: missingAttAlerts.length,
+        metricValue: `${comp.summary.missingAttendanceCount} aula(s)`,
+        route: '/professores',
+        subTab: 6,
+        actionLabel: 'Abrir Pendências',
+        suggestedAction: 'Lançar chamada no mesmo dia da aula (feriados e fechamentos já são ignorados).',
+        aiPrompt: 'Quais turmas estão com chamada em atraso?',
+      });
+    }
+
+    const incompleteDiaryAlerts = comp.complianceAlerts.filter((a) => a.category === 'diario');
+    if (incompleteDiaryAlerts.length > 0 && canAccess('/professores')) {
+      items.push({
+        id: 'diag-ped-incomplete-diary',
+        domain: 'pedagogico',
+        severity: 'atencao',
+        title: `${incompleteDiaryAlerts.length} turma(s) com diário de classe incompleto`,
+        summary: `${comp.summary.incompleteDiaryCount} aula(s) com chamada lançada sem tema ou resumo.`,
+        count: incompleteDiaryAlerts.length,
+        route: '/professores',
+        subTab: 6,
+        actionLabel: 'Ver Diários',
+        suggestedAction: 'Completar tema ministrado e resumo pedagógico no diário de classe.',
+        aiPrompt: 'Quais diários de classe estão incompletos?',
+      });
+    }
+
+    const overdueGradeAlerts = comp.teacherAlerts.filter((a) => a.category === 'notas');
+    if (overdueGradeAlerts.length > 0 && canAccess('/professores')) {
+      items.push({
+        id: 'diag-ped-overdue-grades',
+        domain: 'pedagogico',
+        severity: 'critico',
+        title: `${overdueGradeAlerts.length} atividade(s) com notas vencidas (+7 dias)`,
+        summary: overdueGradeAlerts
+          .slice(0, 2)
+          .map((a) => a.title)
+          .join(' · '),
+        count: overdueGradeAlerts.length,
+        route: '/professores',
+        subTab: 6,
+        actionLabel: 'Cobrar Notas',
+        suggestedAction: 'Corrigir entregas e lançar notas no boletim dentro do prazo de 7 dias.',
+        aiPrompt: 'Quais atividades estão com notas atrasadas há mais de 7 dias?',
+      });
+    }
+
+    const overdueExerciseAlerts = comp.studentAlerts.filter((a) => a.category === 'exercicio_aluno');
+    if (overdueExerciseAlerts.length > 0 && canAccess('/professores')) {
+      items.push({
+        id: 'diag-ped-overdue-student-ex',
+        domain: 'pedagogico',
+        severity: 'atencao',
+        title: `${overdueExerciseAlerts.length} exercício(s) de aluno em atraso`,
+        summary: overdueExerciseAlerts
+          .slice(0, 2)
+          .map((a) => `${a.studentName || 'Aluno'} (${a.metaLabel || 'atraso'})`)
+          .join(', '),
+        count: overdueExerciseAlerts.length,
+        route: '/professores',
+        subTab: 6,
+        actionLabel: 'Avisar Alunos',
+        suggestedAction: 'Notificar os alunos/responsáveis via WhatsApp direto pela Central de Pendências.',
+        aiPrompt: 'Quais alunos estão com exercícios atrasados?',
+      });
+    }
+
+    const docComplianceCount =
+      comp.summary.nonCompliantDocsCount + comp.summary.awaitingReviewDocsCount;
+    if (docComplianceCount > 0 && canAccess('/professores')) {
+      items.push({
+        id: 'diag-ped-docs-compliance',
+        domain: 'pedagogico',
+        severity: comp.summary.nonCompliantDocsCount > 0 ? 'atencao' : 'info',
+        title: `${docComplianceCount} documento(s) pedagógico(s) para revisão ou ajuste`,
+        summary: `${comp.summary.nonCompliantDocsCount} inconforme(s) · ${comp.summary.awaitingReviewDocsCount} aguardando aprovação (PPI, planos e exercícios).`,
+        count: docComplianceCount,
+        route: '/professores',
+        subTab: 7,
+        actionLabel: 'Revisar Docs',
+        suggestedAction: 'Conferir checklist de conformidade dos PPIs, planos de aula e exercícios.',
+        aiPrompt: 'Quais documentos pedagógicos estão fora de conformidade ou aguardando aprovação?',
       });
     }
   }

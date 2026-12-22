@@ -1,15 +1,20 @@
 import {
+  Student,
   SurveyAggregateReport,
   SurveyAnswerValue,
   SurveyAudience,
   SurveyDefinition,
   SurveyEntityAverage,
+  SurveyKind,
+  SurveyParticipation,
   SurveyPrivacyMode,
   SurveyQuestion,
+  SurveyQuestionImpact,
   SurveyQuestionType,
   SurveyResponse,
+  SurveyScope,
   SurveyScoreTarget,
-} from '../types/surveys';
+} from '../types';
 
 export const SURVEY_AUDIENCE_LABELS: Record<SurveyAudience, string> = {
   clientes: 'Clientes / Responsáveis',
@@ -51,15 +56,59 @@ export const SURVEY_SCORE_TARGET_LABELS: Record<SurveyScoreTarget, string> = {
 };
 
 export const SURVEY_QUESTION_TYPE_LABELS: Record<SurveyQuestionType, string> = {
-  multipla_escolha: 'Múltipla escolha',
-  selecao_multipla: 'Seleção múltipla',
-  escala_likert: 'Escala Likert (1 a 5)',
-  nps: 'NPS (0 a 10)',
-  estrelas: 'Estrelas (1 a 5)',
+  multipla_escolha: 'Única Escolha',
+  selecao_multipla: 'Múltipla Escolha',
+  nps: 'NPS (0-10)',
+  estrelas: 'Estrelas (1-5)',
   sim_nao: 'Sim / Não',
-  resposta_curta: 'Resposta curta',
-  resposta_longa: 'Resposta longa',
+  resposta_curta: 'Texto Curto',
+  resposta_longa: 'Texto Longo',
+  menu_suspenso: 'Menu Suspenso',
+  escala_satisfacao: 'Escala de Satisfação',
+  escala_likert: 'Escala Likert (1-5)',
 };
+
+export const SURVEY_QUESTION_TYPE_CATALOG: Array<{
+  type: SurveyQuestionType;
+  label: string;
+  subtitle: string;
+}> = [
+  { type: 'multipla_escolha', label: 'Única Escolha', subtitle: 'Escolhe apenas 1 alternativa' },
+  { type: 'selecao_multipla', label: 'Múltipla Escolha', subtitle: 'Pode selecionar várias opções' },
+  { type: 'nps', label: 'NPS (0-10)', subtitle: 'Escala padrão Net Promoter Score' },
+  { type: 'estrelas', label: 'Estrelas (1-5)', subtitle: 'Avaliação de 1 a 5 estrelas' },
+  { type: 'sim_nao', label: 'Sim / Não', subtitle: 'Resposta binária rápida' },
+  { type: 'resposta_curta', label: 'Texto Curto', subtitle: 'Campo de linha única' },
+  { type: 'resposta_longa', label: 'Texto Longo', subtitle: 'Área de texto para comentários' },
+  { type: 'menu_suspenso', label: 'Menu Suspenso', subtitle: 'Seleção em lista suspensa' },
+  { type: 'escala_satisfacao', label: 'Escala de Satisfação', subtitle: 'Péssimo a Excelente' },
+];
+
+export const SURVEY_IMPACT_LABELS: Record<SurveyQuestionImpact, string> = {
+  nenhum: 'Nenhum',
+  matriz_min: 'Matriz MIN (Score)',
+  avaliacao_docente: 'Avaliação Docente',
+  satisfacao_nps: 'Satisfação / NPS',
+  infraestrutura: 'Infraestrutura',
+  qualificacao_lead: 'Qualificação Lead',
+};
+
+export const SATISFACTION_SCALE_OPTIONS = [
+  { value: 1, label: 'Péssimo' },
+  { value: 2, label: 'Ruim' },
+  { value: 3, label: 'Regular' },
+  { value: 4, label: 'Bom' },
+  { value: 5, label: 'Excelente' },
+];
+
+export function computeLeadTemperatureFromScore(
+  scorePercent?: number
+): 'Quente' | 'Morno' | 'Frio' {
+  if (typeof scorePercent !== 'number' || !Number.isFinite(scorePercent)) return 'Morno';
+  if (scorePercent >= 70) return 'Quente';
+  if (scorePercent >= 40) return 'Morno';
+  return 'Frio';
+}
 
 export function slugifySurveyTitle(title: string): string {
   const base = title
@@ -105,9 +154,6 @@ export function parsePublicSurveyPath(pathname?: string): {
   return { isPublic: false, slug: '' };
 }
 
-/**
- * Computes a normalized 0..100 score for a single response based on weighted scorable questions.
- */
 export function computeResponseScore(
   survey: Pick<SurveyDefinition, 'questions'>,
   answers: Record<string, SurveyAnswerValue>
@@ -131,8 +177,14 @@ export function computeResponseScore(
       continue;
     }
 
-    if (q.type === 'escala_likert' || q.type === 'estrelas') {
-      const val = Number(raw);
+    if (q.type === 'escala_likert' || q.type === 'estrelas' || q.type === 'escala_satisfacao') {
+      let val = Number(raw);
+      if (!Number.isFinite(val) && q.type === 'escala_satisfacao') {
+        const found = SATISFACTION_SCALE_OPTIONS.find(
+          (o) => o.label.toLowerCase() === String(raw).trim().toLowerCase()
+        );
+        val = found ? found.value : NaN;
+      }
       if (Number.isFinite(val) && val >= 1 && val <= 5) {
         weightedSum += ((val - 1) / 4) * 100 * weight;
         totalWeight += weight;
@@ -152,7 +204,11 @@ export function computeResponseScore(
       continue;
     }
 
-    if (q.type === 'multipla_escolha' && Array.isArray(q.options) && q.options.length > 0) {
+    if (
+      (q.type === 'multipla_escolha' || q.type === 'menu_suspenso') &&
+      Array.isArray(q.options) &&
+      q.options.length > 0
+    ) {
       const hasAnyScore = q.options.some((o) => typeof o.score === 'number');
       if (hasAnyScore) {
         const picked = q.options.find((o) => o.id === String(raw) || o.label === String(raw));
@@ -228,10 +284,6 @@ export function computeSurveySummaryStats(
   };
 }
 
-/**
- * Aggregates survey scores across the institution.
- * Designed to be reused directly by the future School Performance Evaluation module.
- */
 export function computeSurveyScoreAggregates(
   surveys: SurveyDefinition[],
   responses: SurveyResponse[]
@@ -273,7 +325,6 @@ export function computeSurveyScoreAggregates(
         marketWeightedSum += stats.averagePercent * stats.totalResponses * w;
         marketTotalWeight += stats.totalResponses * w;
       } else {
-        // escola_geral, professor, colaborador e curso contribuem para a média geral da escola
         schoolWeightedSum += stats.averagePercent * stats.totalResponses * w;
         schoolTotalWeight += stats.totalResponses * w;
       }
@@ -357,18 +408,164 @@ export function computeSurveyScoreAggregates(
 }
 
 export function estimateSurveyMinutes(questions: SurveyQuestion[]): number {
-  let seconds = 20;
+  let seconds = 15;
   for (const q of questions || []) {
-    if (q.type === 'resposta_longa') seconds += 45;
-    else if (q.type === 'resposta_curta') seconds += 25;
-    else seconds += 15;
+    if (q.type === 'resposta_longa') seconds += 40;
+    else if (q.type === 'resposta_curta') seconds += 20;
+    else seconds += 12;
   }
   return Math.max(1, Math.round(seconds / 60));
 }
 
+export interface StudentEvaluationHistoryItem {
+  key: string;
+  surveyId: string;
+  surveyTitle: string;
+  year: number;
+  respondedAt: string;
+  kind: SurveyKind;
+  anonymous: boolean;
+  score10?: number;
+  rewardTitle?: string;
+}
+
+function normStr(val?: string): string {
+  return String(val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+function normDigits(val?: string): string {
+  return String(val || '').replace(/\D/g, '');
+}
+
+export function doesParticipationMatchStudent(
+  p: { linkedEntityId?: string; participantName?: string; participantPhone?: string; participantEmail?: string },
+  student: Pick<Student, 'id' | 'name' | 'phone' | 'email' | 'parent'>
+): boolean {
+  if (p.linkedEntityId && p.linkedEntityId === student.id) return true;
+  const sPhone = normDigits(student.phone);
+  const pPhone = normDigits(student.parent?.phone);
+  const partPhone = normDigits(p.participantPhone);
+  if (partPhone.length >= 10) {
+    if (sPhone && (partPhone === sPhone || sPhone.endsWith(partPhone.slice(-8)))) return true;
+    if (pPhone && (partPhone === pPhone || pPhone.endsWith(partPhone.slice(-8)))) return true;
+  }
+  if (p.participantEmail && student.email && normStr(p.participantEmail) === normStr(student.email)) {
+    return true;
+  }
+  if (p.participantName && student.name && normStr(p.participantName) === normStr(student.name)) {
+    return true;
+  }
+  return false;
+}
+
+export function getStudentEvaluationHistory(
+  student: Pick<Student, 'id' | 'name' | 'phone' | 'email' | 'parent'>,
+  surveys: SurveyDefinition[],
+  participations: SurveyParticipation[],
+  responses: SurveyResponse[]
+): {
+  items: StudentEvaluationHistoryItem[];
+  evaluatedYears: number[];
+  hasEvaluatedInYear: (year: number) => boolean;
+} {
+  const surveyMap = new Map(surveys.map((s) => [s.id, s]));
+  const seenSurveyIds = new Set<string>();
+  const items: StudentEvaluationHistoryItem[] = [];
+
+  for (const part of participations || []) {
+    const survey = surveyMap.get(part.surveyId);
+    if (!survey) continue;
+    const isInternalEval =
+      survey.scope === 'interna' ||
+      survey.kind === 'avaliacao' ||
+      survey.audience === 'alunos';
+    if (!isInternalEval) continue;
+    if (!doesParticipationMatchStudent(part, student)) continue;
+
+    const year =
+      part.evaluationYear ||
+      survey.evaluationYear ||
+      new Date(part.respondedAt).getFullYear();
+    const matchedResp = (responses || []).find(
+      (r) => !r.anonymous && r.participationId === part.id
+    );
+    seenSurveyIds.add(part.surveyId);
+    items.push({
+      key: `part-${part.id}`,
+      surveyId: survey.id,
+      surveyTitle: survey.title,
+      year,
+      respondedAt: part.respondedAt,
+      kind: survey.kind || (survey.scoreTarget === 'pesquisa_mercado' ? 'pesquisa' : 'avaliacao'),
+      anonymous: survey.privacyMode === 'anonima_com_controle',
+      score10:
+        matchedResp && typeof matchedResp.computedScorePercent === 'number'
+          ? Math.round((matchedResp.computedScorePercent / 10) * 10) / 10
+          : undefined,
+      rewardTitle: survey.reward?.enabled ? survey.reward.title : undefined,
+    });
+  }
+
+  for (const resp of responses || []) {
+    if (resp.anonymous) continue;
+    if (seenSurveyIds.has(resp.surveyId)) continue;
+    const survey = surveyMap.get(resp.surveyId);
+    if (!survey) continue;
+    const isInternalEval =
+      survey.scope === 'interna' ||
+      survey.kind === 'avaliacao' ||
+      survey.audience === 'alunos';
+    if (!isInternalEval) continue;
+    const matches = doesParticipationMatchStudent(
+      {
+        linkedEntityId: resp.linkedEntityId,
+        participantName: resp.respondentName,
+        participantPhone: resp.respondentPhone,
+        participantEmail: resp.respondentEmail,
+      },
+      student
+    );
+    if (!matches) continue;
+    const year =
+      resp.evaluationYear ||
+      survey.evaluationYear ||
+      new Date(resp.submittedAt).getFullYear();
+    items.push({
+      key: `resp-${resp.id}`,
+      surveyId: survey.id,
+      surveyTitle: survey.title,
+      year,
+      respondedAt: resp.submittedAt,
+      kind: survey.kind || 'avaliacao',
+      anonymous: false,
+      score10:
+        typeof resp.computedScorePercent === 'number'
+          ? Math.round((resp.computedScorePercent / 10) * 10) / 10
+          : undefined,
+      rewardTitle: survey.reward?.enabled ? survey.reward.title : undefined,
+    });
+  }
+
+  items.sort((a, b) => b.year - a.year || b.respondedAt.localeCompare(a.respondedAt));
+  const yearSet = new Set(items.map((i) => i.year));
+  return {
+    items,
+    evaluatedYears: Array.from(yearSet).sort((a, b) => b - a),
+    hasEvaluatedInYear: (y: number) => yearSet.has(y),
+  };
+}
+
 export interface SurveyTemplatePreset {
   id: string;
+  badge: string;
+  estimatedMinutes: number;
   name: string;
+  kind: SurveyKind;
+  scope: SurveyScope;
   audience: SurveyAudience;
   privacyMode: SurveyPrivacyMode;
   scoreTarget: SurveyScoreTarget;
@@ -381,40 +578,210 @@ export interface SurveyTemplatePreset {
 
 export const SURVEY_TEMPLATES: SurveyTemplatePreset[] = [
   {
-    id: 'tpl-satisfacao-alunos',
-    name: 'Satisfação dos Alunos (NPS)',
+    id: 'tpl-qualificacao-min',
+    badge: '1 MINUTO · ALTA CONVERSÃO',
+    estimatedMinutes: 1,
+    name: 'Qualificação MIN (Momento, Interesse, Necessidade)',
+    kind: 'pesquisa',
+    scope: 'externa',
+    audience: 'geral_leads',
+    privacyMode: 'geral_aberto',
+    scoreTarget: 'pesquisa_mercado',
+    allowNewLeads: true,
+    subtitle: '6 perguntas rápidas para entender o momento e o interesse ideal.',
+    description:
+      '6 perguntas ultra-objetivas para qualificar o lead em menos de 1 minuto e identificar Momento, Interesse e Necessidade.',
+    thankYouMessage:
+      'Obrigado por responder! Nossa equipe preparou uma recomendação especial para o seu perfil.',
+    questions: [
+      {
+        title: 'Você sente que perde oportunidades ou tempo por falta de qualificação prática?',
+        categoryTag: 'NECESSIDADE DO PROJETO',
+        impact: 'matriz_min',
+        type: 'multipla_escolha',
+        required: true,
+        weight: 2,
+        options: [
+          { id: 'min-1a', label: 'Não enfrento esse problema', score: 2 },
+          { id: 'min-1b', label: 'Às vezes acontecem perdas', score: 6 },
+          { id: 'min-1c', label: 'Sim, frequentemente', score: 10 },
+        ],
+      },
+      {
+        title: 'Se esse objetivo não for alcançado nos próximos 3 meses, qual o impacto para você?',
+        categoryTag: 'NECESSIDADE DO PROJETO',
+        impact: 'matriz_min',
+        type: 'multipla_escolha',
+        required: true,
+        weight: 2,
+        options: [
+          { id: 'min-2a', label: 'Baixo impacto, posso esperar', score: 2 },
+          { id: 'min-2b', label: 'Atraso importante nos meus planos', score: 6 },
+          { id: 'min-2c', label: 'Impacto alto na minha carreira / renda', score: 10 },
+        ],
+      },
+      {
+        title: 'Qual seu nível de interesse em iniciar um curso ainda este mês?',
+        categoryTag: 'INTERESSE',
+        impact: 'qualificacao_lead',
+        type: 'multipla_escolha',
+        required: true,
+        weight: 2,
+        options: [
+          { id: 'min-3a', label: 'Apenas pesquisando opções', score: 2 },
+          { id: 'min-3b', label: 'Tenho interesse, mas comparo valores', score: 6 },
+          { id: 'min-3c', label: 'Quero começar o quanto antes', score: 10 },
+        ],
+      },
+      {
+        title: 'Qual turno funciona melhor na sua rotina?',
+        categoryTag: 'MOMENTO',
+        impact: 'qualificacao_lead',
+        type: 'menu_suspenso',
+        required: true,
+        options: [
+          { id: 'min-4a', label: 'Manhã' },
+          { id: 'min-4b', label: 'Tarde' },
+          { id: 'min-4c', label: 'Noite' },
+          { id: 'min-4d', label: 'Sábado' },
+        ],
+      },
+      {
+        title: 'Você já pode decidir pela matrícula ou precisa consultar alguém?',
+        categoryTag: 'PAPEL NA DECISÃO',
+        impact: 'matriz_min',
+        type: 'multipla_escolha',
+        required: true,
+        weight: 1.5,
+        options: [
+          { id: 'min-5a', label: 'Sou o próprio responsável e decido agora', score: 10 },
+          { id: 'min-5b', label: 'Decido em conjunto com família', score: 6 },
+          { id: 'min-5c', label: 'Outra pessoa decide por mim', score: 3 },
+        ],
+      },
+      {
+        title: 'De 0 a 10, quão pronto você se sente para dar esse passo?',
+        categoryTag: 'MOMENTO',
+        impact: 'qualificacao_lead',
+        type: 'nps',
+        required: true,
+        weight: 2,
+      },
+    ],
+  },
+  {
+    id: 'tpl-qualificacao-leads',
+    badge: 'TERMÔMETRO COMERCIAL',
+    estimatedMinutes: 2,
+    name: 'Qualificação de Leads (Quente, Morno, Frio)',
+    kind: 'pesquisa',
+    scope: 'externa',
+    audience: 'geral_leads',
+    privacyMode: 'geral_aberto',
+    scoreTarget: 'pesquisa_mercado',
+    allowNewLeads: true,
+    subtitle: 'Priorize o atendimento com base na prontidão do contato.',
+    description:
+      'Identifique o nível de prontidão do lead para matrícula (Quente, Morno ou Frio) e priorize o atendimento.',
+    thankYouMessage:
+      'Recebemos suas respostas! Um consultor falará com você em breve com as melhores condições.',
+    questions: [
+      {
+        title: 'Qual área de curso mais desperta seu interesse hoje?',
+        categoryTag: 'INTERESSE',
+        impact: 'qualificacao_lead',
+        type: 'multipla_escolha',
+        required: true,
+        options: [
+          { id: 'ql-1a', label: 'Informática e Tecnologia', score: 8 },
+          { id: 'ql-1b', label: 'Administração e Negócios', score: 8 },
+          { id: 'ql-1c', label: 'Idiomas', score: 8 },
+          { id: 'ql-1d', label: 'Ainda estou em dúvida', score: 4 },
+        ],
+      },
+      {
+        title: 'Quando pretende começar as aulas?',
+        categoryTag: 'URGÊNCIA',
+        impact: 'matriz_min',
+        type: 'multipla_escolha',
+        required: true,
+        weight: 2.5,
+        options: [
+          { id: 'ql-2a', label: 'Imediatamente (próximos dias)', score: 10 },
+          { id: 'ql-2b', label: 'Nos próximos 30 a 60 dias', score: 6 },
+          { id: 'ql-2c', label: 'Só para o próximo semestre', score: 2 },
+        ],
+      },
+      {
+        title: 'Você já possui orçamento previsto para investir na sua formação?',
+        categoryTag: 'INVESTIMENTO',
+        impact: 'matriz_min',
+        type: 'sim_nao',
+        required: true,
+        weight: 2,
+      },
+      {
+        title: 'Conte rapidamente qual objetivo deseja alcançar:',
+        categoryTag: 'OBJETIVO',
+        impact: 'nenhum',
+        type: 'resposta_longa',
+        required: false,
+      },
+    ],
+  },
+  {
+    id: 'tpl-satisfacao-csat-nps',
+    badge: 'EXPERIÊNCIA DO CLIENTE',
+    estimatedMinutes: 2,
+    name: 'Pesquisa de Satisfação (CSAT & NPS)',
+    kind: 'avaliacao',
+    scope: 'interna',
     audience: 'alunos',
     privacyMode: 'nominal',
     scoreTarget: 'escola_geral',
     allowNewLeads: false,
-    subtitle: 'Sua opinião constrói uma escola cada vez melhor.',
+    subtitle: 'Avalie sua experiência com aulas, atendimento e estrutura.',
     description:
-      'Responda rapidamente como tem sido sua experiência nas aulas, no atendimento e na estrutura da escola.',
+      'Avalie a experiência do aluno e da família com perguntas de atendimento, entrega e lealdade no padrão CSAT e NPS.',
     thankYouMessage:
-      'Obrigado por compartilhar sua opinião! Sua avaliação nos ajuda a melhorar continuamente.',
+      'Obrigado por participar! Sua avaliação anual foi registrada e ajuda nossa escola a evoluir sempre.',
     questions: [
       {
         title: 'Em uma escala de 0 a 10, o quanto você recomendaria nossa escola para um amigo ou familiar?',
+        categoryTag: 'LEALDADE NPS',
+        impact: 'satisfacao_nps',
         type: 'nps',
         required: true,
         weight: 2,
       },
       {
-        title: 'Como você avalia a qualidade geral das aulas e dos materiais?',
+        title: 'Como você avalia a qualidade geral das aulas e materiais didáticos?',
+        categoryTag: 'EXPERIÊNCIA CSAT',
+        impact: 'satisfacao_nps',
+        type: 'escala_satisfacao',
+        required: true,
+        weight: 1.5,
+      },
+      {
+        title: 'Como você avalia a estrutura física, limpeza e conforto das salas?',
+        categoryTag: 'INFRAESTRUTURA',
+        impact: 'infraestrutura',
         type: 'estrelas',
         required: true,
         weight: 1.5,
       },
       {
-        title: 'O atendimento da secretaria e do suporte resolve suas solicitações com agilidade?',
-        type: 'escala_likert',
+        title: 'O atendimento da secretaria resolve suas dúvidas com agilidade?',
+        categoryTag: 'ATENDIMENTO',
+        impact: 'satisfacao_nps',
+        type: 'sim_nao',
         required: true,
         weight: 1,
-        likertMinLabel: 'Discordo totalmente',
-        likertMaxLabel: 'Concordo totalmente',
       },
       {
-        title: 'O que você acha que podemos melhorar nos próximos meses?',
+        title: 'O que podemos melhorar para tornar sua experiência ainda melhor?',
+        categoryTag: 'FEEDBACK ABERTO',
+        impact: 'nenhum',
         type: 'resposta_longa',
         required: false,
       },
@@ -422,89 +789,49 @@ export const SURVEY_TEMPLATES: SurveyTemplatePreset[] = [
   },
   {
     id: 'tpl-avaliacao-professor',
-    name: 'Avaliação de Professor (Anônima)',
+    badge: 'AVALIAÇÃO INTERNA',
+    estimatedMinutes: 2,
+    name: 'Avaliação de Professor & Curso (Anônima)',
+    kind: 'avaliacao',
+    scope: 'interna',
     audience: 'alunos',
     privacyMode: 'anonima_com_controle',
     scoreTarget: 'desempenho_professor',
     allowNewLeads: false,
-    subtitle: 'Avaliação anônima de didática e acompanhamento em sala.',
+    subtitle: 'Avaliação anônima com registro anual de participação do aluno.',
     description:
-      'Seu nome confirma apenas que você respondeu — nenhuma resposta individual é vinculada à sua identidade.',
+      'Coleta feedback anônimo de didática, pontualidade e clareza. Mantém registro de quem avaliou sem vincular a resposta.',
     thankYouMessage:
-      'Participação registrada com sucesso! Suas respostas foram computadas de forma 100% anônima.',
+      'Avaliação enviada! Sua participação foi confirmada de forma 100% anônima.',
     questions: [
       {
         title: 'O professor explica o conteúdo de forma clara e objetiva?',
-        type: 'escala_likert',
+        categoryTag: 'DIDÁTICA',
+        impact: 'avaliacao_docente',
+        type: 'escala_satisfacao',
         required: true,
         weight: 2,
-        likertMinLabel: 'Discordo totalmente',
-        likertMaxLabel: 'Concordo totalmente',
       },
       {
-        title: 'As aulas começam e terminam no horário combinado?',
-        type: 'escala_likert',
-        required: true,
-        weight: 1,
-        likertMinLabel: 'Nunca',
-        likertMaxLabel: 'Sempre',
-      },
-      {
-        title: 'Qual nota geral você dá para a condução das aulas?',
+        title: 'Qual nota geral você dá para a condução e dinamismo das aulas?',
+        categoryTag: 'CONDUÇÃO',
+        impact: 'avaliacao_docente',
         type: 'estrelas',
         required: true,
         weight: 2,
       },
       {
         title: 'Você se sente à vontade para tirar dúvidas durante as aulas?',
+        categoryTag: 'ACOMPANHAMENTO',
+        impact: 'avaliacao_docente',
         type: 'sim_nao',
         required: true,
         weight: 1,
       },
       {
         title: 'Deixe um elogio ou sugestão construtiva para o professor:',
-        type: 'resposta_longa',
-        required: false,
-      },
-    ],
-  },
-  {
-    id: 'tpl-avaliacao-colaborador',
-    name: 'Avaliação de Colaborador / Equipe',
-    audience: 'colaboradores',
-    privacyMode: 'anonima_com_controle',
-    scoreTarget: 'desempenho_colaborador',
-    allowNewLeads: false,
-    subtitle: 'Feedback construtivo e anônimo para crescimento da equipe.',
-    description:
-      'Registramos sua participação apenas para controle interno. Todas as notas e comentários permanecem anônimos.',
-    thankYouMessage:
-      'Obrigado pelo feedback! Sua participação anônima foi somada à avaliação de desempenho.',
-    questions: [
-      {
-        title: 'A comunicação e o trabalho em equipe no dia a dia são claros e respeitosos?',
-        type: 'escala_likert',
-        required: true,
-        weight: 1.5,
-        likertMinLabel: 'Discordo totalmente',
-        likertMaxLabel: 'Concordo totalmente',
-      },
-      {
-        title: 'As entregas e prazos combinados são cumpridos com qualidade?',
-        type: 'escala_likert',
-        required: true,
-        weight: 1.5,
-        likertMinLabel: 'Nunca',
-        likertMaxLabel: 'Sempre',
-      },
-      {
-        title: 'Avaliação geral de postura e atendimento:',
-        type: 'estrelas',
-        required: true,
-        weight: 2,
-      },
-      {
-        title: 'Pontos fortes e oportunidades de melhoria:',
+        categoryTag: 'COMENTÁRIO',
+        impact: 'nenhum',
         type: 'resposta_longa',
         required: false,
       },
@@ -512,92 +839,95 @@ export const SURVEY_TEMPLATES: SurveyTemplatePreset[] = [
   },
   {
     id: 'tpl-pesquisa-mercado',
-    name: 'Expectativas do Público (Novos Leads)',
+    badge: 'TENDÊNCIAS DE MERCADO',
+    estimatedMinutes: 2,
+    name: 'Pesquisa de Mercado (Tendências e Desafios)',
+    kind: 'pesquisa',
+    scope: 'externa',
     audience: 'geral_leads',
     privacyMode: 'geral_aberto',
     scoreTarget: 'pesquisa_mercado',
     allowNewLeads: true,
-    subtitle: 'Conte o que você espera de uma escola ideal para o seu futuro.',
+    subtitle: 'Descubra demandas, cursos desejados e diferenciais competitivos.',
     description:
-      'Queremos ouvir você! Responda em menos de 2 minutos e ajude a moldar nossos cursos, horários e diferenciais.',
+      'Descubra os principais desafios, projeção de investimentos, cursos mais procurados e metas do público.',
     thankYouMessage:
-      'Obrigado por participar! Nossa equipe pode entrar em contato pelo WhatsApp com novidades alinhadas ao que você busca.',
+      'Obrigado por contribuir com nossa pesquisa de mercado!',
     questions: [
       {
-        title: 'Qual área mais desperta seu interesse hoje?',
-        type: 'multipla_escolha',
-        required: true,
-        options: [
-          { id: 'opt-info', label: 'Informática e Tecnologia' },
-          { id: 'opt-adm', label: 'Administração e Negócios' },
-          { id: 'opt-idiomas', label: 'Idiomas' },
-          { id: 'opt-prof', label: 'Profissionalizante / Mercado de Trabalho' },
-        ],
-      },
-      {
-        title: 'Quais diferenciais mais pesam na hora de escolher uma escola?',
+        title: 'Quais cursos ou temas você mais sente falta na nossa região?',
+        categoryTag: 'DEMANDA',
+        impact: 'nenhum',
         type: 'selecao_multipla',
         required: true,
         options: [
-          { id: 'dif-preco', label: 'Mensalidade acessível' },
-          { id: 'dif-horario', label: 'Horários flexíveis' },
-          { id: 'dif-cert', label: 'Certificado reconhecido' },
-          { id: 'dif-pratica', label: 'Aulas 100% práticas' },
-          { id: 'dif-loc', label: 'Localização e estrutura' },
+          { id: 'pm-1a', label: 'Inteligência Artificial aplicada' },
+          { id: 'pm-1b', label: 'Design e Marketing Digital' },
+          { id: 'pm-1c', label: 'Excel e Power BI' },
+          { id: 'pm-1d', label: 'Idiomas com conversação' },
+          { id: 'pm-1e', label: 'Gestão e Finanças' },
         ],
       },
       {
-        title: 'Qual turno você prefere para estudar?',
-        type: 'multipla_escolha',
+        title: 'Quais diferenciais mais pesam na escolha de uma escola?',
+        categoryTag: 'DIFERENCIAIS',
+        impact: 'nenhum',
+        type: 'selecao_multipla',
         required: true,
         options: [
-          { id: 't-man', label: 'Manhã' },
-          { id: 't-tar', label: 'Tarde' },
-          { id: 't-noi', label: 'Noite' },
-          { id: 't-sab', label: 'Sábado' },
+          { id: 'pm-2a', label: 'Aulas 100% práticas' },
+          { id: 'pm-2b', label: 'Certificado reconhecido' },
+          { id: 'pm-2c', label: 'Horários flexíveis' },
+          { id: 'pm-2d', label: 'Mensalidade acessível' },
         ],
       },
       {
-        title: 'O que você mais gostaria de ver em nossa escola?',
+        title: 'Sugestões de novos cursos ou horários:',
+        categoryTag: 'IDEIAS',
+        impact: 'nenhum',
         type: 'resposta_longa',
         required: false,
       },
     ],
   },
   {
-    id: 'tpl-pos-venda',
-    name: 'Pós-Venda / Experiência de Matrícula',
-    audience: 'clientes',
-    privacyMode: 'nominal',
-    scoreTarget: 'escola_geral',
+    id: 'tpl-avaliacao-colaborador',
+    badge: 'EQUIPE INTERNA',
+    estimatedMinutes: 2,
+    name: 'Avaliação de Colaborador / Clima',
+    kind: 'avaliacao',
+    scope: 'interna',
+    audience: 'colaboradores',
+    privacyMode: 'anonima_com_controle',
+    scoreTarget: 'desempenho_colaborador',
     allowNewLeads: false,
-    subtitle: 'Como foi seu atendimento no momento da matrícula?',
+    subtitle: 'Feedback construtivo e anônimo para crescimento da equipe.',
     description:
-      'Queremos garantir que seu início com a gente seja impecável. Conta pra gente como foi sua experiência.',
+      'Avalia comunicação, colaboração e ambiente interno com controle anônimo de participação.',
     thankYouMessage:
-      'Muito obrigado! Seja bem-vindo(a) — nossa equipe de pós-vendas está sempre à disposição.',
+      'Obrigado pelo feedback! Sua resposta anônima foi registrada com sucesso.',
     questions: [
       {
-        title: 'Como você avalia o atendimento recebido na matrícula?',
+        title: 'Como você avalia a comunicação e o trabalho em equipe no dia a dia?',
+        categoryTag: 'COLABORAÇÃO',
+        impact: 'satisfacao_nps',
+        type: 'escala_satisfacao',
+        required: true,
+        weight: 1.5,
+      },
+      {
+        title: 'Avaliação geral de clima e ambiente de trabalho:',
+        categoryTag: 'CLIMA',
+        impact: 'satisfacao_nps',
         type: 'estrelas',
         required: true,
         weight: 2,
       },
       {
-        title: 'Todas as informações sobre valores, horários e contrato ficaram claras?',
-        type: 'sim_nao',
-        required: true,
-        weight: 1,
-      },
-      {
-        title: 'De 0 a 10, qual a chance de indicar nossa escola para conhecidos?',
-        type: 'nps',
-        required: true,
-        weight: 2,
-      },
-      {
-        title: 'Ficou alguma dúvida ou sugestão para nossa equipe?',
-        type: 'resposta_curta',
+        title: 'Pontos fortes e oportunidades de melhoria:',
+        categoryTag: 'FEEDBACK',
+        impact: 'nenhum',
+        type: 'resposta_longa',
         required: false,
       },
     ],
@@ -609,6 +939,7 @@ export function instantiateSurveyFromTemplate(
   meta?: { createdById?: string; createdByName?: string }
 ): Omit<SurveyDefinition, 'id' | 'createdAt' | 'updatedAt'> {
   const stamp = Date.now().toString(36);
+  const currentYear = new Date().getFullYear();
   return {
     slug: `${slugifySurveyTitle(tpl.name)}-${stamp.slice(-4)}`,
     title: tpl.name,
@@ -617,11 +948,25 @@ export function instantiateSurveyFromTemplate(
     welcomeMessage: 'Suas respostas são muito importantes para nós.',
     thankYouMessage: tpl.thankYouMessage,
     status: 'rascunho',
+    kind: tpl.kind,
+    scope: tpl.scope,
+    evaluationYear: currentYear,
+    tagLabel: tpl.badge,
+    estimatedMinutes: tpl.estimatedMinutes,
+    templateOriginId: tpl.id,
     audience: tpl.audience,
     privacyMode: tpl.privacyMode,
     allowNewLeads: tpl.allowNewLeads,
     scoreTarget: tpl.scoreTarget,
     weightForAggregate: 1,
+    reward: {
+      enabled: false,
+      type: 'voucher',
+      title: '',
+      description: '',
+      voucherCode: '',
+      ctaLabel: 'Resgatar brinde',
+    },
     questions: tpl.questions.map((q, idx) => ({
       ...q,
       id: `q-${stamp}-${idx + 1}`,

@@ -254,7 +254,7 @@ export const RhDashboardTab: React.FC<RhDashboardTabProps> = ({
     const today = new Date();
 
     activeColabs.forEach((c) => {
-      const g = profileMap.get(c.id)?.gender;
+      const g = c.gender || profileMap.get(c.id)?.gender;
       if (g === 'Masculino') men += 1;
       else if (g === 'Feminino') women += 1;
       else if (g === 'Outro') otherGender += 1;
@@ -623,7 +623,7 @@ export const RhDashboardTab: React.FC<RhDashboardTabProps> = ({
             </div>
             {demographics.unspecifiedGender > 0 && (
               <p className="text-[10px] text-slate-400">
-                Preencha o campo Gênero na Ficha Individual de cada colaborador para completar a distribuição.
+                Preencha o campo Sexo no Cadastro de Colaboradores ou na Ficha Individual para completar a distribuição.
               </p>
             )}
           </div>

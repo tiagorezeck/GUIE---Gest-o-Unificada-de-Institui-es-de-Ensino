@@ -30,6 +30,7 @@ import {
   Cell,
 } from 'recharts';
 import { formatBRL } from '../../utils/contractEngine';
+import { AudienceDemographicsPanel } from '../shared/AudienceDemographicsPanel';
 
 interface Props {
   periodoInicio: string;
@@ -1568,6 +1569,14 @@ export const ComercialMarketingBIView: React.FC<Props> = ({ periodoInicio, perio
           </div>
         )}
       </div>
+
+      {/* Demografia de Alunos e Leads */}
+      <AudienceDemographicsPanel
+        students={store.students || []}
+        leads={scopedLeads}
+        title="Perfil Demográfico — Alunos e Leads"
+        subtitle="Distribuição de alunos ativos por sexo e faixa etária e identificação de mulheres e homens nos leads pelo responsável."
+      />
     </div>
   );
 };

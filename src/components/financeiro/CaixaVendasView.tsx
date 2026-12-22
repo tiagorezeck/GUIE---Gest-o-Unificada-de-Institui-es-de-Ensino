@@ -40,10 +40,14 @@ import {
   Package,
   Wrench,
   GraduationCap,
+  History,
+  CheckCircle2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Billet, Transaction, Student } from '../../types';
 import { CarlosLaunchModal } from './CarlosLaunchModal';
+import { BilletModal } from '../shared/BilletModal';
+import { computeClientsAbcCurve } from '../../utils/paymentAbcEngine';
 
 export interface Product {
   id: string;
@@ -100,9 +104,29 @@ export function CaixaVendasView() {
 
   // Boletos Sub-Filters
   const [buscaBoletos, setBuscaBoletos] = useState('');
-  const [filtroStatusBoletos, setFiltroStatusBoletos] = useState<'abertos' | 'todos' | 'atrasados' | 'pagos'>('abertos');
+  const [filtroStatusBoletos, setFiltroStatusBoletos] = useState<
+    'abertos' | 'todos' | 'atrasados' | 'pagos' | 'recorrente'
+  >('abertos');
+  const [historyModalBillet, setHistoryModalBillet] = useState<Billet | null>(null);
 
   const todayStr = new Date().toISOString().split('T')[0];
+
+  const clientsAbcBoletos = useMemo(
+    () =>
+      computeClientsAbcCurve({
+        students: store.students || [],
+        billets: store.billets || [],
+        contracts: store.contracts || [],
+        referenceDate: todayStr,
+      }),
+    [store.students, store.billets, store.contracts, todayStr]
+  );
+
+  const boletosProfileMap = useMemo(() => {
+    const m = new Map<string, (typeof clientsAbcBoletos.items)[number]>();
+    clientsAbcBoletos.items.forEach((c) => m.set(c.studentId, c));
+    return m;
+  }, [clientsAbcBoletos.items]);
 
   // Products catalog
   const catalogProducts: Product[] = useMemo(() => {
@@ -308,9 +332,11 @@ export function CaixaVendasView() {
   const openBilletsList = useMemo(() => {
     return (store.billets || []).filter((b) => {
       const isOverdue = b.dueDate < todayStr;
+      const prof = boletosProfileMap.get(b.studentId);
       if (filtroStatusBoletos === 'abertos' && b.status !== 'Aberto' && b.status !== 'Vencido') return false;
       if (filtroStatusBoletos === 'atrasados' && (!isOverdue || b.status === 'Pago')) return false;
       if (filtroStatusBoletos === 'pagos' && b.status !== 'Pago') return false;
+      if (filtroStatusBoletos === 'recorrente' && !prof?.hasRecurringLateHabit) return false;
 
       if (buscaBoletos.trim()) {
         const q = buscaBoletos.trim().toLowerCase();
@@ -1004,6 +1030,11 @@ export function CaixaVendasView() {
       {/* VIEW 3: BOLETOS (TAB === 'boletos') */}
       {tab === 'boletos' && (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+            <span>
+              <strong>Somente leitura e acompanhamento:</strong> os boletos não são emitidos no sistema. Clique em <strong>Hist.</strong> para selecionar meses anteriores pagos em um único check ou registrar o pagamento da matrícula.
+            </span>
+          </div>
           {/* 4 KPI Cards - Exact match from Screenshot 5 */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-1">
@@ -1014,7 +1045,7 @@ export function CaixaVendasView() {
               <p className="text-xl font-black text-slate-900 font-mono tabular-nums">
                 {openBilletsList.length} Boletos
               </p>
-              <p className="text-[11px] text-slate-400">Pendentes no sistema</p>
+              <p className="text-[11px] text-slate-400">Em acompanhamento</p>
             </div>
 
             <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-1">
@@ -1028,26 +1059,30 @@ export function CaixaVendasView() {
               <p className="text-[11px] text-slate-400">Mensalidades a liquidar</p>
             </div>
 
-            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-1">
-              <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                <span>CURSOS & MATRÍCULAS</span>
-                <GraduationCap className="w-3.5 h-3.5 text-orange-500" />
+            <div className="bg-white p-4 rounded-2xl border border-rose-200 shadow-2xs space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-bold text-rose-700 uppercase tracking-wider">
+                <span>BOLETOS EM ATRASO</span>
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-500" />
               </div>
-              <p className="text-xl font-black text-orange-600 font-mono tabular-nums">
-                R$ {(totalBoletosReceber * 0.85).toFixed(2)}
+              <p className="text-xl font-black text-rose-700 font-mono tabular-nums">
+                {clientsAbcBoletos.summary.totalOverdueBillets} Boletos
               </p>
-              <p className="text-[11px] text-slate-400">Contratos vigentes</p>
+              <p className="text-[11px] text-slate-500 tabular-nums">
+                R$ {clientsAbcBoletos.summary.totalOverdueAmount.toFixed(2)} vencidos
+              </p>
             </div>
 
-            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-1">
-              <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                <span>MATERIAIS & DIVERSOS</span>
-                <Package className="w-3.5 h-3.5 text-blue-500" />
+            <div className="bg-white p-4 rounded-2xl border border-amber-200 shadow-2xs space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-bold text-amber-800 uppercase tracking-wider">
+                <span>ATRASO RECORRENTE</span>
+                <History className="w-3.5 h-3.5 text-amber-600" />
               </div>
-              <p className="text-xl font-black text-blue-600 font-mono tabular-nums">
-                R$ {(totalBoletosReceber * 0.15).toFixed(2)}
+              <p className="text-xl font-black text-amber-700 font-mono tabular-nums">
+                {clientsAbcBoletos.summary.recurringLateClientsCount} Clientes
               </p>
-              <p className="text-[11px] text-slate-400">Livros e taxas de material</p>
+              <p className="text-[11px] text-slate-500">
+                Cobrar com antecedência
+              </p>
             </div>
           </div>
 
@@ -1088,6 +1123,17 @@ export function CaixaVendasView() {
                 }`}
               >
                 <span>Em Atraso</span>
+              </button>
+
+              <button
+                onClick={() => setFiltroStatusBoletos('recorrente')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                  filtroStatusBoletos === 'recorrente'
+                    ? 'bg-amber-600 text-white shadow-2xs'
+                    : 'text-amber-800 hover:bg-amber-50'
+                }`}
+              >
+                Atraso Recorrente ({clientsAbcBoletos.summary.recurringLateClientsCount})
               </button>
 
               <button
@@ -1139,6 +1185,7 @@ export function CaixaVendasView() {
                 ) : (
                   openBilletsList.map((b) => {
                     const isOverdue = b.dueDate < todayStr && b.status !== 'Pago';
+                    const prof = boletosProfileMap.get(b.studentId);
                     return (
                       <tr
                         key={b.id}
@@ -1152,8 +1199,41 @@ export function CaixaVendasView() {
                         </td>
 
                         <td className="p-3">
-                          <p className="font-bold text-slate-900">{b.studentName}</p>
-                          <p className="text-[10px] text-slate-400">CPF: {b.studentCpf}</p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-bold text-slate-900">{b.studentName}</p>
+                            {prof && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                  prof.abcClass === 'A'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : prof.abcClass === 'B'
+                                    ? 'bg-indigo-100 text-indigo-800'
+                                    : 'bg-slate-200 text-slate-700'
+                                }`}
+                              >
+                                ABC {prof.abcClass}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-400">
+                            CPF: {b.studentCpf}
+                            {prof && (
+                              <>
+                                {' · '}
+                                <span
+                                  className={
+                                    prof.enrollmentStatus === 'Pago'
+                                      ? 'text-emerald-700 font-semibold'
+                                      : prof.enrollmentIsOverdue
+                                      ? 'text-rose-700 font-semibold'
+                                      : 'text-indigo-700 font-semibold'
+                                  }
+                                >
+                                  Matr. {prof.enrollmentIsOverdue ? 'Vencida' : prof.enrollmentStatus}
+                                </span>
+                              </>
+                            )}
+                          </p>
                         </td>
 
                         <td className="p-3">
@@ -1169,9 +1249,10 @@ export function CaixaVendasView() {
                           R$ {b.amount.toFixed(2)}
                         </td>
 
-                        <td className="p-3">
+                        <td className="p-3 space-y-1">
                           {b.status === 'Pago' ? (
-                            <span className="px-2 py-0.5 rounded-md font-bold text-[9px] bg-emerald-100 text-emerald-800 uppercase">
+                            <span className="px-2 py-0.5 rounded-md font-bold text-[9px] bg-emerald-100 text-emerald-800 uppercase inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-2.5 h-2.5" />
                               PAGO
                             </span>
                           ) : isOverdue ? (
@@ -1184,15 +1265,35 @@ export function CaixaVendasView() {
                               PRONTA P/ COBRAR
                             </span>
                           )}
+                          {prof && prof.overdueCount > 0 && (
+                            <p className="text-[10px] font-bold text-rose-700 tabular-nums">
+                              {prof.overdueCount} atraso(s) em aberto
+                            </p>
+                          )}
+                          {prof?.hasRecurringLateHabit && (
+                            <p className="text-[10px] font-semibold text-amber-700">
+                              Costuma atrasar
+                            </p>
+                          )}
                         </td>
 
-                        <td className="p-3 text-right space-x-1.5">
+                        <td className="p-3 text-right whitespace-nowrap space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setHistoryModalBillet(b)}
+                            className="px-2.5 py-1.5 bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-800 rounded-lg font-semibold text-xs inline-flex items-center gap-1 transition"
+                            title="Ver boleto atual e todo o histórico de pagamento"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                            <span>Hist.</span>
+                          </button>
+
                           {isOverdue && (
                             <button
                               onClick={() => {
                                 setCollectionTarget(b);
                                 setCollectionNote(
-                                  `Olá ${b.studentName}, identificamos a pendência do boleto referente ao mês ${b.referenceMonth} vencido em ${new Date(b.dueDate).toLocaleDateString('pt-BR')} no valor de R$ ${b.amount.toFixed(2)}. Por favor, entre em contato para regularizar via PIX.`
+                                  `Olá ${b.studentName}, identificamos ${prof?.overdueCount || 1} pendência(s), incluindo o boleto do mês ${b.referenceMonth} vencido em ${new Date(b.dueDate).toLocaleDateString('pt-BR')} no valor de R$ ${b.amount.toFixed(2)}. Por favor, entre em contato para regularizar via PIX.`
                                 );
                               }}
                               className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold text-xs shadow-2xs"
@@ -1539,6 +1640,19 @@ export function CaixaVendasView() {
             </button>
           </div>
         </div>
+      )}
+
+      {historyModalBillet && (
+        <BilletModal
+          billet={historyModalBillet}
+          schoolInfo={store.schoolInfo}
+          financialAccounts={store.financialAccounts}
+          initialView="historico"
+          onClose={() => setHistoryModalBillet(null)}
+          onWriteOff={(bId, method, amt, contaId) =>
+            store.writeOffBillet(bId, method, amt, contaId)
+          }
+        />
       )}
     </div>
   );

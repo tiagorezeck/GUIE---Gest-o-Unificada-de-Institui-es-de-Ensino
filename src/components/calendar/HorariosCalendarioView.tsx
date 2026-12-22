@@ -69,6 +69,7 @@ interface Props {
   classes?: ClassItem[];
   events?: SchoolCalendarEvent[];
   compact?: boolean;
+  fitViewport?: boolean;
   onNavigateToClass?: (classId: string) => void;
 }
 
@@ -119,7 +120,7 @@ function enumerateDateRange(startDate: string, endDate?: string): string[] {
   return dates.length > 0 ? dates : [startDate];
 }
 
-export function HorariosCalendarioView({ compact: _compact = false }: Props) {
+export function HorariosCalendarioView({ compact: _compact = false, fitViewport = false }: Props) {
   const store = useSchoolStore();
   const classes = store.classes || [];
   const events = store.events || [];
@@ -770,107 +771,83 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
     searchTerm,
   ]);
 
+  const weekRows = Math.max(4, Math.ceil(calendarDays.length / 7));
+  const gridRowsClass =
+    weekRows <= 4
+      ? 'lg:grid-rows-4'
+      : weekRows === 5
+      ? 'lg:grid-rows-5'
+      : 'lg:grid-rows-6';
+
   return (
-    <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-      {/* OUTLOOK-STYLE TOP BAR */}
-      <div className="p-4 sm:p-5 border-b border-slate-200 bg-slate-50/70 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          {/* Left: Actions & Month Picker */}
-          <div className="flex flex-wrap items-center gap-2.5">
+    <div className="space-y-5">
+      <div
+        className={`bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col ${
+          fitViewport ? 'lg:h-[calc(100dvh-108px)] lg:min-h-[500px]' : ''
+        }`}
+      >
+        {/* SINGLE-ROW COMPACT HEADER */}
+        <div className="shrink-0 border-b border-slate-200 bg-slate-50/80 px-2.5 py-1.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto subtle-scrollbar">
             <button
               type="button"
               onClick={() => setIsAddEventOpen(true)}
-              className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition"
+              className="h-7 px-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-lg text-[11px] flex items-center gap-1 transition whitespace-nowrap shrink-0"
             >
-              <Plus className="w-4 h-4" />
-              <span>Novo Evento</span>
+              <Plus className="w-3.5 h-3.5" />
+              <span>Evento</span>
             </button>
 
             <button
               type="button"
               onClick={() => setIsAddClosureOpen(true)}
-              className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition"
+              className="h-7 px-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg text-[11px] flex items-center gap-1 transition whitespace-nowrap shrink-0"
             >
-              <CalendarOff className="w-4 h-4" />
-              <span>Feriado / Cancelar Aula</span>
+              <CalendarOff className="w-3.5 h-3.5" />
+              <span>Fechado</span>
             </button>
 
-            {/* Navigation Buttons: < Today > */}
-            <div className="flex items-center bg-white border border-slate-200 rounded-xl p-0.5 shadow-2xs">
+            <div className="flex items-center h-7 bg-white border border-slate-200 rounded-lg p-0.5 shrink-0">
               <button
                 type="button"
                 onClick={handlePrevMonth}
-                className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
+                className="p-1 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded transition"
                 title="Mês Anterior"
               >
-                <ChevronLeft className="w-4 h-4" />
+                <ChevronLeft className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
                 onClick={handleToday}
-                className="px-3 py-1 text-xs font-bold text-slate-700 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition"
+                className="px-1.5 py-0.5 text-[11px] font-bold text-slate-700 hover:text-indigo-600 hover:bg-slate-100 rounded transition whitespace-nowrap"
               >
                 Hoje
               </button>
               <button
                 type="button"
                 onClick={handleNextMonth}
-                className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
+                className="p-1 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded transition"
                 title="Próximo Mês"
               >
-                <ChevronRight className="w-4 h-4" />
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            <h2 className="text-base sm:text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
-              <CalendarIcon className="w-5 h-5 text-indigo-600" />
+            <h2 className="text-xs xl:text-sm font-black text-slate-900 tracking-tight flex items-center gap-1 px-0.5 whitespace-nowrap shrink-0">
+              <CalendarIcon className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
               <span>{monthTitle}</span>
             </h2>
-          </div>
 
-          {/* Right: View Toggles */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center bg-white border border-slate-200 p-0.5 rounded-xl shadow-2xs">
-              <button
-                type="button"
-                onClick={() => setViewMode('tabela')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition ${
-                  viewMode === 'tabela'
-                    ? 'bg-indigo-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                }`}
-              >
-                <Grid className="w-3.5 h-3.5" />
-                <span>Tabela Quadrada</span>
-              </button>
+            <div className="h-4 w-px bg-slate-200 shrink-0 mx-0.5" aria-hidden="true" />
 
-              <button
-                type="button"
-                onClick={() => setViewMode('lista')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition ${
-                  viewMode === 'lista'
-                    ? 'bg-indigo-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                }`}
-              >
-                <List className="w-3.5 h-3.5" />
-                <span>Lista (Agenda)</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Filter Bar + Visual Legend */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200/60">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <div className="flex items-center gap-1.5 bg-white px-2.5 py-1.5 border border-slate-200 rounded-xl">
-              <Users className="w-3.5 h-3.5 text-slate-400" />
+            <div className="flex items-center gap-1 h-7 bg-white px-1.5 border border-slate-200 rounded-lg text-[11px] shrink-0">
+              <Users className="w-3 h-3 text-slate-400 shrink-0" />
               <select
                 value={selectedClassId}
                 onChange={(e) => setSelectedClassId(e.target.value)}
-                className="bg-transparent font-medium text-slate-700 outline-none cursor-pointer"
+                className="bg-transparent font-medium text-slate-700 outline-none cursor-pointer max-w-[130px] xl:max-w-[155px]"
               >
-                <option value="all">Todas as Turmas ({classes.length})</option>
+                <option value="all">Turmas ({classes.length})</option>
                 {classes.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name} ({c.courseName})
@@ -879,79 +856,80 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
               </select>
             </div>
 
-            <div className="flex items-center gap-1.5 bg-white px-2.5 py-1.5 border border-slate-200 rounded-xl">
-              <Filter className="w-3.5 h-3.5 text-slate-400" />
+            <div className="flex items-center gap-1 h-7 bg-white px-1.5 border border-slate-200 rounded-lg text-[11px] shrink-0">
+              <Filter className="w-3 h-3 text-slate-400 shrink-0" />
               <select
                 value={selectedType}
                 onChange={(e) => setSelectedType(e.target.value)}
-                className="bg-transparent font-medium text-slate-700 outline-none cursor-pointer"
+                className="bg-transparent font-medium text-slate-700 outline-none cursor-pointer max-w-[125px] xl:max-w-[150px]"
               >
-                <option value="all">Aulas, Eventos, Feriados e Aniversariantes</option>
-                <option value="aulas">Apenas Turmas Fixas</option>
-                <option value="realizadas">Apenas Aulas Já Realizadas</option>
-                <option value="eventos">Apenas Atividades Extras (Eventos)</option>
-                <option value="fechamentos">Feriados, Fechamentos e Cancelamentos</option>
-                <option value="aniversariantes">Apenas Aniversariantes ({monthBirthdays.length})</option>
+                <option value="all">Todos os itens</option>
+                <option value="aulas">Turmas Fixas</option>
+                <option value="realizadas">Aulas Realizadas</option>
+                <option value="eventos">Eventos Extras</option>
+                <option value="fechamentos">Feriados / Fechado</option>
+                <option value="aniversariantes">Aniv. ({monthBirthdays.length})</option>
               </select>
             </div>
 
-            {/* Legenda visual rápida */}
-            <div className="flex flex-wrap items-center gap-3 pl-1 text-[11px] font-semibold text-slate-600">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded-full bg-sky-200 border-2 border-sky-500 inline-block" />
-                Aulas comuns
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded-full bg-emerald-200 border-2 border-emerald-600 inline-block" />
-                Aulas já realizadas
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded-full bg-amber-200 border-2 border-amber-500 inline-block" />
-                Atividades extras
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded-full bg-rose-600 inline-block" />
-                Feriado / Fechado / Cancelado
-              </span>
+            <div className="relative flex-1 min-w-[120px] max-w-[210px] shrink-0">
+              <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Buscar turma, sala..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full h-7 pl-6 pr-2 bg-white border border-slate-200 rounded-lg text-[11px] outline-none focus:ring-1 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div className="flex items-center h-7 bg-white border border-slate-200 p-0.5 rounded-lg shrink-0 ml-auto">
               <button
                 type="button"
-                onClick={() =>
-                  setBirthdayModalData({
-                    mode: 'month',
-                    title: `Aniversariantes de ${monthTitle}`,
-                    entries: monthBirthdays,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 text-fuchsia-700 hover:underline font-bold cursor-pointer"
-                title="Abrir lista completa de aniversariantes do mês"
+                onClick={() => setViewMode('tabela')}
+                className={`h-full px-2 rounded text-[11px] font-bold flex items-center gap-1 transition whitespace-nowrap ${
+                  viewMode === 'tabela'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                }`}
               >
-                <Cake className="w-3.5 h-3.5 text-fuchsia-600" />
-                <span>Aniversariantes do mês ({monthBirthdays.length})</span>
+                <Grid className="w-3 h-3" />
+                <span>Datas</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setViewMode('lista')}
+                className={`h-full px-2 rounded text-[11px] font-bold flex items-center gap-1 transition whitespace-nowrap ${
+                  viewMode === 'lista'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                }`}
+              >
+                <List className="w-3 h-3" />
+                <span>Lista</span>
               </button>
             </div>
           </div>
-
-          <div className="relative w-full sm:w-64">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Buscar turma, sala, professor..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs outline-none focus:ring-1 focus:ring-indigo-500"
-            />
-          </div>
         </div>
-      </div>
 
       {/* VIEW MODE 1: TABELA QUADRADA (2-COL CARDS UP TO 8 VISIBLE + INTERNAL SCROLL) */}
       {viewMode === 'tabela' && (
-        <div className="overflow-x-auto">
-          <div className="min-w-[920px]">
+        <div className={`overflow-x-auto ${fitViewport ? 'flex-1 min-h-0 flex flex-col' : ''}`}>
+          <div
+            className={`${
+              fitViewport ? 'min-w-[780px] xl:min-w-0 flex-1 min-h-0 flex flex-col' : 'min-w-[920px]'
+            }`}
+          >
             {/* Weekday Column Headers */}
-            <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-100/80 text-center font-bold text-[11px] text-slate-600 uppercase tracking-wider">
+            <div className="shrink-0 grid grid-cols-7 border-b border-slate-200 bg-slate-100/80 text-center font-bold text-[11px] text-slate-600 uppercase tracking-wider">
               {WEEKDAYS.map((w, idx) => (
-                <div key={idx} className="py-2.5 border-r border-slate-200 last:border-r-0">
+                <div
+                  key={idx}
+                  className={`${
+                    fitViewport ? 'py-1.5' : 'py-2.5'
+                  } border-r border-slate-200 last:border-r-0`}
+                >
                   <span className="hidden sm:inline">{w.full}</span>
                   <span className="sm:hidden">{w.short}</span>
                 </div>
@@ -959,7 +937,11 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
             </div>
 
             {/* Square Days Grid */}
-            <div className="grid grid-cols-7 divide-y divide-slate-200 border-b border-slate-200">
+            <div
+              className={`grid grid-cols-7 divide-y divide-slate-200 border-b border-slate-200 ${
+                fitViewport ? `flex-1 min-h-0 ${gridRowsClass}` : ''
+              }`}
+            >
               {calendarDays.map((day, idx) => {
                 const {
                   items: daySchedule,
@@ -968,9 +950,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                   hasExtraActivity,
                 } = getDayData(day.weekdayKey, day.dateStr);
                 const totalChipsOnDay =
-                  daySchedule.length +
-                  (birthdaysOnDay.length > 0 ? 1 : 0) +
-                  (day.isLastDayOfMonth ? 1 : 0);
+                  daySchedule.length + (day.isLastDayOfMonth ? 1 : 0);
                 const hasMoreThanEight = totalChipsOnDay > 8;
 
                 const cellBgClass = hasClosure
@@ -996,13 +976,15 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                 return (
                   <div
                     key={idx}
-                    className={`h-[168px] p-1.5 border-r border-slate-200 last:border-r-0 flex flex-col transition group overflow-hidden ${cellBgClass}`}
+                    className={`${
+                      fitViewport ? 'h-[140px] lg:h-auto lg:min-h-0' : 'h-[168px]'
+                    } p-1.5 border-r border-slate-200 last:border-r-0 flex flex-col transition group overflow-hidden ${cellBgClass}`}
                   >
                     {/* Pinned Day Number Header */}
-                    <div className="shrink-0 flex items-center justify-between mb-1.5">
-                      <div className="flex items-center gap-1">
+                    <div className={`shrink-0 flex items-center justify-between gap-1 ${fitViewport ? 'mb-1' : 'mb-1.5'}`}>
+                      <div className="flex items-center gap-1 min-w-0 flex-1">
                         <span
-                          className={`inline-flex items-center justify-center text-xs font-bold rounded-full w-6 h-6 transition ${dayNumberBadgeClass}`}
+                          className={`inline-flex items-center justify-center text-xs font-bold rounded-full w-6 h-6 shrink-0 transition ${dayNumberBadgeClass}`}
                           title={
                             hasClosure
                               ? 'Dia de feriado / escola fechada / sem aula'
@@ -1013,9 +995,36 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                         >
                           {day.dayNumber}
                         </span>
+                        {birthdaysOnDay.length > 0 && (
+                          <>
+                            <span className="text-[11px] font-bold text-slate-400 shrink-0">-</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBirthdayModalData({
+                                  mode: 'day',
+                                  dateStr: day.dateStr,
+                                  title: `Aniversariantes do dia ${day.dayNumber}/${String(
+                                    day.date.getMonth() + 1
+                                  ).padStart(2, '0')}`,
+                                  entries: birthdaysOnDay,
+                                })
+                              }
+                              className="flex items-center gap-1 min-w-0 text-left px-1.5 py-0.5 rounded-md text-[9.5px] font-bold border border-fuchsia-300 bg-fuchsia-100/90 hover:bg-fuchsia-200 text-fuchsia-950 cursor-pointer transition"
+                              title={birthdaysOnDay.map((b) => `${b.name} (${b.category})`).join(', ')}
+                            >
+                              <Cake className="w-2.5 h-2.5 text-fuchsia-700 shrink-0" />
+                              <span className="truncate">
+                                {birthdaysOnDay.length === 1
+                                  ? `Aniv: ${birthdaysOnDay[0].name}`
+                                  : `${birthdaysOnDay.length} Aniv: ${birthdaysOnDay[0].name.split(' ')[0]}…`}
+                              </span>
+                            </button>
+                          </>
+                        )}
                         {hasMoreThanEight && (
                           <span
-                            className="px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-800 text-[9px] font-extrabold"
+                            className="px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-800 text-[9px] font-extrabold shrink-0"
                             title={`${daySchedule.length} itens neste dia — role para baixo dentro do dia`}
                           >
                             +{daySchedule.length - 8} ↓
@@ -1024,7 +1033,7 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                       </div>
 
                       {/* Quick Add Event or Closure on Hover */}
-                      <div className="opacity-0 group-hover:opacity-100 flex items-center gap-0.5 transition">
+                      <div className="hidden group-hover:flex items-center gap-0.5 shrink-0 transition">
                         <button
                           type="button"
                           onClick={() => {
@@ -1057,31 +1066,6 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
                     {/* Half-width 2-Column Scrollable Cards Container (fits 8 visible without scroll; scrolls downward on > 8) */}
                     <div className="flex-1 min-h-0 overflow-y-auto subtle-scrollbar pr-0.5">
                       <div className="grid grid-cols-2 gap-1 content-start">
-                        {birthdaysOnDay.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setBirthdayModalData({
-                                mode: 'day',
-                                dateStr: day.dateStr,
-                                title: `Aniversariantes do dia ${day.dayNumber}/${String(
-                                  day.date.getMonth() + 1
-                                ).padStart(2, '0')}`,
-                                entries: birthdaysOnDay,
-                              })
-                            }
-                            className="col-span-2 px-1.5 py-1 rounded-md text-[9.5px] font-bold border border-fuchsia-300 bg-fuchsia-100/90 hover:bg-fuchsia-200 text-fuchsia-950 flex items-center gap-1 cursor-pointer transition min-w-0 text-left"
-                            title={birthdaysOnDay.map((b) => `${b.name} (${b.category})`).join(', ')}
-                          >
-                            <Cake className="w-2.5 h-2.5 text-fuchsia-700 shrink-0" />
-                            <span className="truncate">
-                              {birthdaysOnDay.length === 1
-                                ? `Aniv: ${birthdaysOnDay[0].name}`
-                                : `${birthdaysOnDay.length} Aniversariantes do dia`}
-                            </span>
-                          </button>
-                        )}
-
                         {daySchedule.map((item) => {
                           const isClass = item.type === 'class';
                           const colorStyle = getColorStyles({
@@ -1168,7 +1152,11 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
 
       {/* VIEW MODE 2: LISTA (AGENDA COM DIAS, AULAS REALIZADAS VERDES, EXTRAS AMARELOS E SEM AULA VERMELHOS) */}
       {viewMode === 'lista' && (
-        <div className="p-5 space-y-6">
+        <div
+          className={`space-y-6 ${
+            fitViewport ? 'flex-1 min-h-0 overflow-y-auto subtle-scrollbar p-4' : 'p-5'
+          }`}
+        >
           {agendaList.length === 0 ? (
             <div className="py-12 text-center text-slate-400">
               <CalendarIcon className="w-10 h-10 mx-auto text-slate-300 mb-2" />
@@ -1349,8 +1337,47 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
         </div>
       )}
 
-      {/* FIM DO MÊS: LISTA COMPLETA DE TODOS OS ANIVERSARIANTES DO MÊS */}
-      <div className="border-t border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-3">
+      {/* COMPACT LEGEND FOOTER BELOW CALENDAR */}
+      <div className="shrink-0 bg-slate-50/80 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-600">
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-sky-200 border-2 border-sky-500 inline-block" />
+            Aulas comuns
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-200 border-2 border-emerald-600 inline-block" />
+            Aulas já realizadas
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-amber-200 border-2 border-amber-500 inline-block" />
+            Atividades extras
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-rose-600 inline-block" />
+            Feriado / Fechado / Cancelado
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() =>
+            setBirthdayModalData({
+              mode: 'month',
+              title: `Aniversariantes de ${monthTitle}`,
+              entries: monthBirthdays,
+            })
+          }
+          className="inline-flex items-center gap-1 text-fuchsia-700 hover:underline font-bold cursor-pointer whitespace-nowrap"
+          title="Abrir lista completa de aniversariantes do mês"
+        >
+          <Cake className="w-3.5 h-3.5 text-fuchsia-600" />
+          <span>Aniversariantes do mês ({monthBirthdays.length})</span>
+        </button>
+      </div>
+      </div>
+
+      {/* FIM DO MÊS: LISTA COMPLETA DE TODOS OS ANIVERSARIANTES DO MÊS (ABAIXO DO CALENDÁRIO) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-fuchsia-100 text-fuchsia-700 flex items-center justify-center shrink-0">
@@ -2054,6 +2081,6 @@ export function HorariosCalendarioView({ compact: _compact = false }: Props) {
           </div>
         </div>
       )}
-    </div>
+      </div>
   );
 }

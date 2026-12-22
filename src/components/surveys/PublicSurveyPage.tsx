@@ -5,6 +5,10 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Copy,
+  Download,
+  ExternalLink,
+  Gift,
   Lock,
   ShieldCheck,
   Star,
@@ -22,8 +26,10 @@ import {
 import { useSchoolStore } from '../../services/store';
 import { maskPhone } from '../../utils/masks';
 import {
+  computeLeadTemperatureFromScore,
   computeResponseScore,
   estimateSurveyMinutes,
+  SATISFACTION_SCALE_OPTIONS,
   SURVEY_AUDIENCE_LABELS,
   SURVEY_PRIVACY_LABELS,
 } from '../../utils/surveyEngine';
@@ -80,6 +86,8 @@ export const PublicSurveyPage: React.FC<PublicSurveyPageProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [createdLeadFlag, setCreatedLeadFlag] = useState(false);
+  const [leadTempResult, setLeadTempResult] = useState<'Quente' | 'Morno' | 'Frio' | null>(null);
+  const [copiedVoucher, setCopiedVoucher] = useState(false);
 
   // Hydrate survey from cloud endpoint (or local store fallback)
   useEffect(() => {
@@ -235,16 +243,17 @@ export const PublicSurveyPage: React.FC<PublicSurveyPageProps> = ({
 
   const handleSubmitSurvey = async () => {
     if (!survey) return;
+    const { computedScorePercent, npsScore } = computeResponseScore(survey, answers);
+    const computedTemp = computeLeadTemperatureFromScore(computedScorePercent);
     if (previewSurvey) {
       setCreatedLeadFlag(accessMode === 'novo_lead');
+      setLeadTempResult(accessMode === 'novo_lead' ? computedTemp : null);
       setStep('done');
       return;
     }
 
     setSubmitting(true);
     setSubmitError('');
-
-    const { computedScorePercent, npsScore } = computeResponseScore(survey, answers);
     const isNewLead = accessMode === 'novo_lead';
     const isAnonOpen = accessMode === 'anonimo';
     const respondentType: SurveyParticipantType = isAnonOpen
@@ -275,6 +284,7 @@ export const PublicSurveyPage: React.FC<PublicSurveyPageProps> = ({
       const json = await res.json().catch(() => ({}));
       if (res.ok && json?.status === 'success') {
         setCreatedLeadFlag(Boolean(json.leadId || isNewLead));
+        setLeadTempResult(isNewLead ? computedTemp : null);
         setStep('done');
         setSubmitting(false);
         return;
@@ -295,8 +305,19 @@ export const PublicSurveyPage: React.FC<PublicSurveyPageProps> = ({
       return;
     }
     setCreatedLeadFlag(Boolean(localRes.leadId));
+    setLeadTempResult(isNewLead ? computedTemp : null);
     setStep('done');
     setSubmitting(false);
+  };
+
+  const handleCopyVoucher = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedVoucher(true);
+      setTimeout(() => setCopiedVoucher(false), 2500);
+    } catch {
+      setCopiedVoucher(false);
+    }
   };
 
   const renderBrandHeader = () => (
@@ -442,6 +463,25 @@ export const PublicSurveyPage: React.FC<PublicSurveyPageProps> = ({
                 <p className="text-xs text-slate-600 leading-relaxed">{privacyMeta.description}</p>
               </div>
             </div>
+
+            {survey.reward?.enabled && survey.reward.title && (
+              <div className="flex items-start gap-3 bg-indigo-50/70 border border-indigo-200 rounded-xl p-4">
+                <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <Gift className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-700">
+                    Recompensa ao concluir
+                  </p>
+                  <p className="text-sm font-bold text-slate-900">{survey.reward.title}</p>
+                  {survey.reward.description && (
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      {survey.reward.description}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
               <button
@@ -647,7 +687,12 @@ export const PublicSurveyPage: React.FC<PublicSurveyPageProps> = ({
             </div>
 
             <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-9 space-y-6">
-              <div className="space-y-1.5">
+              <div className="space-y-2">
+                {currentQuestion.categoryTag && (
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200/80 text-[10px] font-bold uppercase tracking-wider text-indigo-700">
+                    {currentQuestion.categoryTag}
+                  </span>
+                )}
                 <h2 className="text-lg sm:text-2xl font-bold text-slate-900 leading-snug">
                   {currentQuestion.title}
                   {currentQuestion.required && (
@@ -850,6 +895,56 @@ export const PublicSurveyPage: React.FC<PublicSurveyPageProps> = ({
                 </div>
               )}
 
+              {/* Menu suspenso */}
+              {currentQuestion.type === 'menu_suspenso' && (
+                <div className="space-y-2">
+                  <select
+                    value={String(answers[currentQuestion.id] || '')}
+                    onChange={(e) => setAnswerValue(currentQuestion.id, e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-900 focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/15"
+                  >
+                    <option value="">Selecione uma opção...</option>
+                    {(currentQuestion.options || []).map((opt) => (
+                      <option key={opt.id} value={opt.label}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Escala de Satisfação (Péssimo a Excelente) */}
+              {currentQuestion.type === 'escala_satisfacao' && (
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                  {SATISFACTION_SCALE_OPTIONS.map((item) => {
+                    const selected = Number(answers[currentQuestion.id]) === item.value;
+                    const colorActive =
+                      item.value <= 2
+                        ? 'bg-rose-600 border-rose-600 text-white'
+                        : item.value === 3
+                        ? 'bg-amber-500 border-amber-500 text-white'
+                        : 'bg-emerald-600 border-emerald-600 text-white';
+                    return (
+                      <button
+                        key={item.value}
+                        type="button"
+                        onClick={() => setAnswerValue(currentQuestion.id, item.value)}
+                        className={`min-h-[56px] px-3 py-2.5 rounded-xl border text-center transition flex flex-col items-center justify-center gap-0.5 ${
+                          selected
+                            ? colorActive
+                            : 'bg-white border-slate-200 text-slate-800 hover:border-indigo-400 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="text-base font-bold tabular-nums leading-none">
+                          {item.value}
+                        </span>
+                        <span className="text-[11px] font-semibold">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               {/* Resposta curta */}
               {currentQuestion.type === 'resposta_curta' && (
                 <input
@@ -933,6 +1028,89 @@ export const PublicSurveyPage: React.FC<PublicSurveyPageProps> = ({
               </p>
             </div>
 
+            {survey.reward?.enabled && (
+              <div className="text-left bg-indigo-50/70 border border-indigo-200 rounded-2xl p-5 space-y-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                    <Gift className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-indigo-700">
+                      Recompensa Liberada
+                    </span>
+                    <h3 className="text-base font-bold text-slate-900">
+                      {survey.reward.title || 'Seu brinde exclusivo'}
+                    </h3>
+                    {survey.reward.description && (
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        {survey.reward.description}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {survey.reward.voucherCode && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-indigo-200 border-dashed rounded-xl px-4 py-3">
+                    <div>
+                      <span className="block text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
+                        Código do voucher
+                      </span>
+                      <span className="font-mono text-base font-bold text-indigo-900 tracking-wide">
+                        {survey.reward.voucherCode}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyVoucher(survey.reward!.voucherCode!)}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition"
+                    >
+                      {copiedVoucher ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Copiado</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copiar código</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {survey.reward.fileDataUrl && (
+                    <a
+                      href={survey.reward.fileDataUrl}
+                      download={survey.reward.fileName || 'brinde-escola.pdf'}
+                      className="flex-1 min-w-[160px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>
+                        {survey.reward.ctaLabel || 'Baixar arquivo / PDF'}
+                      </span>
+                    </a>
+                  )}
+                  {survey.reward.externalUrl && (
+                    <a
+                      href={survey.reward.externalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 min-w-[160px] px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>
+                        {survey.reward.fileDataUrl
+                          ? 'Abrir link do brinde'
+                          : survey.reward.ctaLabel || 'Resgatar brinde'}
+                      </span>
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+
             {survey.privacyMode === 'anonima_com_controle' && (
               <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3">
                 Sua participação foi confirmada separadamente — suas respostas foram salvas de forma anônima.
@@ -942,6 +1120,11 @@ export const PublicSurveyPage: React.FC<PublicSurveyPageProps> = ({
             {createdLeadFlag && (
               <p className="text-xs text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-xl p-3">
                 Recebemos seu contato! Nossa equipe comercial poderá falar com você pelo WhatsApp em breve.
+                {leadTempResult && (
+                  <span className="block mt-1 font-semibold">
+                    Perfil identificado: {leadTempResult === 'Quente' ? 'Prioridade imediata' : leadTempResult === 'Morno' ? 'Interesse em evolução' : 'Fase de pesquisa'}.
+                  </span>
+                )}
               </p>
             )}
 

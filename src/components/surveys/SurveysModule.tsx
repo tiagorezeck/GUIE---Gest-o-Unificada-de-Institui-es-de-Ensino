@@ -1,20 +1,40 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  AlignLeft,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   BarChart3,
   Check,
+  CheckCircle2,
+  CheckSquare,
+  ChevronDown,
+  ClipboardList,
+  Clock,
   Copy,
   Download,
   ExternalLink,
   Eye,
   FileSpreadsheet,
+  FileText,
+  Gift,
+  Hash,
+  ListChecks,
   Lock,
+  MessageSquare,
   Pencil,
+  Play,
   Plus,
   QrCode,
+  Search,
+  Sparkles,
+  Star,
+  ToggleLeft,
   Trash2,
+  TrendingUp,
+  Type,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -23,9 +43,14 @@ import { useSchoolStore } from '../../services/store';
 import {
   SurveyAudience,
   SurveyDefinition,
+  SurveyKind,
   SurveyPrivacyMode,
   SurveyQuestion,
+  SurveyQuestionImpact,
   SurveyQuestionType,
+  SurveyRewardConfig,
+  SurveyRewardType,
+  SurveyScope,
   SurveyScoreTarget,
   SurveyStatus,
 } from '../../types';
@@ -33,40 +58,87 @@ import {
   buildSurveyPublicUrl,
   computeSurveyScoreAggregates,
   computeSurveySummaryStats,
+  estimateSurveyMinutes,
+  getStudentEvaluationHistory,
   instantiateSurveyFromTemplate,
+  SATISFACTION_SCALE_OPTIONS,
   slugifySurveyTitle,
   SURVEY_AUDIENCE_LABELS,
+  SURVEY_IMPACT_LABELS,
   SURVEY_PRIVACY_LABELS,
+  SURVEY_QUESTION_TYPE_CATALOG,
   SURVEY_QUESTION_TYPE_LABELS,
   SURVEY_SCORE_TARGET_LABELS,
   SURVEY_TEMPLATES,
+  SurveyTemplatePreset,
 } from '../../utils/surveyEngine';
 import { PublicSurveyPage } from './PublicSurveyPage';
 
 type ModuleTab = 'lista' | 'construtor' | 'resultados' | 'comparativos';
+type ListFilter = 'todas' | 'pesquisas' | 'avaliacoes' | 'internas' | 'externas';
+type ResultsSubView = 'resumo' | 'respostas' | 'participantes' | 'historico_alunos';
 
 interface SurveysModuleProps {
   contextLabel?: string;
 }
 
+const DEFAULT_REWARD: SurveyRewardConfig = {
+  enabled: false,
+  type: 'voucher',
+  title: '',
+  description: '',
+  voucherCode: '',
+  ctaLabel: 'Resgatar brinde',
+};
+
+const REWARD_TYPE_LABELS: Record<SurveyRewardType, string> = {
+  voucher: 'Voucher / Cupom',
+  pdf: 'PDF / E-book / Material',
+  link: 'Link / Aula bônus',
+  brinde: 'Brinde presencial',
+};
+
+const QUESTION_ICON_MAP: Record<SurveyQuestionType, React.FC<{ className?: string }>> = {
+  multipla_escolha: CheckSquare,
+  selecao_multipla: ListChecks,
+  nps: Hash,
+  estrelas: Star,
+  sim_nao: ToggleLeft,
+  resposta_curta: Type,
+  resposta_longa: AlignLeft,
+  menu_suspenso: ChevronDown,
+  escala_satisfacao: Sparkles,
+  escala_likert: MessageSquare,
+};
+
 function createBlankDraft(): Omit<SurveyDefinition, 'id' | 'createdAt' | 'updatedAt'> {
   const stamp = Date.now().toString(36);
+  const currentYear = new Date().getFullYear();
   return {
     slug: `pesquisa-${stamp.slice(-5)}`,
     title: '',
     subtitle: '',
-    description: 'Responda em poucos minutos. Sua opinião é fundamental para melhorarmos nossa escola.',
+    description:
+      'Responda em poucos minutos. Sua opinião é fundamental para melhorarmos nossa escola.',
     thankYouMessage: 'Obrigado por participar! Sua resposta foi registrada com sucesso.',
     status: 'rascunho',
-    audience: 'alunos',
-    privacyMode: 'nominal',
-    allowNewLeads: false,
+    kind: 'pesquisa',
+    scope: 'externa',
+    evaluationYear: currentYear,
+    tagLabel: 'PESQUISA',
+    estimatedMinutes: 2,
+    audience: 'geral_leads',
+    privacyMode: 'geral_aberto',
+    allowNewLeads: true,
     scoreTarget: 'escola_geral',
     weightForAggregate: 1,
+    reward: { ...DEFAULT_REWARD },
     questions: [
       {
         id: `q-${stamp}-1`,
         title: 'Em uma escala de 0 a 10, o quanto você recomendaria nossa escola?',
+        categoryTag: 'LEALDADE NPS',
+        impact: 'satisfacao_nps',
         type: 'nps',
         required: true,
         weight: 2,
@@ -74,13 +146,17 @@ function createBlankDraft(): Omit<SurveyDefinition, 'id' | 'createdAt' | 'update
       {
         id: `q-${stamp}-2`,
         title: 'Como você avalia sua experiência geral?',
-        type: 'estrelas',
+        categoryTag: 'EXPERIÊNCIA',
+        impact: 'satisfacao_nps',
+        type: 'escala_satisfacao',
         required: true,
         weight: 1.5,
       },
       {
         id: `q-${stamp}-3`,
         title: 'O que podemos melhorar?',
+        categoryTag: 'FEEDBACK',
+        impact: 'nenhum',
         type: 'resposta_longa',
         required: false,
       },
@@ -88,28 +164,80 @@ function createBlankDraft(): Omit<SurveyDefinition, 'id' | 'createdAt' | 'update
   };
 }
 
+function makeNewQuestion(type: SurveyQuestionType): SurveyQuestion {
+  const stamp = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const needsOptions =
+    type === 'multipla_escolha' || type === 'selecao_multipla' || type === 'menu_suspenso';
+  return {
+    id: `q-${stamp}`,
+    title: '',
+    categoryTag: '',
+    impact:
+      type === 'nps' || type === 'escala_satisfacao' || type === 'estrelas'
+        ? 'satisfacao_nps'
+        : 'nenhum',
+    type,
+    required: type !== 'resposta_longa',
+    weight: 1,
+    options: needsOptions
+      ? [
+          { id: `opt-${stamp}-1`, label: 'Opção 1', score: type === 'selecao_multipla' ? undefined : 10 },
+          { id: `opt-${stamp}-2`, label: 'Opção 2', score: type === 'selecao_multipla' ? undefined : 6 },
+          { id: `opt-${stamp}-3`, label: 'Opção 3', score: type === 'selecao_multipla' ? undefined : 2 },
+        ]
+      : undefined,
+  };
+}
+
+function formatAnswerCsvValue(val: unknown): string {
+  if (val === undefined || val === null) return '';
+  if (Array.isArray(val)) return val.join('; ');
+  return String(val);
+}
+
+function escapeCsvCell(raw: string): string {
+  const cleaned = raw.replace(/\r?\n/g, ' ');
+  if (/[",;]/.test(cleaned)) {
+    return `"${cleaned.replace(/"/g, '""')}"`;
+  }
+  return cleaned;
+}
+
 export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) => {
   const store = useSchoolStore();
   const surveys = store.surveys || [];
   const participations = store.surveyParticipations || [];
   const responses = store.surveyResponses || [];
+  const students = store.students || [];
+  const currentYear = new Date().getFullYear();
 
   const [activeTab, setActiveTab] = useState<ModuleTab>('lista');
+  const [showAllTemplates, setShowAllTemplates] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [listFilter, setListFilter] = useState<ListFilter>('todas');
+
   const [editingSurveyId, setEditingSurveyId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Omit<SurveyDefinition, 'id' | 'createdAt' | 'updatedAt'>>(
     () => createBlankDraft()
   );
   const [slugTouched, setSlugTouched] = useState(false);
+  const [showConfigPanel, setShowConfigPanel] = useState(true);
+  const [showRewardPanel, setShowRewardPanel] = useState(false);
 
   const [selectedResultSurveyId, setSelectedResultSurveyId] = useState<string>('');
-  const [resultsSubView, setResultsSubView] = useState<'resumo' | 'respostas' | 'participantes'>(
-    'resumo'
-  );
+  const [resultsSubView, setResultsSubView] = useState<ResultsSubView>('resumo');
+  const [historyYearFilter, setHistoryYearFilter] = useState<string>(String(currentYear));
+  const [historySearch, setHistorySearch] = useState('');
+
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [previewSurvey, setPreviewSurvey] = useState<SurveyDefinition | null>(null);
-  const [qrModal, setQrModal] = useState<{ survey: SurveyDefinition; dataUrl: string; url: string } | null>(
-    null
-  );
+  const [qrModal, setQrModal] = useState<{
+    survey: SurveyDefinition;
+    dataUrl: string;
+    url: string;
+  } | null>(null);
+
+  const rewardFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const teachersList = useMemo(() => {
     const map = new Map<string, string>();
@@ -136,6 +264,59 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
     () => computeSurveyScoreAggregates(surveys, responses),
     [surveys, responses]
   );
+
+  // Average completion rate across all submitted responses
+  const avgCompletionRate = useMemo(() => {
+    if (responses.length === 0 || surveys.length === 0) return 0;
+    const surveyMap = new Map(surveys.map((s) => [s.id, s]));
+    let sumPct = 0;
+    let count = 0;
+    for (const r of responses) {
+      const s = surveyMap.get(r.surveyId);
+      if (!s || !s.questions || s.questions.length === 0) continue;
+      const answered = s.questions.filter((q) => {
+        const v = r.answers[q.id];
+        if (v === undefined || v === null) return false;
+        if (Array.isArray(v)) return v.length > 0;
+        if (typeof v === 'number') return true;
+        return String(v).trim().length > 0;
+      }).length;
+      sumPct += (answered / s.questions.length) * 100;
+      count += 1;
+    }
+    return count > 0 ? Math.round((sumPct / count) * 10) / 10 : 0;
+  }, [responses, surveys]);
+
+  const activeSurveysCount = useMemo(
+    () => surveys.filter((s) => s.status === 'ativa').length,
+    [surveys]
+  );
+
+  const filteredSurveys = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return surveys.filter((s) => {
+      const kind: SurveyKind =
+        s.kind || (s.scoreTarget === 'pesquisa_mercado' ? 'pesquisa' : 'avaliacao');
+      const scope: SurveyScope =
+        s.scope || (s.privacyMode === 'geral_aberto' ? 'externa' : 'interna');
+
+      if (listFilter === 'pesquisas' && kind !== 'pesquisa') return false;
+      if (listFilter === 'avaliacoes' && kind !== 'avaliacao') return false;
+      if (listFilter === 'internas' && scope !== 'interna') return false;
+      if (listFilter === 'externas' && scope !== 'externa') return false;
+
+      if (!q) return true;
+      return (
+        s.title.toLowerCase().includes(q) ||
+        (s.description || '').toLowerCase().includes(q) ||
+        (s.tagLabel || '').toLowerCase().includes(q) ||
+        (s.targetEntityName || '').toLowerCase().includes(q) ||
+        s.slug.toLowerCase().includes(q)
+      );
+    });
+  }, [surveys, searchQuery, listFilter]);
+
+  const visibleTemplates = showAllTemplates ? SURVEY_TEMPLATES : SURVEY_TEMPLATES.slice(0, 4);
 
   const activeResultSurvey =
     surveys.find((s) => s.id === selectedResultSurveyId) || surveys[0] || null;
@@ -164,11 +345,85 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
     [activeResultSurvey, participations]
   );
 
+  // Student evaluation history by year
+  const availableEvalYears = useMemo(() => {
+    const years = new Set<number>([currentYear]);
+    surveys.forEach((s) => {
+      if (s.evaluationYear) years.add(s.evaluationYear);
+    });
+    participations.forEach((p) => {
+      if (p.evaluationYear) years.add(p.evaluationYear);
+      else if (p.respondedAt) years.add(new Date(p.respondedAt).getFullYear());
+    });
+    responses.forEach((r) => {
+      if (r.evaluationYear) years.add(r.evaluationYear);
+      else if (r.submittedAt) years.add(new Date(r.submittedAt).getFullYear());
+    });
+    return Array.from(years).sort((a, b) => b - a);
+  }, [surveys, participations, responses, currentYear]);
+
+  const studentHistoryRows = useMemo(() => {
+    const activeStudents = students.filter((s) => s.status !== 'Cancelado');
+    const q = historySearch.trim().toLowerCase();
+    const yearNum = historyYearFilter === 'todos' ? null : Number(historyYearFilter);
+
+    return activeStudents
+      .filter((s) => {
+        if (!q) return true;
+        return (
+          s.name.toLowerCase().includes(q) ||
+          (s.className || '').toLowerCase().includes(q) ||
+          (s.enrollmentNumber || '').toLowerCase().includes(q)
+        );
+      })
+      .map((student) => {
+        const hist = getStudentEvaluationHistory(student, surveys, participations, responses);
+        const filteredItems = yearNum
+          ? hist.items.filter((i) => i.year === yearNum)
+          : hist.items;
+        return {
+          student,
+          history: hist,
+          filteredItems,
+          evaluated: filteredItems.length > 0,
+        };
+      })
+      .sort((a, b) => Number(b.evaluated) - Number(a.evaluated) || a.student.name.localeCompare(b.student.name));
+  }, [students, surveys, participations, responses, historyYearFilter, historySearch]);
+
+  const evaluatedCount = studentHistoryRows.filter((r) => r.evaluated).length;
+
   const openNewBuilder = () => {
     setEditingSurveyId(null);
     setDraft(createBlankDraft());
     setSlugTouched(false);
+    setShowConfigPanel(true);
+    setShowRewardPanel(false);
     setActiveTab('construtor');
+  };
+
+  const openFromTemplate = (tpl: SurveyTemplatePreset) => {
+    const instantiated = instantiateSurveyFromTemplate(tpl, {
+      createdById: store.currentUser?.id,
+      createdByName: store.currentUser?.name,
+    });
+    setEditingSurveyId(null);
+    setDraft(instantiated);
+    setSlugTouched(false);
+    setShowConfigPanel(false);
+    setShowRewardPanel(false);
+    setActiveTab('construtor');
+    toast.success(`Modelo "${tpl.name}" carregado no construtor!`);
+  };
+
+  const handleTestTemplate = (tpl: SurveyTemplatePreset) => {
+    const instantiated = instantiateSurveyFromTemplate(tpl);
+    setPreviewSurvey({
+      ...instantiated,
+      id: `preview-${tpl.id}`,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
   };
 
   const openEditBuilder = (survey: SurveyDefinition) => {
@@ -181,6 +436,12 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
       welcomeMessage: survey.welcomeMessage || '',
       thankYouMessage: survey.thankYouMessage || '',
       status: survey.status,
+      kind: survey.kind || (survey.scoreTarget === 'pesquisa_mercado' ? 'pesquisa' : 'avaliacao'),
+      scope: survey.scope || (survey.privacyMode === 'geral_aberto' ? 'externa' : 'interna'),
+      evaluationYear: survey.evaluationYear || currentYear,
+      tagLabel: survey.tagLabel || '',
+      estimatedMinutes: survey.estimatedMinutes || estimateSurveyMinutes(survey.questions),
+      templateOriginId: survey.templateOriginId,
       audience: survey.audience,
       privacyMode: survey.privacyMode,
       allowNewLeads: survey.allowNewLeads,
@@ -188,18 +449,40 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
       targetEntityId: survey.targetEntityId,
       targetEntityName: survey.targetEntityName,
       weightForAggregate: survey.weightForAggregate || 1,
+      reward: survey.reward ? { ...DEFAULT_REWARD, ...survey.reward } : { ...DEFAULT_REWARD },
       questions: survey.questions.map((q) => ({
         ...q,
         options: q.options?.map((o) => ({ ...o })),
       })),
     });
     setSlugTouched(true);
+    setShowConfigPanel(true);
+    setShowRewardPanel(Boolean(survey.reward?.enabled));
     setActiveTab('construtor');
+  };
+
+  const handleDuplicateSurvey = (survey: SurveyDefinition) => {
+    const stamp = Date.now().toString(36).slice(-4);
+    const cloned = store.addSurvey({
+      ...survey,
+      title: `${survey.title} (Cópia)`,
+      slug: `${slugifySurveyTitle(survey.title)}-${stamp}`,
+      status: 'rascunho',
+      questions: survey.questions.map((q, idx) => ({
+        ...q,
+        id: `q-${stamp}-${idx + 1}`,
+        options: q.options?.map((o, oIdx) => ({ ...o, id: `opt-${stamp}-${idx + 1}-${oIdx + 1}` })),
+      })),
+      createdById: store.currentUser?.id,
+      createdByName: store.currentUser?.name,
+    });
+    toast.success(`"${cloned.title}" criada como rascunho.`);
   };
 
   const handleSaveSurvey = (publishStatus?: SurveyStatus) => {
     const cleanTitle = draft.title.trim();
     if (!cleanTitle) {
+      setShowConfigPanel(true);
       toast.warning('Informe o título da pesquisa ou avaliação.');
       return;
     }
@@ -208,10 +491,12 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
       return;
     }
     const cleanSlug = slugifySurveyTitle(draft.slug || cleanTitle);
+    const estMin = estimateSurveyMinutes(draft.questions);
     const nextPayload = {
       ...draft,
       title: cleanTitle,
       slug: cleanSlug,
+      estimatedMinutes: estMin,
       status: publishStatus || draft.status,
       allowNewLeads: draft.privacyMode === 'geral_aberto' ? true : draft.allowNewLeads,
       createdById: store.currentUser?.id,
@@ -256,99 +541,186 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
 
   const handleDownloadQr = () => {
     if (!qrModal) return;
-    const a = document.createElement('a');
-    a.href = qrModal.dataUrl;
-    a.download = `qrcode-pesquisa-${qrModal.survey.slug}.png`;
-    a.click();
+    const link = document.createElement('a');
+    link.href = qrModal.dataUrl;
+    link.download = `qrcode-${qrModal.survey.slug}.png`;
+    link.click();
   };
 
   const handleExportCsv = (survey: SurveyDefinition) => {
-    const list = responses.filter((r) => r.surveyId === survey.id);
-    if (list.length === 0) {
-      toast.warning('Não há respostas para exportar.');
+    const sResponses = responses.filter((r) => r.surveyId === survey.id);
+    if (sResponses.length === 0) {
+      toast.info('Não há respostas ainda para exportar.');
       return;
     }
     const headers = [
       'Data',
-      'Identificação',
-      'WhatsApp',
+      'Ano',
       'Tipo',
+      'Nome',
+      'WhatsApp',
+      'Temperatura Lead',
+      'Brinde Liberado',
       'Nota (%)',
       'NPS',
-      ...survey.questions.map((q) => q.title),
+      ...survey.questions.map((q, i) => `P${i + 1}: ${q.title}`),
     ];
-    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = list.map((r) => [
+    const rows = sResponses.map((r) => [
       new Date(r.submittedAt).toLocaleString('pt-BR'),
-      r.anonymous ? 'Anônimo' : r.respondentName || 'Visitante',
-      r.anonymous ? '—' : r.respondentPhone || '',
-      r.respondentType,
-      r.computedScorePercent ?? '',
-      r.npsScore ?? '',
-      ...survey.questions.map((q) => {
-        const val = r.answers[q.id];
-        return Array.isArray(val) ? val.join(' | ') : val ?? '';
-      }),
+      String(r.evaluationYear || survey.evaluationYear || ''),
+      r.anonymous ? 'Anônima' : r.respondentType,
+      r.anonymous ? '(Anônima)' : r.respondentName || '',
+      r.anonymous ? '' : r.respondentPhone || '',
+      r.leadTemperature || '',
+      r.rewardDelivered ? 'Sim' : 'Não',
+      typeof r.computedScorePercent === 'number' ? String(r.computedScorePercent) : '',
+      typeof r.npsScore === 'number' ? String(r.npsScore) : '',
+      ...survey.questions.map((q) => formatAnswerCsvValue(r.answers[q.id])),
     ]);
-    const csv =
-      '\uFEFF' + [headers.map(esc).join(';'), ...rows.map((r) => r.map(esc).join(';'))].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const csv = [headers, ...rows]
+      .map((line) => line.map((c) => escapeCsvCell(c)).join(';'))
+      .join('\n');
+    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `respostas-${survey.slug}.csv`;
+    a.download = `resultados-${survey.slug}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    toast.success('CSV exportado!');
+    toast.success('Planilha CSV exportada!');
   };
 
-  // Question builder helpers
+  // Builder question handlers
   const addQuestion = (type: SurveyQuestionType) => {
-    const qId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-    const needsOptions = type === 'multipla_escolha' || type === 'selecao_multipla';
-    const nextQ: SurveyQuestion = {
-      id: qId,
-      title: 'Nova pergunta',
-      type,
-      required: true,
-      weight: type === 'resposta_curta' || type === 'resposta_longa' ? undefined : 1,
-      likertMinLabel: type === 'escala_likert' ? 'Discordo totalmente' : undefined,
-      likertMaxLabel: type === 'escala_likert' ? 'Concordo totalmente' : undefined,
-      options: needsOptions
-        ? [
-            { id: `opt-${Date.now()}-1`, label: 'Opção 1' },
-            { id: `opt-${Date.now()}-2`, label: 'Opção 2' },
-          ]
-        : undefined,
-    };
-    setDraft((d) => ({ ...d, questions: [...d.questions, nextQ] }));
-  };
-
-  const updateQuestion = (qId: string, patch: Partial<SurveyQuestion>) => {
-    setDraft((d) => ({
-      ...d,
-      questions: d.questions.map((q) => (q.id === qId ? { ...q, ...patch } : q)),
+    const created = makeNewQuestion(type);
+    setDraft((prev) => ({
+      ...prev,
+      questions: [...prev.questions, created],
     }));
   };
 
-  const moveQuestion = (idx: number, delta: -1 | 1) => {
-    const target = idx + delta;
-    if (target < 0 || target >= draft.questions.length) return;
-    setDraft((d) => {
-      const next = [...d.questions];
+  const updateQuestion = (qId: string, patch: Partial<SurveyQuestion>) => {
+    setDraft((prev) => ({
+      ...prev,
+      questions: prev.questions.map((q) => (q.id === qId ? { ...q, ...patch } : q)),
+    }));
+  };
+
+  const duplicateQuestion = (qId: string) => {
+    const stamp = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    setDraft((prev) => {
+      const idx = prev.questions.findIndex((q) => q.id === qId);
+      if (idx === -1) return prev;
+      const orig = prev.questions[idx];
+      const copy: SurveyQuestion = {
+        ...orig,
+        id: `q-${stamp}`,
+        options: orig.options?.map((o, oIdx) => ({ ...o, id: `opt-${stamp}-${oIdx + 1}` })),
+      };
+      const next = [...prev.questions];
+      next.splice(idx + 1, 0, copy);
+      return { ...prev, questions: next };
+    });
+  };
+
+  const moveQuestion = (idx: number, dir: -1 | 1) => {
+    setDraft((prev) => {
+      const target = idx + dir;
+      if (target < 0 || target >= prev.questions.length) return prev;
+      const next = [...prev.questions];
       const [item] = next.splice(idx, 1);
       next.splice(target, 0, item);
-      return { ...d, questions: next };
+      return { ...prev, questions: next };
     });
   };
 
   const removeQuestion = (qId: string) => {
-    setDraft((d) => ({ ...d, questions: d.questions.filter((q) => q.id !== qId) }));
+    setDraft((prev) => ({
+      ...prev,
+      questions: prev.questions.filter((q) => q.id !== qId),
+    }));
+  };
+
+  const addOption = (qId: string) => {
+    const stamp = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`;
+    setDraft((prev) => ({
+      ...prev,
+      questions: prev.questions.map((q) => {
+        if (q.id !== qId) return q;
+        const opts = q.options || [];
+        return {
+          ...q,
+          options: [...opts, { id: `opt-${stamp}`, label: `Opção ${opts.length + 1}` }],
+        };
+      }),
+    }));
+  };
+
+  const updateOption = (
+    qId: string,
+    optId: string,
+    patch: { label?: string; score?: number | undefined }
+  ) => {
+    setDraft((prev) => ({
+      ...prev,
+      questions: prev.questions.map((q) => {
+        if (q.id !== qId) return q;
+        return {
+          ...q,
+          options: (q.options || []).map((o) => (o.id === optId ? { ...o, ...patch } : o)),
+        };
+      }),
+    }));
+  };
+
+  const removeOption = (qId: string, optId: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      questions: prev.questions.map((q) => {
+        if (q.id !== qId) return q;
+        return { ...q, options: (q.options || []).filter((o) => o.id !== optId) };
+      }),
+    }));
+  };
+
+  const handleRewardFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast.error('O arquivo deve ter no máximo 2 MB. Para arquivos maiores, use um link externo.');
+      e.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      setDraft((prev) => ({
+        ...prev,
+        reward: {
+          ...DEFAULT_REWARD,
+          ...prev.reward,
+          enabled: true,
+          type: 'pdf',
+          fileName: file.name,
+          fileDataUrl: dataUrl,
+        },
+      }));
+      toast.success(`Arquivo "${file.name}" anexado como recompensa!`);
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const updateReward = (patch: Partial<SurveyRewardConfig>) => {
+    setDraft((prev) => ({
+      ...prev,
+      reward: { ...DEFAULT_REWARD, ...prev.reward, ...patch },
+    }));
   };
 
   if (previewSurvey) {
     return (
-      <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-50">
+      <div className="fixed inset-0 z-50 bg-slate-50 overflow-y-auto">
         <PublicSurveyPage
           slug={previewSurvey.slug}
           previewSurvey={previewSurvey}
@@ -358,774 +730,481 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
     );
   }
 
+  const rewardCfg = draft.reward || DEFAULT_REWARD;
+
   return (
-    <div className="space-y-4">
-      {/* Unified Header + Segmented Navigation */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base sm:text-lg font-bold text-slate-900">
-            Pesquisas & Avaliações
-          </h2>
-          <p className="text-xs text-slate-500">
-            {contextLabel ? `${contextLabel} · ` : ''}
-            {surveys.length} pesquisa(s) · {responses.length} resposta(s)
-            {aggregate.schoolAverageScore10 !== null &&
-              ` · Média escola: ${aggregate.schoolAverageScore10.toFixed(1)}/10`}
+    <div className="space-y-6">
+      {/* Top Header (Matches Image 1 cleanly with GUIE Indigo Palette) */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-indigo-600">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{contextLabel ? `${contextLabel} · ` : ''}Pesquisas & Avaliações Interativas</span>
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+            {activeTab === 'construtor'
+              ? editingSurveyId
+                ? 'Editar Pesquisa / Avaliação'
+                : 'Nova Pesquisa / Avaliação'
+              : activeTab === 'resultados'
+              ? 'Resultados & Histórico'
+              : activeTab === 'comparativos'
+              ? 'Comparativos & Desempenho'
+              : 'Pesquisas & Questionários'}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 max-w-2xl">
+            {activeTab === 'construtor'
+              ? 'Monte perguntas interativas, defina o impacto no sistema e anexe um brinde, voucher ou PDF de recompensa.'
+              : 'Questionários e avaliações interativas para qualificar leads, medir satisfação e acompanhar o histórico anual dos alunos.'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 overflow-x-auto">
-            {(
-              [
-                { id: 'lista', label: 'Pesquisas & Links' },
-                { id: 'construtor', label: editingSurveyId ? 'Editar' : 'Criar Nova' },
-                { id: 'resultados', label: 'Resultados' },
-                { id: 'comparativos', label: 'Comparativos & Desempenho' },
-              ] as const
-            ).map((tab) => (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {activeTab === 'lista' ? (
+            <>
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition ${
-                  activeTab === tab.id
-                    ? 'bg-white text-slate-900 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                onClick={() => setActiveTab('comparativos')}
+                className="px-4 py-2.5 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 transition"
               >
-                {tab.label}
+                <BarChart3 className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Comparativos</span>
               </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={openNewBuilder}
-            className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Nova Pesquisa</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setResultsSubView('historico_alunos');
+                  setActiveTab('resultados');
+                }}
+                className="px-4 py-2.5 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 transition"
+              >
+                <Users className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Histórico Alunos</span>
+              </button>
+              <button
+                type="button"
+                onClick={openNewBuilder}
+                className="px-5 py-2.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold uppercase tracking-wide inline-flex items-center gap-1.5 shadow-sm transition"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Criar Pesquisa</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setActiveTab('lista')}
+              className="px-4 py-2 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 transition"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Voltar ao painel</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* TAB 1: LISTA & LINKS */}
+      {/* ========================================================= */}
+      {/* VIEW 1: LISTA (Matches Image 1)                            */}
+      {/* ========================================================= */}
       {activeTab === 'lista' && (
-        <div className="space-y-3">
-          {surveys.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-8 space-y-5">
-              <div className="text-center max-w-lg mx-auto space-y-2">
-                <h3 className="text-base font-bold text-slate-900">
-                  Crie sua primeira pesquisa ou avaliação
-                </h3>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Gere links públicos e QR Codes para alunos, responsáveis, equipe ou visitantes externos. Você escolhe se a resposta é identificada, anônima com controle de participação ou aberta para captar novos leads.
-                </p>
+        <div className="space-y-6">
+          {/* MODELOS PRONTOS RECOMENDADOS */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Modelos Prontos Recomendados</span>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {SURVEY_TEMPLATES.map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() => {
-                      setEditingSurveyId(null);
-                      setDraft(
-                        instantiateSurveyFromTemplate(tpl, {
-                          createdById: store.currentUser?.id,
-                          createdByName: store.currentUser?.name,
-                        })
-                      );
-                      setSlugTouched(false);
-                      setActiveTab('construtor');
-                    }}
-                    className="text-left p-4 rounded-xl border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/30 transition space-y-1.5"
-                  >
-                    <p className="text-xs font-bold text-slate-900">{tpl.name}</p>
-                    <p className="text-[11px] text-slate-500">
-                      {SURVEY_PRIVACY_LABELS[tpl.privacyMode].short} ·{' '}
-                      {SURVEY_SCORE_TARGET_LABELS[tpl.scoreTarget]}
-                    </p>
-                    <p className="text-[11px] text-indigo-600 font-semibold pt-1">
-                      Usar modelo →
-                    </p>
-                  </button>
-                ))}
-              </div>
+              {SURVEY_TEMPLATES.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllTemplates((v) => !v)}
+                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                >
+                  {showAllTemplates
+                    ? 'Mostrar menos'
+                    : `Ver todos os ${SURVEY_TEMPLATES.length} modelos`}
+                </button>
+              )}
             </div>
-          ) : (
-            <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
-              {surveys.map((survey) => {
-                const stats = computeSurveySummaryStats(survey, responses);
-                const partCount = participations.filter((p) => p.surveyId === survey.id).length;
-                const statusColor =
-                  survey.status === 'ativa'
-                    ? 'text-emerald-700'
-                    : survey.status === 'encerrada'
-                    ? 'text-slate-500'
-                    : 'text-amber-700';
 
-                return (
-                  <div
-                    key={survey.id}
-                    className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
-                        <span className={`font-semibold ${statusColor}`}>
-                          {survey.status === 'ativa'
-                            ? 'Ativa'
-                            : survey.status === 'encerrada'
-                            ? 'Encerrada'
-                            : 'Rascunho'}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{SURVEY_PRIVACY_LABELS[survey.privacyMode].short}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {SURVEY_SCORE_TARGET_LABELS[survey.scoreTarget]}
-                          {survey.targetEntityName ? `: ${survey.targetEntityName}` : ''}
-                        </span>
-                      </div>
-                      <h3 className="text-sm font-bold text-slate-900 truncate">
-                        {survey.title}
-                      </h3>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500 tabular-nums">
-                        <span>{survey.questions.length} perguntas</span>
-                        <span>{stats.totalResponses} resposta(s)</span>
-                        {survey.privacyMode === 'anonima_com_controle' && (
-                          <span>{partCount} participante(s) confirmado(s)</span>
-                        )}
-                        {stats.averageScore10 !== null && (
-                          <span className="font-semibold text-slate-800">
-                            Nota: {stats.averageScore10.toFixed(1)}/10
-                          </span>
-                        )}
-                        {stats.nps !== null && (
-                          <span className="font-semibold text-indigo-700">
-                            NPS: {stats.nps}
-                          </span>
-                        )}
-                      </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+              {visibleTemplates.map((tpl) => (
+                <div
+                  key={tpl.id}
+                  className="bg-white border border-slate-200/90 rounded-2xl p-5 flex flex-col justify-between gap-4 hover:border-indigo-300 transition"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold uppercase tracking-wide truncate">
+                        {tpl.badge}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 font-medium shrink-0 tabular-nums">
+                        <Clock className="w-3 h-3" />
+                        ~{tpl.estimatedMinutes} min
+                      </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      <select
-                        value={survey.status}
-                        onChange={(e) =>
-                          store.updateSurvey(survey.id, {
-                            status: e.target.value as SurveyStatus,
-                          })
-                        }
-                        aria-label={`Status de ${survey.title}`}
-                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-semibold text-slate-700"
-                      >
-                        <option value="rascunho">Rascunho</option>
-                        <option value="ativa">Ativa</option>
-                        <option value="encerrada">Encerrada</option>
-                      </select>
-
-                      <button
-                        type="button"
-                        onClick={() => handleCopyLink(survey)}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1"
-                        title="Copiar link público"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Copiar link</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleOpenQr(survey)}
-                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600"
-                        title="Gerar QR Code"
-                      >
-                        <QrCode className="w-3.5 h-3.5" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setPreviewSurvey(survey)}
-                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600"
-                        title="Abrir prévia da landing page"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedResultSurveyId(survey.id);
-                          setActiveTab('resultados');
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center gap-1"
-                      >
-                        <BarChart3 className="w-3.5 h-3.5" />
-                        <span>Resultados</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => openEditBuilder(survey)}
-                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600"
-                        title="Editar pesquisa"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-
-                      {confirmDeleteId === survey.id ? (
-                        <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1 text-[11px]">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              store.deleteSurvey(survey.id);
-                              setConfirmDeleteId(null);
-                              toast.success('Pesquisa excluída.');
-                            }}
-                            className="font-bold text-rose-700"
-                          >
-                            Confirmar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="text-slate-600 ml-1"
-                          >
-                            Não
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(survey.id)}
-                          className="p-1.5 rounded-lg border border-slate-200 bg-white hover:border-rose-200 hover:text-rose-600 text-slate-500"
-                          title="Excluir pesquisa"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                    <div className="space-y-1">
+                      <h3 className="text-sm font-bold text-slate-900 leading-snug line-clamp-2">
+                        {tpl.name}
+                      </h3>
+                      <p className="text-xs text-slate-500 leading-relaxed line-clamp-2">
+                        {tpl.description}
+                      </p>
                     </div>
                   </div>
-                );
-              })}
+
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleTestTemplate(tpl)}
+                      className="h-9 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Testar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openFromTemplate(tpl)}
+                      className="h-9 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold inline-flex items-center justify-center gap-1 transition"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Usar</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
-          )}
+          </section>
+
+          {/* 3 KPI SUMMARY CARDS (Watermark icons matching Image 1) */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="relative overflow-hidden bg-white border border-slate-200/90 rounded-2xl p-6">
+              <ClipboardList className="w-4 h-4 text-slate-400 mb-3" />
+              <div className="text-3xl font-bold text-slate-900 tabular-nums leading-none">
+                {responses.length}
+              </div>
+              <p className="mt-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Total de Respostas
+              </p>
+              <ClipboardList className="absolute -right-2 -bottom-3 w-20 h-20 text-slate-100 pointer-events-none" />
+            </div>
+
+            <div className="relative overflow-hidden bg-white border border-slate-200/90 rounded-2xl p-6">
+              <Play className="w-4 h-4 text-indigo-500 mb-3" />
+              <div className="text-3xl font-bold text-slate-900 tabular-nums leading-none">
+                {activeSurveysCount}
+              </div>
+              <p className="mt-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Pesquisas Ativas
+              </p>
+              <Play className="absolute -right-2 -bottom-3 w-20 h-20 text-slate-100 pointer-events-none" />
+            </div>
+
+            <div className="relative overflow-hidden bg-white border border-slate-200/90 rounded-2xl p-6">
+              <TrendingUp className="w-4 h-4 text-emerald-500 mb-3" />
+              <div className="text-3xl font-bold text-slate-900 tabular-nums leading-none">
+                {avgCompletionRate.toFixed(1)}%
+              </div>
+              <p className="mt-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Taxa de Conclusão Média
+              </p>
+              <TrendingUp className="absolute -right-2 -bottom-3 w-20 h-20 text-slate-100 pointer-events-none" />
+            </div>
+          </div>
+
+          {/* SEARCHABLE TABLE PANEL (Matches Image 1) */}
+          <div className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5 flex-1">
+                <div className="relative w-full sm:w-72">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Buscar pesquisa..."
+                    className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="inline-flex flex-wrap items-center gap-1 bg-slate-100/90 p-1 rounded-xl">
+                  {(
+                    [
+                      { id: 'todas', label: 'Todas' },
+                      { id: 'pesquisas', label: 'Pesquisas' },
+                      { id: 'avaliacoes', label: 'Avaliações' },
+                      { id: 'internas', label: 'Internas' },
+                      { id: 'externas', label: 'Externas' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setListFilter(f.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                        listFilter === f.id
+                          ? 'bg-white text-indigo-700 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <span className="text-xs font-medium text-slate-500 tabular-nums shrink-0">
+                {filteredSurveys.length}{' '}
+                {filteredSurveys.length === 1 ? 'pesquisa listada' : 'pesquisas listadas'}
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50/80 border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="px-5 py-3">Pesquisa / Questionário</th>
+                    <th className="px-4 py-3 text-center">Perguntas</th>
+                    <th className="px-4 py-3 text-center">Status</th>
+                    <th className="px-4 py-3 text-center">Respostas</th>
+                    <th className="px-5 py-3 text-right">Ações & Visualização</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredSurveys.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-5 py-12 text-center text-xs text-slate-500">
+                        {surveys.length === 0
+                          ? 'Nenhuma pesquisa criada ainda. Escolha um modelo acima ou clique em "+ Criar Pesquisa".'
+                          : 'Nenhuma pesquisa corresponde ao filtro atual.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredSurveys.map((survey) => {
+                      const stats = computeSurveySummaryStats(survey, responses);
+                      const isAvaliacao =
+                        survey.kind === 'avaliacao' ||
+                        (!survey.kind && survey.scoreTarget !== 'pesquisa_mercado');
+                      const isInterna =
+                        survey.scope === 'interna' ||
+                        (!survey.scope && survey.privacyMode !== 'geral_aberto');
+
+                      return (
+                        <tr key={survey.id} className="hover:bg-slate-50/70 transition">
+                          <td className="px-5 py-4 min-w-[260px]">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-slate-900 text-sm">
+                                  {survey.title}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                    isAvaliacao
+                                      ? 'bg-emerald-50 text-emerald-700'
+                                      : 'bg-indigo-50 text-indigo-700'
+                                  }`}
+                                >
+                                  {isAvaliacao ? 'Avaliação' : 'Pesquisa'}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                                  {isInterna ? 'Interna' : 'Externa'}
+                                  {survey.evaluationYear ? ` · ${survey.evaluationYear}` : ''}
+                                </span>
+                                {survey.reward?.enabled && (
+                                  <span
+                                    title={`Recompensa: ${survey.reward.title || 'Brinde'}`}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 text-[10px] font-semibold"
+                                  >
+                                    <Gift className="w-3 h-3" />
+                                    Brinde
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500 line-clamp-1">
+                                {SURVEY_AUDIENCE_LABELS[survey.audience]} ·{' '}
+                                {SURVEY_PRIVACY_LABELS[survey.privacyMode].short}
+                                {survey.targetEntityName ? ` · ${survey.targetEntityName}` : ''}
+                              </p>
+                            </div>
+                          </td>
+
+                          <td className="px-4 py-4 text-center font-semibold text-slate-700 tabular-nums">
+                            {survey.questions.length}
+                          </td>
+
+                          <td className="px-4 py-4 text-center">
+                            <span
+                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide ${
+                                survey.status === 'ativa'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : survey.status === 'encerrada'
+                                  ? 'bg-slate-200 text-slate-700'
+                                  : 'bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              {survey.status === 'ativa'
+                                ? 'Ativa'
+                                : survey.status === 'encerrada'
+                                ? 'Encerrada'
+                                : 'Rascunho'}
+                            </span>
+                          </td>
+
+                          <td className="px-4 py-4 text-center">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedResultSurveyId(survey.id);
+                                setResultsSubView('resumo');
+                                setActiveTab('resultados');
+                              }}
+                              className="inline-flex flex-col items-center group"
+                            >
+                              <span className="text-sm font-bold text-slate-900 group-hover:text-indigo-600 tabular-nums">
+                                {stats.totalResponses}
+                              </span>
+                              {stats.averageScore10 !== null && (
+                                <span className="text-[10px] text-slate-500 font-mono tabular-nums">
+                                  {stats.averageScore10.toFixed(1)}/10
+                                </span>
+                              )}
+                            </button>
+                          </td>
+
+                          <td className="px-5 py-4">
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewSurvey(survey)}
+                                title="Testar / Prévia"
+                                className="p-2 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 transition"
+                              >
+                                <Eye className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyLink(survey)}
+                                title="Copiar link público"
+                                className="p-2 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 transition"
+                              >
+                                <Copy className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenQr(survey)}
+                                title="QR Code"
+                                className="p-2 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 transition"
+                              >
+                                <QrCode className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedResultSurveyId(survey.id);
+                                  setResultsSubView('resumo');
+                                  setActiveTab('resultados');
+                                }}
+                                title="Ver resultados"
+                                className="p-2 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 transition"
+                              >
+                                <BarChart3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditBuilder(survey)}
+                                title="Editar"
+                                className="p-2 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 transition"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDuplicateSurvey(survey)}
+                                title="Duplicar"
+                                className="p-2 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition"
+                              >
+                                <FileText className="w-4 h-4" />
+                              </button>
+                              {confirmDeleteId === survey.id ? (
+                                <div className="inline-flex items-center gap-1 ml-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      store.deleteSurvey(survey.id);
+                                      setConfirmDeleteId(null);
+                                      toast.success('Pesquisa removida.');
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold"
+                                  >
+                                    Excluir
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 text-[10px] font-semibold"
+                                  >
+                                    Não
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(survey.id)}
+                                  title="Excluir"
+                                  className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 
-      {/* TAB 2: CONSTRUTOR */}
+      {/* ========================================================= */}
+      {/* VIEW 2: CONSTRUTOR (Matches Image 2)                       */}
+      {/* ========================================================= */}
       {activeTab === 'construtor' && (
-        <div className="space-y-4">
-          {!editingSurveyId && (
-            <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2.5">
-              <p className="text-xs font-bold text-slate-800">Modelos prontos</p>
-              <div className="flex flex-wrap gap-2">
-                {SURVEY_TEMPLATES.map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() => {
-                      setDraft(
-                        instantiateSurveyFromTemplate(tpl, {
-                          createdById: store.currentUser?.id,
-                          createdByName: store.currentUser?.name,
-                        })
-                      );
-                      setSlugTouched(false);
-                      toast.success(`Modelo "${tpl.name}" carregado.`);
-                    }}
-                    className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:border-indigo-300 hover:bg-indigo-50 text-xs font-medium text-slate-700 transition"
-                  >
-                    {tpl.name}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-5">
-            {/* General info */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Título da pesquisa ou avaliação
-                </label>
-                <input
-                  type="text"
-                  value={draft.title}
-                  onChange={(e) => {
-                    const nextTitle = e.target.value;
-                    setDraft((d) => ({
-                      ...d,
-                      title: nextTitle,
-                      slug: slugTouched ? d.slug : slugifySurveyTitle(nextTitle),
-                    }));
-                  }}
-                  placeholder="Ex: Avaliação de Satisfação do Semestre"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Link personalizado (slug)
-                </label>
-                <div className="flex items-center rounded-xl border border-slate-200 bg-slate-50 overflow-hidden">
-                  <span className="px-2.5 text-[11px] text-slate-500 border-r border-slate-200 py-2">
-                    /pesquisa/
-                  </span>
-                  <input
-                    type="text"
-                    value={draft.slug}
-                    onChange={(e) => {
-                      setSlugTouched(true);
-                      setDraft((d) => ({ ...d, slug: slugifySurveyTitle(e.target.value) }));
-                    }}
-                    className="flex-1 bg-white px-2.5 py-2 text-xs font-mono text-slate-800 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Subtítulo da landing page
-                </label>
-                <input
-                  type="text"
-                  value={draft.subtitle || ''}
-                  onChange={(e) => setDraft((d) => ({ ...d, subtitle: e.target.value }))}
-                  placeholder="Uma frase curta e acolhedora"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Mensagem de agradecimento
-                </label>
-                <input
-                  type="text"
-                  value={draft.thankYouMessage || ''}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, thankYouMessage: e.target.value }))
-                  }
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <div className="md:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Explicação exibida na landing page da escola
-                </label>
-                <textarea
-                  rows={2}
-                  value={draft.description}
-                  onChange={(e) => setDraft((d) => ({ ...d, description: e.target.value }))}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:outline-none focus:border-indigo-500"
-                />
-              </div>
+        <div className="space-y-5">
+          {/* Action bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowConfigPanel((v) => !v)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                  showConfigPanel
+                    ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {showConfigPanel ? 'Ocultar configurações' : 'Configurações gerais'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowRewardPanel((v) => !v)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 transition ${
+                  showRewardPanel || rewardCfg.enabled
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Gift className="w-3.5 h-3.5" />
+                <span>{rewardCfg.enabled ? 'Brinde ativo' : 'Anexar Brinde / PDF / Voucher'}</span>
+              </button>
             </div>
 
-            {/* Privacy, Audience & Score Routing */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 border-t border-slate-100">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Público-alvo
-                </label>
-                <select
-                  value={draft.audience}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, audience: e.target.value as SurveyAudience }))
-                  }
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                >
-                  {(Object.keys(SURVEY_AUDIENCE_LABELS) as SurveyAudience[]).map((k) => (
-                    <option key={k} value={k}>
-                      {SURVEY_AUDIENCE_LABELS[k]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Privacidade das respostas
-                </label>
-                <select
-                  value={draft.privacyMode}
-                  onChange={(e) =>
-                    setDraft((d) => ({
-                      ...d,
-                      privacyMode: e.target.value as SurveyPrivacyMode,
-                    }))
-                  }
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                >
-                  {(Object.keys(SURVEY_PRIVACY_LABELS) as SurveyPrivacyMode[]).map((k) => (
-                    <option key={k} value={k}>
-                      {SURVEY_PRIVACY_LABELS[k].label}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  {SURVEY_PRIVACY_LABELS[draft.privacyMode].description}
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Para onde vai a média / nota?
-                </label>
-                <select
-                  value={draft.scoreTarget}
-                  onChange={(e) =>
-                    setDraft((d) => ({
-                      ...d,
-                      scoreTarget: e.target.value as SurveyScoreTarget,
-                      targetEntityId: undefined,
-                      targetEntityName: undefined,
-                    }))
-                  }
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                >
-                  {(Object.keys(SURVEY_SCORE_TARGET_LABELS) as SurveyScoreTarget[]).map((k) => (
-                    <option key={k} value={k}>
-                      {SURVEY_SCORE_TARGET_LABELS[k]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Linked Entity Selector (Professor / Colaborador / Curso) */}
-            {(draft.scoreTarget === 'desempenho_professor' ||
-              draft.scoreTarget === 'desempenho_colaborador' ||
-              draft.scoreTarget === 'satisfacao_curso') && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {draft.scoreTarget === 'desempenho_professor'
-                      ? 'Professor avaliado'
-                      : draft.scoreTarget === 'desempenho_colaborador'
-                      ? 'Colaborador avaliado'
-                      : 'Curso avaliado'}
-                  </label>
-                  <select
-                    value={draft.targetEntityId || ''}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      let name: string | undefined;
-                      if (draft.scoreTarget === 'desempenho_professor') {
-                        name = teachersList.find((t) => t.id === val)?.name;
-                      } else if (draft.scoreTarget === 'desempenho_colaborador') {
-                        name = colaboradoresList.find((c) => c.id === val)?.name;
-                      } else {
-                        name = coursesList.find((c) => c.id === val)?.name;
-                      }
-                      setDraft((d) => ({
-                        ...d,
-                        targetEntityId: val || undefined,
-                        targetEntityName: name,
-                      }));
-                    }}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
-                  >
-                    <option value="">Geral (selecionar depois)</option>
-                    {draft.scoreTarget === 'desempenho_professor' &&
-                      teachersList.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name}
-                        </option>
-                      ))}
-                    {draft.scoreTarget === 'desempenho_colaborador' &&
-                      colaboradoresList.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name} ({c.role})
-                        </option>
-                      ))}
-                    {draft.scoreTarget === 'satisfacao_curso' &&
-                      coursesList.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Peso na média geral (ex: 1, 2, 3)
-                  </label>
-                  <input
-                    type="number"
-                    min={0.5}
-                    max={10}
-                    step={0.5}
-                    value={draft.weightForAggregate || 1}
-                    onChange={(e) =>
-                      setDraft((d) => ({
-                        ...d,
-                        weightForAggregate: Math.max(0.5, Number(e.target.value) || 1),
-                      }))
-                    }
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs tabular-nums"
-                  />
-                </div>
-              </div>
-            )}
-
-            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={draft.allowNewLeads || draft.privacyMode === 'geral_aberto'}
-                onChange={(e) => setDraft((d) => ({ ...d, allowNewLeads: e.target.checked }))}
-                className="rounded border-slate-300 text-indigo-600"
-              />
-              <span>
-                Permitir cadastro de novos visitantes (cria automaticamente um <strong>Lead novo</strong> no Comercial com nome e WhatsApp)
-              </span>
-            </label>
-
-            {/* Question Builder */}
-            <div className="space-y-3 pt-4 border-t border-slate-100">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-900">
-                  Perguntas ({draft.questions.length})
-                </h3>
-                <div className="flex flex-wrap gap-1.5">
-                  {(Object.keys(SURVEY_QUESTION_TYPE_LABELS) as SurveyQuestionType[]).map(
-                    (type) => (
-                      <button
-                        key={type}
-                        type="button"
-                        onClick={() => addQuestion(type)}
-                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:border-indigo-300 hover:bg-indigo-50 text-[11px] font-semibold text-slate-700 transition"
-                      >
-                        + {SURVEY_QUESTION_TYPE_LABELS[type]}
-                      </button>
-                    )
-                  )}
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                {draft.questions.map((q, idx) => (
-                  <div
-                    key={q.id}
-                    className="border border-slate-200 rounded-xl p-4 space-y-3 bg-slate-50/40"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-slate-500 tabular-nums">
-                        Pergunta {idx + 1} · {SURVEY_QUESTION_TYPE_LABELS[q.type]}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => moveQuestion(idx, -1)}
-                          className="p-1 text-slate-400 hover:text-slate-800 disabled:opacity-25"
-                          title="Subir"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === draft.questions.length - 1}
-                          onClick={() => moveQuestion(idx, 1)}
-                          className="p-1 text-slate-400 hover:text-slate-800 disabled:opacity-25"
-                          title="Descer"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => removeQuestion(q.id)}
-                          className="p-1 text-slate-400 hover:text-rose-600"
-                          title="Remover pergunta"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-                      <input
-                        type="text"
-                        value={q.title}
-                        onChange={(e) => updateQuestion(q.id, { title: e.target.value })}
-                        placeholder="Texto da pergunta"
-                        className="sm:col-span-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
-                      />
-                      <select
-                        value={q.type}
-                        onChange={(e) => {
-                          const nextType = e.target.value as SurveyQuestionType;
-                          const needsOpts =
-                            nextType === 'multipla_escolha' ||
-                            nextType === 'selecao_multipla';
-                          updateQuestion(q.id, {
-                            type: nextType,
-                            options:
-                              needsOpts && (!q.options || q.options.length === 0)
-                                ? [
-                                    { id: `opt-${Date.now()}-1`, label: 'Opção 1' },
-                                    { id: `opt-${Date.now()}-2`, label: 'Opção 2' },
-                                  ]
-                                : q.options,
-                          });
-                        }}
-                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
-                      >
-                        {(Object.keys(SURVEY_QUESTION_TYPE_LABELS) as SurveyQuestionType[]).map(
-                          (t) => (
-                            <option key={t} value={t}>
-                              {SURVEY_QUESTION_TYPE_LABELS[t]}
-                            </option>
-                          )
-                        )}
-                      </select>
-                    </div>
-
-                    {q.type === 'escala_likert' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <input
-                          type="text"
-                          value={q.likertMinLabel || ''}
-                          onChange={(e) =>
-                            updateQuestion(q.id, { likertMinLabel: e.target.value })
-                          }
-                          placeholder="Rótulo do valor 1 (ex: Discordo totalmente)"
-                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                        />
-                        <input
-                          type="text"
-                          value={q.likertMaxLabel || ''}
-                          onChange={(e) =>
-                            updateQuestion(q.id, { likertMaxLabel: e.target.value })
-                          }
-                          placeholder="Rótulo do valor 5 (ex: Concordo totalmente)"
-                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                        />
-                      </div>
-                    )}
-
-                    {(q.type === 'multipla_escolha' || q.type === 'selecao_multipla') && (
-                      <div className="space-y-1.5">
-                        {(q.options || []).map((opt, oIdx) => (
-                          <div key={opt.id} className="flex items-center gap-2">
-                            <input
-                              type="text"
-                              value={opt.label}
-                              onChange={(e) =>
-                                updateQuestion(q.id, {
-                                  options: (q.options || []).map((o) =>
-                                    o.id === opt.id ? { ...o, label: e.target.value } : o
-                                  ),
-                                })
-                              }
-                              placeholder={`Opção ${oIdx + 1}`}
-                              className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                            />
-                            {q.type === 'multipla_escolha' && (
-                              <input
-                                type="number"
-                                min={0}
-                                max={100}
-                                value={opt.score ?? ''}
-                                onChange={(e) =>
-                                  updateQuestion(q.id, {
-                                    options: (q.options || []).map((o) =>
-                                      o.id === opt.id
-                                        ? {
-                                            ...o,
-                                            score:
-                                              e.target.value === ''
-                                                ? undefined
-                                                : Number(e.target.value),
-                                          }
-                                        : o
-                                    ),
-                                  })
-                                }
-                                placeholder="Pts"
-                                title="Pontuação opcional (0–100) para cálculo de média"
-                                className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs tabular-nums"
-                              />
-                            )}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateQuestion(q.id, {
-                                  options: (q.options || []).filter((o) => o.id !== opt.id),
-                                })
-                              }
-                              className="p-1 text-slate-400 hover:text-rose-600"
-                              title="Remover opção"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ))}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateQuestion(q.id, {
-                              options: [
-                                ...(q.options || []),
-                                {
-                                  id: `opt-${Date.now()}-${(q.options || []).length + 1}`,
-                                  label: `Opção ${(q.options || []).length + 1}`,
-                                },
-                              ],
-                            })
-                          }
-                          className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
-                        >
-                          + Adicionar opção
-                        </button>
-                      </div>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={q.required}
-                          onChange={(e) =>
-                            updateQuestion(q.id, { required: e.target.checked })
-                          }
-                          className="rounded border-slate-300 text-indigo-600"
-                        />
-                        <span>Obrigatória</span>
-                      </label>
-                      {q.type !== 'resposta_curta' && q.type !== 'resposta_longa' && (
-                        <label className="inline-flex items-center gap-1.5">
-                          <span>Peso na nota:</span>
-                          <input
-                            type="number"
-                            min={0.5}
-                            max={10}
-                            step={0.5}
-                            value={q.weight ?? 1}
-                            onChange={(e) =>
-                              updateQuestion(q.id, {
-                                weight: Math.max(0.5, Number(e.target.value) || 1),
-                              })
-                            }
-                            className="w-16 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-xs tabular-nums"
-                          />
-                        </label>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Footer actions */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-200">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() =>
@@ -1136,382 +1215,1278 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
                     updatedAt: new Date().toISOString(),
                   })
                 }
-                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5"
+                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5"
               >
                 <Eye className="w-3.5 h-3.5" />
-                <span>Prévia da landing page</span>
+                <span>Testar</span>
               </button>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleSaveSurvey('rascunho')}
-                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
-                >
-                  Salvar rascunho
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSaveSurvey('ativa')}
-                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Publicar e gerar link</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => handleSaveSurvey('rascunho')}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+              >
+                Salvar rascunho
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveSurvey('ativa')}
+                className="px-5 py-2 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Publicar e gerar link</span>
+              </button>
             </div>
+          </div>
+
+          {/* Pre-loaded template banner (Matches Image 2 top strip) */}
+          {draft.templateOriginId && (
+            <div className="bg-indigo-50/80 border border-indigo-200 rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-900">
+                    Questionário Pré-carregado Pronto para Usar
+                  </p>
+                  <p className="text-xs text-slate-600">
+                    Você pode usar as perguntas como estão, editar os textos, diminuir (remover) ou aumentar (adicionar novas).
+                  </p>
+                </div>
+              </div>
+              <span className="px-3.5 py-1 rounded-full bg-indigo-600 text-white text-xs font-bold tabular-nums shrink-0">
+                {draft.questions.length} {draft.questions.length === 1 ? 'Pergunta' : 'Perguntas'}
+              </span>
+            </div>
+          )}
+
+          {/* Collapsible General Config Card */}
+          {showConfigPanel && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
+                <div className="md:col-span-6 space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Título da pesquisa / avaliação *
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.title}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraft((prev) => ({
+                        ...prev,
+                        title: val,
+                        slug: slugTouched ? prev.slug : slugifySurveyTitle(val),
+                      }));
+                    }}
+                    placeholder="Ex: Avaliação Anual dos Alunos 2026"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-sm font-semibold text-slate-900 focus:outline-none focus:bg-white focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="md:col-span-3 space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Slug do link
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.slug}
+                    onChange={(e) => {
+                      setSlugTouched(true);
+                      setDraft((prev) => ({ ...prev, slug: e.target.value }));
+                    }}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-mono text-slate-700 focus:outline-none focus:bg-white focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="md:col-span-3 space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Ano Letivo
+                  </label>
+                  <input
+                    type="number"
+                    min={2020}
+                    max={2099}
+                    value={draft.evaluationYear ?? currentYear}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        evaluationYear: Number(e.target.value) || currentYear,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold tabular-nums text-slate-900 focus:outline-none focus:bg-white focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="md:col-span-2 space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Tipo
+                  </label>
+                  <select
+                    value={draft.kind || 'pesquisa'}
+                    onChange={(e) =>
+                      setDraft((prev) => ({ ...prev, kind: e.target.value as SurveyKind }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-800"
+                  >
+                    <option value="pesquisa">Pesquisa</option>
+                    <option value="avaliacao">Avaliação</option>
+                  </select>
+                </div>
+
+                <div className="md:col-span-2 space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Escopo
+                  </label>
+                  <select
+                    value={draft.scope || 'externa'}
+                    onChange={(e) =>
+                      setDraft((prev) => ({ ...prev, scope: e.target.value as SurveyScope }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-800"
+                  >
+                    <option value="interna">Interna (Alunos/Equipe)</option>
+                    <option value="externa">Externa (Público/Leads)</option>
+                  </select>
+                </div>
+
+                <div className="md:col-span-3 space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Público-alvo
+                  </label>
+                  <select
+                    value={draft.audience}
+                    onChange={(e) =>
+                      setDraft((prev) => ({ ...prev, audience: e.target.value as SurveyAudience }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-800"
+                  >
+                    {Object.entries(SURVEY_AUDIENCE_LABELS).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-3 space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Privacidade
+                  </label>
+                  <select
+                    value={draft.privacyMode}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        privacyMode: e.target.value as SurveyPrivacyMode,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-800"
+                  >
+                    {Object.entries(SURVEY_PRIVACY_LABELS).map(([k, meta]) => (
+                      <option key={k} value={k}>
+                        {meta.short}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-2 space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Destino Média
+                  </label>
+                  <select
+                    value={draft.scoreTarget}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        scoreTarget: e.target.value as SurveyScoreTarget,
+                        targetEntityId: undefined,
+                        targetEntityName: undefined,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-800"
+                  >
+                    {Object.entries(SURVEY_SCORE_TARGET_LABELS).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {(draft.scoreTarget === 'desempenho_professor' ||
+                  draft.scoreTarget === 'desempenho_colaborador' ||
+                  draft.scoreTarget === 'satisfacao_curso') && (
+                  <div className="md:col-span-4 space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Vincular a
+                    </label>
+                    <select
+                      value={draft.targetEntityId || ''}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        const list =
+                          draft.scoreTarget === 'desempenho_professor'
+                            ? teachersList
+                            : draft.scoreTarget === 'desempenho_colaborador'
+                            ? colaboradoresList
+                            : coursesList;
+                        const found = list.find((x) => x.id === id);
+                        setDraft((prev) => ({
+                          ...prev,
+                          targetEntityId: id || undefined,
+                          targetEntityName: found?.name || undefined,
+                        }));
+                      }}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-800"
+                    >
+                      <option value="">Geral (sem vínculo específico)</option>
+                      {(draft.scoreTarget === 'desempenho_professor'
+                        ? teachersList
+                        : draft.scoreTarget === 'desempenho_colaborador'
+                        ? colaboradoresList
+                        : coursesList
+                      ).map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="md:col-span-6 space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Subtítulo / Explicação da landing page
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.description}
+                    onChange={(e) =>
+                      setDraft((prev) => ({ ...prev, description: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 focus:outline-none focus:bg-white focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="md:col-span-6 space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Mensagem de agradecimento (ao concluir)
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.thankYouMessage || ''}
+                    onChange={(e) =>
+                      setDraft((prev) => ({ ...prev, thankYouMessage: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 focus:outline-none focus:bg-white focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.allowNewLeads}
+                  onChange={(e) =>
+                    setDraft((prev) => ({ ...prev, allowNewLeads: e.target.checked }))
+                  }
+                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>
+                  Permitir que visitantes não cadastrados entrem como novos Leads no Comercial (com temperatura Quente/Morno/Frio)
+                </span>
+              </label>
+            </div>
+          )}
+
+          {/* Reward / Gift / PDF / Voucher Panel */}
+          {showRewardPanel && (
+            <div className="bg-white border border-amber-200 rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center">
+                    <Gift className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Recompensa ao Concluir (Brinde, PDF ou Voucher)
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Liberado automaticamente na tela de agradecimento após o envio das respostas.
+                    </p>
+                  </div>
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rewardCfg.enabled}
+                    onChange={(e) => updateReward({ enabled: e.target.checked })}
+                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>Ativar recompensa</span>
+                </label>
+              </div>
+
+              {rewardCfg.enabled && (
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 pt-2 border-t border-slate-100">
+                  <div className="md:col-span-3 space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Tipo de recompensa
+                    </label>
+                    <select
+                      value={rewardCfg.type}
+                      onChange={(e) =>
+                        updateReward({ type: e.target.value as SurveyRewardType })
+                      }
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-800"
+                    >
+                      {Object.entries(REWARD_TYPE_LABELS).map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="md:col-span-5 space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Título da recompensa
+                    </label>
+                    <input
+                      type="text"
+                      value={rewardCfg.title}
+                      onChange={(e) => updateReward({ title: e.target.value })}
+                      placeholder="Ex: Cupom R$ 50 de desconto ou E-book Carreira"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:bg-white focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div className="md:col-span-4 space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Código do voucher (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={rewardCfg.voucherCode || ''}
+                      onChange={(e) =>
+                        updateReward({ voucherCode: e.target.value.toUpperCase() })
+                      }
+                      placeholder="EX: ALUNO2026"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:bg-white focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div className="md:col-span-6 space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Descrição / instruções de uso
+                    </label>
+                    <input
+                      type="text"
+                      value={rewardCfg.description || ''}
+                      onChange={(e) => updateReward({ description: e.target.value })}
+                      placeholder="Ex: Apresente este código na secretaria até 30 dias."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 focus:outline-none focus:bg-white focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div className="md:col-span-4 space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Link externo (opcional)
+                    </label>
+                    <input
+                      type="url"
+                      value={rewardCfg.externalUrl || ''}
+                      onChange={(e) => updateReward({ externalUrl: e.target.value })}
+                      placeholder="https://..."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 focus:outline-none focus:bg-white focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div className="md:col-span-2 space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Rótulo botão
+                    </label>
+                    <input
+                      type="text"
+                      value={rewardCfg.ctaLabel || ''}
+                      onChange={(e) => updateReward({ ctaLabel: e.target.value })}
+                      placeholder="Baixar PDF"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 focus:outline-none focus:bg-white focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div className="md:col-span-12 flex flex-wrap items-center gap-3">
+                    <input
+                      ref={rewardFileInputRef}
+                      type="file"
+                      accept=".pdf,image/*"
+                      onChange={handleRewardFileUpload}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => rewardFileInputRef.current?.click()}
+                      className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Anexar PDF ou imagem (máx. 2 MB)</span>
+                    </button>
+                    {rewardCfg.fileName && (
+                      <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-800">
+                        <FileText className="w-3.5 h-3.5" />
+                        <span className="max-w-[240px] truncate">{rewardCfg.fileName}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateReward({ fileName: undefined, fileDataUrl: undefined })
+                          }
+                          className="text-emerald-700 hover:text-rose-600"
+                          title="Remover anexo"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TWO-COLUMN QUESTION BUILDER (Matches Image 2) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Left: Question Cards */}
+            <div className="lg:col-span-8 xl:col-span-9 space-y-4">
+              {draft.questions.length === 0 ? (
+                <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-10 text-center space-y-2">
+                  <p className="text-sm font-bold text-slate-700">Nenhuma pergunta adicionada</p>
+                  <p className="text-xs text-slate-500">
+                    Escolha um dos 9 tipos no painel à direita para começar.
+                  </p>
+                </div>
+              ) : (
+                draft.questions.map((q, qIdx) => {
+                  const QIcon = QUESTION_ICON_MAP[q.type] || CheckSquare;
+                  const hasOptions =
+                    q.type === 'multipla_escolha' ||
+                    q.type === 'selecao_multipla' ||
+                    q.type === 'menu_suspenso';
+                  const supportsOptionScore =
+                    q.type === 'multipla_escolha' || q.type === 'menu_suspenso';
+
+                  return (
+                    <div
+                      key={q.id}
+                      className="bg-white border border-slate-200/90 rounded-2xl p-5 sm:p-6 space-y-4"
+                    >
+                      {/* Top row: # badge, category tag pill, type badge, controls */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="w-7 h-7 rounded-full bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
+                            {qIdx + 1}
+                          </span>
+
+                          <input
+                            type="text"
+                            value={q.categoryTag || ''}
+                            onChange={(e) =>
+                              updateQuestion(q.id, { categoryTag: e.target.value.toUpperCase() })
+                            }
+                            placeholder="ETIQUETA (EX: DIDÁTICA)"
+                            className="px-3 py-1 rounded-full bg-indigo-50/70 border border-dashed border-indigo-300 text-[10px] font-bold uppercase tracking-wider text-indigo-700 placeholder:text-indigo-400/80 focus:outline-none focus:bg-white focus:border-indigo-500 w-44"
+                          />
+
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold">
+                            <QIcon className="w-3 h-3" />
+                            <span>{SURVEY_QUESTION_TYPE_LABELS[q.type]}</span>
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={qIdx === 0}
+                            onClick={() => moveQuestion(qIdx, -1)}
+                            title="Subir"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-100 disabled:opacity-30 transition"
+                          >
+                            <ArrowUp className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={qIdx === draft.questions.length - 1}
+                            onClick={() => moveQuestion(qIdx, 1)}
+                            title="Descer"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-100 disabled:opacity-30 transition"
+                          >
+                            <ArrowDown className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => duplicateQuestion(q.id)}
+                            title="Duplicar pergunta"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition"
+                          >
+                            <Copy className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeQuestion(q.id)}
+                            title="Excluir pergunta"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Title input */}
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          Título da Pergunta
+                        </label>
+                        <input
+                          type="text"
+                          value={q.title}
+                          onChange={(e) => updateQuestion(q.id, { title: e.target.value })}
+                          placeholder="Digite a pergunta..."
+                          className="w-full rounded-full border border-slate-200 bg-slate-50/60 px-5 py-3 text-sm font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/10"
+                        />
+                      </div>
+
+                      {/* Options grid (Matches Image 2 two-column pill inputs) */}
+                      {hasOptions && (
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                              Alternativas de Resposta ({(q.options || []).length})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => addOption(q.id)}
+                              className="text-[11px] font-bold uppercase tracking-wide text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Adicionar alternativa</span>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                            {(q.options || []).map((opt, oIdx) => (
+                              <div
+                                key={opt.id}
+                                className="flex items-center gap-2 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 focus-within:border-indigo-400"
+                              >
+                                <span className="w-6 h-6 rounded-full bg-slate-100 text-slate-500 text-[11px] font-bold flex items-center justify-center shrink-0 tabular-nums">
+                                  {oIdx + 1}
+                                </span>
+                                <input
+                                  type="text"
+                                  value={opt.label}
+                                  onChange={(e) =>
+                                    updateOption(q.id, opt.id, { label: e.target.value })
+                                  }
+                                  placeholder={`Opção ${oIdx + 1}`}
+                                  className="flex-1 min-w-0 bg-transparent text-xs font-medium text-slate-800 focus:outline-none"
+                                />
+                                {supportsOptionScore && (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    value={opt.score ?? ''}
+                                    onChange={(e) =>
+                                      updateOption(q.id, opt.id, {
+                                        score:
+                                          e.target.value === ''
+                                            ? undefined
+                                            : Number(e.target.value),
+                                      })
+                                    }
+                                    title="Pontuação (0-10 ou 0-100) para nota e temperatura do lead"
+                                    placeholder="Pts"
+                                    className="w-12 rounded-full bg-slate-50 border border-slate-200 px-1.5 py-0.5 text-[10px] text-center font-mono tabular-nums text-slate-600 focus:outline-none focus:border-indigo-400"
+                                  />
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => removeOption(q.id, opt.id)}
+                                  className="p-1 text-slate-300 hover:text-rose-500 transition shrink-0"
+                                  title="Remover alternativa"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {q.type === 'escala_satisfacao' && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {SATISFACTION_SCALE_OPTIONS.map((opt) => (
+                            <span
+                              key={opt.value}
+                              className="px-2.5 py-1 rounded-full bg-slate-50 border border-slate-200 text-[11px] font-medium text-slate-600"
+                            >
+                              {opt.value} · {opt.label}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Footer: Impact pills + Required + Weight (Matches Image 2) */}
+                      <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mr-1">
+                            Impacto:
+                          </span>
+                          {(Object.entries(SURVEY_IMPACT_LABELS) as Array<[SurveyQuestionImpact, string]>).map(
+                            ([impKey, impLabel]) => {
+                              const active = (q.impact || 'nenhum') === impKey;
+                              return (
+                                <button
+                                  key={impKey}
+                                  type="button"
+                                  onClick={() => updateQuestion(q.id, { impact: impKey })}
+                                  className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wide border transition ${
+                                    active
+                                      ? impKey === 'nenhum'
+                                        ? 'bg-slate-800 border-slate-800 text-white'
+                                        : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                                      : 'bg-white border-transparent text-slate-500 hover:bg-slate-100 hover:text-slate-700'
+                                  }`}
+                                >
+                                  {impLabel}
+                                </button>
+                              );
+                            }
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={q.required}
+                              onChange={(e) =>
+                                updateQuestion(q.id, { required: e.target.checked })
+                              }
+                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                            />
+                            <span>Resposta Obrigatória</span>
+                          </label>
+
+                          {q.type !== 'resposta_curta' && q.type !== 'resposta_longa' && (
+                            <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+                              <span>Peso na nota:</span>
+                              <input
+                                type="number"
+                                min={0.5}
+                                max={10}
+                                step={0.5}
+                                value={q.weight ?? 1}
+                                onChange={(e) =>
+                                  updateQuestion(q.id, {
+                                    weight: Math.max(0.5, Number(e.target.value) || 1),
+                                  })
+                                }
+                                className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-mono tabular-nums text-slate-800"
+                              />
+                            </label>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Right Sticky Sidebar: + ADICIONAR PERGUNTA (9 types matching Image 2) */}
+            <aside className="lg:col-span-4 xl:col-span-3 lg:sticky lg:top-6 bg-white border border-slate-200/90 rounded-2xl p-4 space-y-2">
+              <div className="flex items-center gap-1.5 px-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-indigo-600">
+                <Plus className="w-3.5 h-3.5" />
+                <span>Adicionar Pergunta</span>
+              </div>
+
+              <div className="space-y-1">
+                {SURVEY_QUESTION_TYPE_CATALOG.map((item) => {
+                  const Icon = QUESTION_ICON_MAP[item.type] || CheckSquare;
+                  return (
+                    <button
+                      key={item.type}
+                      type="button"
+                      onClick={() => addQuestion(item.type)}
+                      className="w-full flex items-start gap-3 px-2.5 py-2.5 rounded-xl hover:bg-indigo-50/70 text-left transition group"
+                    >
+                      <div className="w-8 h-8 rounded-lg bg-slate-100 group-hover:bg-indigo-100 text-slate-500 group-hover:text-indigo-700 flex items-center justify-center shrink-0 transition">
+                        <Icon className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-800 group-hover:text-indigo-900 leading-tight">
+                          {item.label}
+                        </p>
+                        <p className="text-[11px] text-slate-500 leading-tight mt-0.5">
+                          {item.subtitle}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </aside>
           </div>
         </div>
       )}
 
-      {/* TAB 3: RESULTADOS */}
+      {/* ========================================================= */}
+      {/* VIEW 3: RESULTADOS + HISTÓRICO POR ALUNO / ANO             */}
+      {/* ========================================================= */}
       {activeTab === 'resultados' && (
         <div className="space-y-4">
-          {surveys.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-xs text-slate-500">
-              Crie uma pesquisa primeiro para visualizar resultados e relatórios.
-            </div>
-          ) : (
-            <>
-              <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+            {resultsSubView !== 'historico_alunos' ? (
+              <select
+                value={activeResultSurvey?.id || ''}
+                onChange={(e) => setSelectedResultSurveyId(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 min-w-[240px]"
+              >
+                {surveys.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.title}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
                 <select
-                  value={activeResultSurvey?.id || ''}
-                  onChange={(e) => setSelectedResultSurveyId(e.target.value)}
-                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 min-w-[240px]"
+                  value={historyYearFilter}
+                  onChange={(e) => setHistoryYearFilter(e.target.value)}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800"
                 >
-                  {surveys.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.title}
+                  <option value="todos">Todos os anos</option>
+                  {availableEvalYears.map((y) => (
+                    <option key={y} value={String(y)}>
+                      Ano {y}
                     </option>
                   ))}
                 </select>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    placeholder="Buscar aluno ou turma..."
+                    className="pl-8 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 w-52 focus:outline-none focus:bg-white focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+            )}
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
-                    {(
-                      [
-                        { id: 'resumo', label: 'Gráficos' },
-                        { id: 'respostas', label: `Respostas (${activeResultResponses.length})` },
-                        {
-                          id: 'participantes',
-                          label: `Quem respondeu (${activeResultParticipations.length})`,
-                        },
-                      ] as const
-                    ).map((sv) => (
-                      <button
-                        key={sv.id}
-                        type="button"
-                        onClick={() => setResultsSubView(sv.id)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
-                          resultsSubView === sv.id
-                            ? 'bg-white text-slate-900 shadow-2xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {sv.label}
-                      </button>
-                    ))}
-                  </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1">
+                {(
+                  [
+                    { id: 'resumo', label: 'Gráficos' },
+                    { id: 'respostas', label: `Respostas (${activeResultResponses.length})` },
+                    {
+                      id: 'participantes',
+                      label: `Quem respondeu (${activeResultParticipations.length})`,
+                    },
+                    { id: 'historico_alunos', label: 'Histórico por Aluno / Ano' },
+                  ] as const
+                ).map((sv) => (
+                  <button
+                    key={sv.id}
+                    type="button"
+                    onClick={() => setResultsSubView(sv.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap transition ${
+                      resultsSubView === sv.id
+                        ? 'bg-white text-indigo-700 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {sv.label}
+                  </button>
+                ))}
+              </div>
 
-                  {activeResultSurvey && (
-                    <button
-                      type="button"
-                      onClick={() => handleExportCsv(activeResultSurvey)}
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5"
-                    >
-                      <FileSpreadsheet className="w-3.5 h-3.5" />
-                      <span>Exportar CSV</span>
-                    </button>
-                  )}
+              {resultsSubView !== 'historico_alunos' && activeResultSurvey && (
+                <button
+                  type="button"
+                  onClick={() => handleExportCsv(activeResultSurvey)}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Exportar CSV</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {resultsSubView === 'historico_alunos' ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Alunos Ativos
+                  </span>
+                  <span className="text-2xl font-bold text-slate-900 tabular-nums">
+                    {studentHistoryRows.length}
+                  </span>
+                </div>
+                <div className="bg-white border border-emerald-200 rounded-2xl p-4">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 block">
+                    Avaliaram {historyYearFilter === 'todos' ? '(no histórico)' : `em ${historyYearFilter}`}
+                  </span>
+                  <span className="text-2xl font-bold text-emerald-700 tabular-nums">
+                    {evaluatedCount}
+                  </span>
+                </div>
+                <div className="bg-white border border-amber-200 rounded-2xl p-4">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800 block">
+                    Pendentes
+                  </span>
+                  <span className="text-2xl font-bold text-amber-700 tabular-nums">
+                    {Math.max(0, studentHistoryRows.length - evaluatedCount)}
+                  </span>
                 </div>
               </div>
 
-              {activeResultSurvey && activeResultStats && (
-                <>
-                  {/* KPI summary */}
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div className="bg-white border border-slate-200 rounded-2xl p-4">
-                      <span className="text-[11px] text-slate-500 block">Respostas</span>
-                      <span className="text-2xl font-bold text-slate-900 tabular-nums">
-                        {activeResultStats.totalResponses}
-                      </span>
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-2xl p-4">
-                      <span className="text-[11px] text-slate-500 block">Nota média (0–10)</span>
-                      <span className="text-2xl font-bold text-indigo-700 tabular-nums">
-                        {activeResultStats.averageScore10 !== null
-                          ? activeResultStats.averageScore10.toFixed(1)
-                          : '—'}
-                      </span>
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-2xl p-4">
-                      <span className="text-[11px] text-slate-500 block">Aproveitamento</span>
-                      <span className="text-2xl font-bold text-slate-900 tabular-nums">
-                        {activeResultStats.averagePercent !== null
-                          ? `${activeResultStats.averagePercent.toFixed(0)}%`
-                          : '—'}
-                      </span>
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-2xl p-4">
-                      <span className="text-[11px] text-slate-500 block">NPS</span>
-                      <span className="text-2xl font-bold text-slate-900 tabular-nums">
-                        {activeResultStats.nps !== null ? activeResultStats.nps : '—'}
-                      </span>
-                    </div>
-                  </div>
-
-                  {activeResultSurvey.privacyMode === 'anonima_com_controle' && (
-                    <div className="flex items-center gap-2 text-xs text-slate-600 bg-slate-100 border border-slate-200 rounded-xl px-4 py-2.5">
-                      <Lock className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                      <span>
-                        Modo anônimo ativo: a aba <strong>Quem respondeu</strong> mostra apenas os nomes para controle de participação, sem vínculo com as respostas individuais.
-                      </span>
-                    </div>
-                  )}
-
-                  {resultsSubView === 'resumo' && (
-                    <div className="space-y-3">
-                      {activeResultSurvey.questions.map((q, qIdx) => {
-                        const qVals = activeResultResponses
-                          .map((r) => r.answers[q.id])
-                          .filter((v) => v !== undefined && v !== null && v !== '');
-
-                        if (q.type === 'resposta_curta' || q.type === 'resposta_longa') {
-                          return (
-                            <div
-                              key={q.id}
-                              className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3"
-                            >
-                              <h4 className="text-xs font-bold text-slate-900">
-                                {qIdx + 1}. {q.title}
-                              </h4>
-                              {qVals.length === 0 ? (
-                                <p className="text-xs text-slate-400">Nenhuma resposta textual.</p>
+              <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                {studentHistoryRows.length === 0 ? (
+                  <p className="p-8 text-center text-xs text-slate-500">
+                    Nenhum aluno encontrado.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        <tr>
+                          <th className="px-4 py-3">Aluno</th>
+                          <th className="px-4 py-3">Turma</th>
+                          <th className="px-4 py-3">Status</th>
+                          <th className="px-4 py-3">Anos Avaliados</th>
+                          <th className="px-4 py-3">Avaliações Registradas</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {studentHistoryRows.map(({ student, history, filteredItems, evaluated }) => (
+                          <tr key={student.id} className="hover:bg-slate-50">
+                            <td className="px-4 py-3 font-bold text-slate-900">
+                              {student.name}
+                            </td>
+                            <td className="px-4 py-3 text-slate-600">
+                              {student.className || '—'}
+                            </td>
+                            <td className="px-4 py-3">
+                              {evaluated ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Avaliou
+                                </span>
                               ) : (
-                                <div className="space-y-2 max-h-60 overflow-y-auto">
-                                  {qVals.map((val, i) => (
-                                    <div
-                                      key={i}
-                                      className="text-xs text-slate-700 bg-slate-50 rounded-xl px-3.5 py-2.5 border border-slate-100"
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 text-[10px] font-bold">
+                                  <Clock className="w-3 h-3" />
+                                  Pendente
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3">
+                              {history.evaluatedYears.length > 0 ? (
+                                <div className="flex flex-wrap gap-1">
+                                  {history.evaluatedYears.map((y) => (
+                                    <span
+                                      key={y}
+                                      className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono text-[10px] font-bold tabular-nums"
                                     >
-                                      {String(val)}
+                                      {y}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-slate-600">
+                              {filteredItems.length === 0 ? (
+                                <span className="text-slate-400">Nenhuma no período</span>
+                              ) : (
+                                <div className="space-y-1">
+                                  {filteredItems.map((item) => (
+                                    <div key={item.key} className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-semibold text-slate-800">
+                                        {item.surveyTitle}
+                                      </span>
+                                      <span className="text-[10px] text-slate-500 tabular-nums">
+                                        ({new Date(item.respondedAt).toLocaleDateString('pt-BR')})
+                                      </span>
+                                      {item.rewardTitle && (
+                                        <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-700 font-semibold">
+                                          <Gift className="w-3 h-3" />
+                                          {item.rewardTitle}
+                                        </span>
+                                      )}
                                     </div>
                                   ))}
                                 </div>
                               )}
-                            </div>
-                          );
-                        }
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : surveys.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-xs text-slate-500">
+              Crie uma pesquisa primeiro para visualizar resultados e relatórios.
+            </div>
+          ) : (
+            activeResultSurvey &&
+            activeResultStats && (
+              <>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                    <span className="text-[11px] text-slate-500 block">Respostas</span>
+                    <span className="text-2xl font-bold text-slate-900 tabular-nums">
+                      {activeResultStats.totalResponses}
+                    </span>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                    <span className="text-[11px] text-slate-500 block">Nota média (0–10)</span>
+                    <span className="text-2xl font-bold text-indigo-700 tabular-nums">
+                      {activeResultStats.averageScore10 !== null
+                        ? activeResultStats.averageScore10.toFixed(1)
+                        : '—'}
+                    </span>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                    <span className="text-[11px] text-slate-500 block">Aproveitamento</span>
+                    <span className="text-2xl font-bold text-slate-900 tabular-nums">
+                      {activeResultStats.averagePercent !== null
+                        ? `${activeResultStats.averagePercent.toFixed(0)}%`
+                        : '—'}
+                    </span>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                    <span className="text-[11px] text-slate-500 block">NPS</span>
+                    <span className="text-2xl font-bold text-slate-900 tabular-nums">
+                      {activeResultStats.nps !== null ? activeResultStats.nps : '—'}
+                    </span>
+                  </div>
+                </div>
 
-                        // Distribution bars for choices / likert / stars / nps / sim_nao
-                        let buckets: Array<{ label: string; count: number }> = [];
-                        if (q.type === 'multipla_escolha' || q.type === 'selecao_multipla') {
-                          const flat = qVals.flatMap((v) =>
-                            Array.isArray(v) ? v.map(String) : [String(v)]
-                          );
-                          buckets = (q.options || []).map((opt) => ({
-                            label: opt.label,
-                            count: flat.filter((x) => x === opt.label).length,
-                          }));
-                        } else if (q.type === 'sim_nao') {
-                          buckets = ['Sim', 'Não'].map((lbl) => ({
-                            label: lbl,
-                            count: qVals.filter((x) => String(x) === lbl).length,
-                          }));
-                        } else if (q.type === 'escala_likert' || q.type === 'estrelas') {
-                          buckets = [1, 2, 3, 4, 5].map((n) => ({
-                            label: q.type === 'estrelas' ? `${n} estrela(s)` : `${n}`,
-                            count: qVals.filter((x) => Number(x) === n).length,
-                          }));
-                        } else if (q.type === 'nps') {
-                          buckets = [
-                            {
-                              label: 'Promotores (9–10)',
-                              count: qVals.filter((x) => Number(x) >= 9).length,
-                            },
-                            {
-                              label: 'Neutros (7–8)',
-                              count: qVals.filter((x) => Number(x) === 7 || Number(x) === 8).length,
-                            },
-                            {
-                              label: 'Detratores (0–6)',
-                              count: qVals.filter((x) => Number(x) <= 6).length,
-                            },
-                          ];
-                        }
+                {activeResultSurvey.privacyMode === 'anonima_com_controle' && (
+                  <div className="flex items-center gap-2 text-xs text-slate-600 bg-slate-100 border border-slate-200 rounded-xl px-4 py-2.5">
+                    <Lock className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    <span>
+                      Modo anônimo ativo: a aba <strong>Quem respondeu</strong> mostra apenas os nomes para controle de participação, sem vínculo com as respostas individuais.
+                    </span>
+                  </div>
+                )}
 
-                        const totalCount =
-                          q.type === 'selecao_multipla'
-                            ? Math.max(1, qVals.length)
-                            : Math.max(
-                                1,
-                                buckets.reduce((a, b) => a + b.count, 0)
-                              );
+                {resultsSubView === 'resumo' && (
+                  <div className="space-y-3">
+                    {activeResultSurvey.questions.map((q, qIdx) => {
+                      const qVals = activeResultResponses
+                        .map((r) => r.answers[q.id])
+                        .filter((v) => v !== undefined && v !== null && v !== '');
 
+                      if (q.type === 'resposta_curta' || q.type === 'resposta_longa') {
                         return (
                           <div
                             key={q.id}
                             className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3"
                           >
-                            <div className="flex items-baseline justify-between gap-2">
-                              <h4 className="text-xs font-bold text-slate-900">
-                                {qIdx + 1}. {q.title}
-                              </h4>
-                              <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                                {qVals.length} resposta(s)
-                              </span>
-                            </div>
-
-                            <div className="space-y-2">
-                              {buckets.map((b) => {
-                                const pct = Math.round((b.count / totalCount) * 100);
-                                return (
-                                  <div key={b.label} className="space-y-1">
-                                    <div className="flex items-center justify-between text-xs text-slate-700">
-                                      <span>{b.label}</span>
-                                      <span className="font-mono tabular-nums text-[11px] text-slate-500">
-                                        {b.count} ({pct}%)
-                                      </span>
-                                    </div>
-                                    <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                                      <div
-                                        className="h-full bg-indigo-600 rounded-full"
-                                        style={{ width: `${pct}%` }}
-                                      />
-                                    </div>
+                            <h4 className="text-xs font-bold text-slate-900">
+                              {qIdx + 1}. {q.title}
+                            </h4>
+                            {qVals.length === 0 ? (
+                              <p className="text-xs text-slate-400">Nenhuma resposta textual.</p>
+                            ) : (
+                              <div className="space-y-2 max-h-60 overflow-y-auto">
+                                {qVals.map((val, i) => (
+                                  <div
+                                    key={i}
+                                    className="text-xs text-slate-700 bg-slate-50 rounded-xl px-3.5 py-2.5 border border-slate-100"
+                                  >
+                                    {String(val)}
                                   </div>
-                                );
-                              })}
-                            </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         );
-                      })}
-                    </div>
-                  )}
+                      }
 
-                  {resultsSubView === 'respostas' && (
-                    <div className="space-y-3">
-                      {activeResultResponses.length === 0 ? (
-                        <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-xs text-slate-500">
-                          Nenhuma resposta recebida ainda.
-                        </div>
-                      ) : (
-                        activeResultResponses.map((r, idx) => (
-                          <div
-                            key={r.id}
-                            className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                              <div className="text-xs">
-                                <span className="font-bold text-slate-900">
-                                  {r.anonymous
-                                    ? `Resposta anônima #${activeResultResponses.length - idx}`
-                                    : r.respondentName || 'Visitante'}
-                                </span>
-                                {!r.anonymous && r.respondentPhone && (
-                                  <span className="text-slate-500 ml-2 tabular-nums">
-                                    · {r.respondentPhone}
-                                  </span>
-                                )}
-                                {r.leadId && (
-                                  <span className="text-indigo-700 font-semibold ml-2">
-                                    · Novo Lead
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-3 text-[11px] text-slate-500 tabular-nums">
-                                {typeof r.computedScorePercent === 'number' && (
-                                  <span className="font-semibold text-slate-800">
-                                    Nota: {(r.computedScorePercent / 10).toFixed(1)}/10
-                                  </span>
-                                )}
-                                <span>
-                                  {new Date(r.submittedAt).toLocaleString('pt-BR', {
-                                    day: '2-digit',
-                                    month: '2-digit',
-                                    year: '2-digit',
-                                    hour: r.anonymous ? undefined : '2-digit',
-                                    minute: r.anonymous ? undefined : '2-digit',
-                                  })}
-                                </span>
-                              </div>
-                            </div>
+                      let buckets: Array<{ label: string; count: number }> = [];
+                      if (
+                        q.type === 'multipla_escolha' ||
+                        q.type === 'selecao_multipla' ||
+                        q.type === 'menu_suspenso'
+                      ) {
+                        const flat = qVals.flatMap((v) =>
+                          Array.isArray(v) ? v.map(String) : [String(v)]
+                        );
+                        buckets = (q.options || []).map((opt) => ({
+                          label: opt.label,
+                          count: flat.filter((x) => x === opt.label).length,
+                        }));
+                      } else if (q.type === 'sim_nao') {
+                        buckets = ['Sim', 'Não'].map((lbl) => ({
+                          label: lbl,
+                          count: qVals.filter((x) => String(x) === lbl).length,
+                        }));
+                      } else if (q.type === 'escala_satisfacao') {
+                        buckets = SATISFACTION_SCALE_OPTIONS.map((item) => ({
+                          label: `${item.value} · ${item.label}`,
+                          count: qVals.filter(
+                            (x) =>
+                              Number(x) === item.value ||
+                              String(x).toLowerCase() === item.label.toLowerCase()
+                          ).length,
+                        }));
+                      } else if (q.type === 'escala_likert' || q.type === 'estrelas') {
+                        buckets = [1, 2, 3, 4, 5].map((n) => ({
+                          label: q.type === 'estrelas' ? `${n} estrela(s)` : `${n}`,
+                          count: qVals.filter((x) => Number(x) === n).length,
+                        }));
+                      } else if (q.type === 'nps') {
+                        buckets = [
+                          {
+                            label: 'Promotores (9–10)',
+                            count: qVals.filter((x) => Number(x) >= 9).length,
+                          },
+                          {
+                            label: 'Neutros (7–8)',
+                            count: qVals.filter((x) => Number(x) === 7 || Number(x) === 8).length,
+                          },
+                          {
+                            label: 'Detratores (0–6)',
+                            count: qVals.filter((x) => Number(x) <= 6).length,
+                          },
+                        ];
+                      }
 
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-                              {activeResultSurvey.questions.map((q) => {
-                                const val = r.answers[q.id];
-                                if (val === undefined || val === null || val === '') return null;
-                                return (
-                                  <div key={q.id} className="space-y-0.5">
-                                    <p className="text-[11px] text-slate-500">{q.title}</p>
-                                    <p className="font-medium text-slate-800">
-                                      {Array.isArray(val) ? val.join(', ') : String(val)}
-                                    </p>
+                      const totalCount =
+                        q.type === 'selecao_multipla'
+                          ? Math.max(1, qVals.length)
+                          : Math.max(
+                              1,
+                              buckets.reduce((a, b) => a + b.count, 0)
+                            );
+
+                      return (
+                        <div
+                          key={q.id}
+                          className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3"
+                        >
+                          <div className="flex items-baseline justify-between gap-2">
+                            <h4 className="text-xs font-bold text-slate-900">
+                              {qIdx + 1}. {q.title}
+                            </h4>
+                            <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                              {qVals.length} resposta(s)
+                            </span>
+                          </div>
+
+                          <div className="space-y-2">
+                            {buckets.map((b) => {
+                              const pct = Math.round((b.count / totalCount) * 100);
+                              return (
+                                <div key={b.label} className="space-y-1">
+                                  <div className="flex items-center justify-between text-xs text-slate-700">
+                                    <span>{b.label}</span>
+                                    <span className="font-mono tabular-nums text-[11px] text-slate-500">
+                                      {b.count} ({pct}%)
+                                    </span>
                                   </div>
-                                );
-                              })}
+                                  <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                                    <div
+                                      className="h-full bg-indigo-600 rounded-full"
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {resultsSubView === 'respostas' && (
+                  <div className="space-y-3">
+                    {activeResultResponses.length === 0 ? (
+                      <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-xs text-slate-500">
+                        Nenhuma resposta recebida ainda.
+                      </div>
+                    ) : (
+                      activeResultResponses.map((r, idx) => (
+                        <div
+                          key={r.id}
+                          className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-bold text-slate-900">
+                                {r.anonymous
+                                  ? `Resposta anônima #${activeResultResponses.length - idx}`
+                                  : r.respondentName || 'Visitante'}
+                              </span>
+                              {!r.anonymous && r.respondentPhone && (
+                                <span className="text-slate-500 tabular-nums">
+                                  · {r.respondentPhone}
+                                </span>
+                              )}
+                              {r.leadId && (
+                                <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">
+                                  Novo Lead
+                                </span>
+                              )}
+                              {r.leadTemperature && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    r.leadTemperature === 'Quente'
+                                      ? 'bg-rose-50 text-rose-700'
+                                      : r.leadTemperature === 'Morno'
+                                      ? 'bg-amber-50 text-amber-800'
+                                      : 'bg-slate-100 text-slate-600'
+                                  }`}
+                                >
+                                  Lead {r.leadTemperature}
+                                </span>
+                              )}
+                              {r.rewardDelivered && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 text-[10px] font-semibold">
+                                  <Gift className="w-3 h-3" />
+                                  Brinde liberado
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-3 text-[11px] text-slate-500 tabular-nums">
+                              {typeof r.computedScorePercent === 'number' && (
+                                <span className="font-semibold text-slate-800">
+                                  Nota: {(r.computedScorePercent / 10).toFixed(1)}/10
+                                </span>
+                              )}
+                              <span>
+                                {new Date(r.submittedAt).toLocaleString('pt-BR', {
+                                  day: '2-digit',
+                                  month: '2-digit',
+                                  year: '2-digit',
+                                  hour: r.anonymous ? undefined : '2-digit',
+                                  minute: r.anonymous ? undefined : '2-digit',
+                                })}
+                              </span>
                             </div>
                           </div>
-                        ))
-                      )}
-                    </div>
-                  )}
 
-                  {resultsSubView === 'participantes' && (
-                    <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-                      {activeResultParticipations.length === 0 ? (
-                        <p className="p-8 text-center text-xs text-slate-500">
-                          Nenhum participante identificado ainda.
-                        </p>
-                      ) : (
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-xs text-left">
-                            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                              <tr>
-                                <th className="px-4 py-2.5 font-semibold">Nome</th>
-                                <th className="px-4 py-2.5 font-semibold">WhatsApp</th>
-                                <th className="px-4 py-2.5 font-semibold">Perfil</th>
-                                <th className="px-4 py-2.5 font-semibold text-right">
-                                  Respondido em
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100">
-                              {activeResultParticipations.map((p) => (
-                                <tr key={p.id} className="hover:bg-slate-50">
-                                  <td className="px-4 py-2.5 font-semibold text-slate-900">
-                                    {p.participantName}
-                                    {p.leadId && (
-                                      <span className="text-indigo-700 font-normal ml-1.5">
-                                        · Lead criado
-                                      </span>
-                                    )}
-                                  </td>
-                                  <td className="px-4 py-2.5 text-slate-600 tabular-nums">
-                                    {p.participantPhone || '—'}
-                                  </td>
-                                  <td className="px-4 py-2.5 text-slate-600 capitalize">
-                                    {p.participantType.replace('_', ' ')}
-                                  </td>
-                                  <td className="px-4 py-2.5 text-right text-slate-500 tabular-nums">
-                                    {new Date(p.respondedAt).toLocaleString('pt-BR')}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                            {activeResultSurvey.questions.map((q) => {
+                              const val = r.answers[q.id];
+                              if (val === undefined || val === null || val === '') return null;
+                              const displayVal =
+                                q.type === 'escala_satisfacao' && Number.isFinite(Number(val))
+                                  ? `${val} · ${
+                                      SATISFACTION_SCALE_OPTIONS.find(
+                                        (o) => o.value === Number(val)
+                                      )?.label || ''
+                                    }`
+                                  : Array.isArray(val)
+                                  ? val.join(', ')
+                                  : String(val);
+                              return (
+                                <div key={q.id} className="space-y-0.5">
+                                  <p className="text-[11px] text-slate-500">{q.title}</p>
+                                  <p className="font-medium text-slate-800">{displayVal}</p>
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-            </>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {resultsSubView === 'participantes' && (
+                  <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                    {activeResultParticipations.length === 0 ? (
+                      <p className="p-8 text-center text-xs text-slate-500">
+                        Nenhum participante identificado ainda.
+                      </p>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs text-left">
+                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                            <tr>
+                              <th className="px-4 py-2.5 font-semibold">Nome</th>
+                              <th className="px-4 py-2.5 font-semibold">WhatsApp</th>
+                              <th className="px-4 py-2.5 font-semibold">Perfil</th>
+                              <th className="px-4 py-2.5 font-semibold">Brinde</th>
+                              <th className="px-4 py-2.5 font-semibold text-right">
+                                Respondido em
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {activeResultParticipations.map((p) => (
+                              <tr key={p.id} className="hover:bg-slate-50">
+                                <td className="px-4 py-2.5 font-semibold text-slate-900">
+                                  {p.participantName}
+                                  {p.leadId && (
+                                    <span className="text-indigo-700 font-normal ml-1.5">
+                                      · Lead criado
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-4 py-2.5 text-slate-600 tabular-nums">
+                                  {p.participantPhone || '—'}
+                                </td>
+                                <td className="px-4 py-2.5 text-slate-600 capitalize">
+                                  {p.participantType.replace('_', ' ')}
+                                </td>
+                                <td className="px-4 py-2.5 text-slate-600">
+                                  {p.rewardDelivered ? (
+                                    <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
+                                      <Gift className="w-3.5 h-3.5" />
+                                      Liberado
+                                    </span>
+                                  ) : (
+                                    '—'
+                                  )}
+                                </td>
+                                <td className="px-4 py-2.5 text-right text-slate-500 tabular-nums">
+                                  {new Date(p.respondedAt).toLocaleString('pt-BR')}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )
           )}
         </div>
       )}
 
-      {/* TAB 4: COMPARATIVOS & DESEMPENHO */}
+      {/* ========================================================= */}
+      {/* VIEW 4: COMPARATIVOS & DESEMPENHO                          */}
+      {/* ========================================================= */}
       {activeTab === 'comparativos' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1542,13 +2517,9 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Teacher Performance */}
             <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-slate-900">Desempenho · Professores</h3>
-                <span className="text-[11px] text-slate-500">
-                  Integrado à futura Avaliação de Desempenho
-                </span>
               </div>
               {aggregate.teacherAverages.length === 0 ? (
                 <p className="text-xs text-slate-400 py-4">
@@ -1576,7 +2547,6 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
               )}
             </div>
 
-            {/* Staff Performance */}
             <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-slate-900">Desempenho · Colaboradores</h3>
@@ -1609,7 +2579,6 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
             </div>
           </div>
 
-          {/* Comparative across all surveys */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
             <h3 className="text-sm font-bold text-slate-900">
               Comparativo entre Pesquisas e Cursos
@@ -1633,9 +2602,7 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
                   <tbody className="divide-y divide-slate-100">
                     {aggregate.comparativeBySurvey.map((row) => (
                       <tr key={row.surveyId} className="hover:bg-slate-50">
-                        <td className="px-3 py-2.5 font-semibold text-slate-900">
-                          {row.title}
-                        </td>
+                        <td className="px-3 py-2.5 font-semibold text-slate-900">{row.title}</td>
                         <td className="px-3 py-2.5 text-slate-600">
                           {SURVEY_SCORE_TARGET_LABELS[row.scoreTarget]}
                           {row.targetEntityName ? ` · ${row.targetEntityName}` : ''}
@@ -1664,9 +2631,7 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-sm w-full p-6 space-y-4 text-center shadow-xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900 truncate">
-                {qrModal.survey.title}
-              </h3>
+              <h3 className="text-sm font-bold text-slate-900 truncate">{qrModal.survey.title}</h3>
               <button
                 type="button"
                 onClick={() => setQrModal(null)}
@@ -1693,7 +2658,7 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
               <a
                 href={qrModal.url}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="w-full py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5"
               >
                 <ExternalLink className="w-3.5 h-3.5" />

@@ -72,7 +72,10 @@ import {
   getGradeAssessmentEntries,
   resolveEffectiveGradingConfig,
 } from '../../utils/gradingConfig';
-import { EMPTY_SCHOOL_INFO } from '../../services/store';
+import { EMPTY_SCHOOL_INFO, useSchoolStore } from '../../services/store';
+import { PedagogicalAlertsTab } from './PedagogicalAlertsTab';
+import { PedagogicalDocsTab } from './PedagogicalDocsTab';
+import { computePedagogicalCompliance } from '../../utils/pedagogicalComplianceEngine';
 
 interface Props {
   classes: ClassItem[];
@@ -226,7 +229,61 @@ export const Professores: React.FC<Props> = ({
 
   const visibleClasses = isProfessorRole && !showAllClasses ? teacherAssignedClasses : classes;
 
-  // Tabs: 0: Dashboard, 1: Turmas & Diário, 2: Exercícios & Tarefas, 3: Central de Correções, 4: Meus Alunos, 5: Ocorrências
+  const schoolStore = useSchoolStore();
+  const [ppiSuggestedStudentId, setPpiSuggestedStudentId] = useState<string | undefined>(undefined);
+
+  const scopedClassIdsForCompliance = React.useMemo(
+    () => (isProfessorRole && !showAllClasses ? teacherAssignedClasses.map((c) => c.id) : undefined),
+    [isProfessorRole, showAllClasses, teacherAssignedClasses]
+  );
+
+  const pedagogicalComplianceSummary = React.useMemo(() => {
+    const allowedSet = scopedClassIdsForCompliance ? new Set(scopedClassIdsForCompliance) : null;
+    const scopedClasses = allowedSet ? classes.filter((c) => allowedSet.has(c.id)) : classes;
+    const scopedStudents = allowedSet
+      ? students.filter(
+          (s) =>
+            allowedSet.has(s.classId) ||
+            scopedClasses.some((c) => (c.enrolledStudentIds || []).includes(s.id))
+        )
+      : students;
+    return computePedagogicalCompliance({
+      schoolInfo,
+      classes: scopedClasses,
+      students: scopedStudents,
+      teachers,
+      colaboradores,
+      events: schoolStore.events,
+      attendance,
+      lessonLogs,
+      grades,
+      assignments,
+      submissions,
+      occurrences,
+      ppiDocuments: schoolStore.pedagogicalPpis || [],
+      lessonPlans: schoolStore.pedagogicalLessonPlans || [],
+      alertAcks: schoolStore.pedagogicalAlertAcks || [],
+    }).summary;
+  }, [
+    scopedClassIdsForCompliance,
+    schoolInfo,
+    classes,
+    students,
+    teachers,
+    colaboradores,
+    schoolStore.events,
+    attendance,
+    lessonLogs,
+    grades,
+    assignments,
+    submissions,
+    occurrences,
+    schoolStore.pedagogicalPpis,
+    schoolStore.pedagogicalLessonPlans,
+    schoolStore.pedagogicalAlertAcks,
+  ]);
+
+  // Tabs: 0: Dashboard, 1: Turmas & Diário, 2: Exercícios & Tarefas, 3: Central de Correções, 4: Meus Alunos, 5: Ocorrências, 6: Pendências & Alertas, 7: PPI & Planos
   const [activeTab, setActiveTab] = useState<number>(initialTab);
 
   useEffect(() => {
@@ -889,6 +946,16 @@ export const Professores: React.FC<Props> = ({
             },
             { label: 'Meus Alunos', icon: Users, idx: 4 },
             { label: 'Ocorrências Pedagógicas', icon: AlertCircle, idx: 5 },
+            {
+              label:
+                pedagogicalComplianceSummary.total > 0
+                  ? `Pendências & Alertas (${pedagogicalComplianceSummary.total})`
+                  : 'Pendências & Alertas',
+              icon: AlertTriangle,
+              idx: 6,
+              highlight: pedagogicalComplianceSummary.critical > 0,
+            },
+            { label: 'PPI & Planos', icon: FileSignature, idx: 7 },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.idx;
@@ -2527,6 +2594,32 @@ export const Professores: React.FC<Props> = ({
             )}
           </div>
         </div>
+      )}
+
+      {/* TAB 6: CENTRAL DE PENDÊNCIAS & ALERTAS */}
+      {activeTab === 6 && (
+        <PedagogicalAlertsTab
+          currentUser={currentUser}
+          scopedClassIds={scopedClassIdsForCompliance}
+          onJumpToTab={(targetTab, classId, _sourceDocId, studentId) => {
+            if (classId) setSelectedClassId(classId);
+            if (targetTab === 7 && studentId) {
+              setPpiSuggestedStudentId(studentId);
+            } else {
+              setPpiSuggestedStudentId(undefined);
+            }
+            setActiveTab(targetTab);
+          }}
+        />
+      )}
+
+      {/* TAB 7: PPI & PLANOS DE AULA */}
+      {activeTab === 7 && (
+        <PedagogicalDocsTab
+          currentUser={currentUser}
+          scopedClassIds={scopedClassIdsForCompliance}
+          initialStudentIdForPpi={ppiSuggestedStudentId}
+        />
       )}
 
       {/* MODAL 1: REGISTRAR AULA (SUBTAB 3 FIX) */}

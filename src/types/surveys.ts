@@ -1,12 +1,14 @@
 export type SurveyQuestionType =
   | 'multipla_escolha'
   | 'selecao_multipla'
-  | 'escala_likert'
   | 'nps'
   | 'estrelas'
   | 'sim_nao'
   | 'resposta_curta'
-  | 'resposta_longa';
+  | 'resposta_longa'
+  | 'menu_suspenso'
+  | 'escala_satisfacao'
+  | 'escala_likert';
 
 export type SurveyPrivacyMode =
   | 'nominal'
@@ -29,6 +31,31 @@ export type SurveyScoreTarget =
 
 export type SurveyStatus = 'rascunho' | 'ativa' | 'encerrada';
 
+export type SurveyKind = 'pesquisa' | 'avaliacao';
+export type SurveyScope = 'interna' | 'externa';
+
+export type SurveyQuestionImpact =
+  | 'nenhum'
+  | 'matriz_min'
+  | 'avaliacao_docente'
+  | 'satisfacao_nps'
+  | 'infraestrutura'
+  | 'qualificacao_lead';
+
+export type SurveyRewardType = 'voucher' | 'pdf' | 'link' | 'brinde';
+
+export interface SurveyRewardConfig {
+  enabled: boolean;
+  type: SurveyRewardType;
+  title: string;
+  description?: string;
+  voucherCode?: string;
+  fileName?: string;
+  fileDataUrl?: string;
+  externalUrl?: string;
+  ctaLabel?: string;
+}
+
 export type SurveyParticipantType =
   | 'aluno'
   | 'cliente'
@@ -47,6 +74,8 @@ export interface SurveyQuestion {
   id: string;
   title: string;
   description?: string;
+  categoryTag?: string;
+  impact?: SurveyQuestionImpact;
   type: SurveyQuestionType;
   required: boolean;
   weight?: number; // Default 1
@@ -64,6 +93,12 @@ export interface SurveyDefinition {
   welcomeMessage?: string;
   thankYouMessage?: string;
   status: SurveyStatus;
+  kind?: SurveyKind;
+  scope?: SurveyScope;
+  evaluationYear?: number;
+  tagLabel?: string;
+  estimatedMinutes?: number;
+  templateOriginId?: string;
   audience: SurveyAudience;
   privacyMode: SurveyPrivacyMode;
   allowNewLeads: boolean;
@@ -71,6 +106,7 @@ export interface SurveyDefinition {
   targetEntityId?: string;
   targetEntityName?: string;
   weightForAggregate?: number; // Default 1
+  reward?: SurveyRewardConfig;
   questions: SurveyQuestion[];
   createdById?: string;
   createdByName?: string;
@@ -89,6 +125,8 @@ export interface SurveyParticipation {
   participantEmail?: string;
   linkedEntityId?: string;
   leadId?: string;
+  evaluationYear?: number;
+  rewardDelivered?: boolean;
   respondedAt: string;
 }
 
@@ -111,6 +149,9 @@ export interface SurveyResponse {
   linkedEntityId?: string;
   /** Only populated when anonymous === false */
   leadId?: string;
+  evaluationYear?: number;
+  leadTemperature?: 'Quente' | 'Morno' | 'Frio';
+  rewardDelivered?: boolean;
   answers: Record<string, SurveyAnswerValue>;
   computedScorePercent?: number; // 0 to 100
   npsScore?: number; // 0 to 10 if NPS question answered

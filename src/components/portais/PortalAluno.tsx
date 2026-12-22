@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Student,
   ClassItem,
@@ -14,6 +14,18 @@ import {
   LessonLog,
   PedagogicalOccurrence,
 } from '../../types';
+import { StudentPendingAlertsBanner } from './StudentPendingAlertsBanner';
+import { AnnouncementsSlider } from './AnnouncementsSlider';
+import { ImportantAnnouncementPopup } from './ImportantAnnouncementPopup';
+import {
+  filterVisibleAnnouncements,
+  formatShortBrDate,
+  getAnnouncementCategoryMeta,
+  getSafeExternalUrl,
+  getSeenAnnouncementIds,
+  markAnnouncementsSeen,
+} from '../../utils/announcementHelpers';
+import { syncAppBadge, syncDocumentTitleBadge } from '../../utils/pwaBadge';
 import {
   GraduationCap,
   BookOpen,
@@ -39,12 +51,19 @@ import {
   RefreshCw,
   FolderOpen,
   Loader2,
+  Megaphone,
+  AlertTriangle,
+  Eye,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { DriveFileEntry } from '../../services/driveDatabase';
 import { googleAppsScriptService } from '../../services/googleAppsScriptService';
 import { getGradeAssessmentEntries } from '../../utils/gradingConfig';
-import { getActiveClassEnrollments, summarizeContractedCourses } from '../../utils/staffHelpers';
+import {
+  getActiveClassEnrollments,
+  getEffectiveContratanteFromStudent,
+  summarizeContractedCourses,
+} from '../../utils/staffHelpers';
 import { downloadFileSmart, useResolvedMediaUrl } from '../../services/offlineStorage';
 
 interface Props {
@@ -89,12 +108,21 @@ export const PortalAluno: React.FC<Props> = ({
   onOpenContract,
 }) => {
   const [activeTab, setActiveTab] = useState<
-    'boletim' | 'exercicios' | 'presenca' | 'materiais' | 'financeiro' | 'documentos' | 'avisos'
+    | 'boletim'
+    | 'exercicios'
+    | 'presenca'
+    | 'materiais'
+    | 'financeiro'
+    | 'contratos'
+    | 'documentos'
+    | 'avisos'
   >('boletim');
   const [showDocModal, setShowDocModal] = useState(false);
   const [docType, setDocType] = useState('Declaração de Matrícula & Frequência');
   const [docNotes, setDocNotes] = useState('');
   const [previewDoc, setPreviewDoc] = useState<DocumentRequest | null>(null);
+  const [reopenPopupAnn, setReopenPopupAnn] = useState<SchoolAnnouncement | null>(null);
+  const [seenAnnVersion, setSeenAnnVersion] = useState(0);
 
   // Assignment submission modal state
   const [selectedAssignmentForSub, setSelectedAssignmentForSub] = useState<CourseAssignment | null>(null);
@@ -186,13 +214,64 @@ export const PortalAluno: React.FC<Props> = ({
       ? summarizeContractedCourses(student.enrolledCourses)
       : null;
 
+  const contratanteInfo = getEffectiveContratanteFromStudent(student);
+  const isSelfResponsible = contratanteInfo.isSelfResponsible;
+
+  useEffect(() => {
+    if (!isSelfResponsible && (activeTab === 'financeiro' || activeTab === 'contratos')) {
+      setActiveTab('boletim');
+    }
+  }, [isSelfResponsible, activeTab]);
+
   const studentDocRequests = documentRequests.filter((d) => d.studentId === student.id);
   const studentClass = classes.find((c) => c.id === student.classId);
   const studentGrades = grades.filter((g) => g.studentId === student.id);
-  const studentBillets = billets.filter((b) => b.studentId === student.id);
+  const studentBillets = isSelfResponsible ? billets.filter((b) => b.studentId === student.id) : [];
+  const openBilletsCount = studentBillets.filter(
+    (b) => b.status === 'Aberto' || b.status === 'Vencido'
+  ).length;
+  const overdueBilletsCount = studentBillets.filter((b) => b.status === 'Vencido').length;
+  const openBilletsTotal = studentBillets
+    .filter((b) => b.status === 'Aberto' || b.status === 'Vencido')
+    .reduce((acc, b) => acc + Number(b.amount || 0), 0);
+  const paidBilletsTotal = studentBillets
+    .filter((b) => b.status === 'Pago')
+    .reduce((acc, b) => acc + Number(b.amount || 0), 0);
   const classMaterials = materials.filter((m) => activeClassIds.has(m.classId));
   const classAssignments = assignments.filter((a) => activeClassIds.has(a.classId));
-  const studentContract = contracts.find((c) => c.studentId === student.id);
+  const studentContracts = isSelfResponsible
+    ? contracts.filter((c) => c.studentId === student.id)
+    : [];
+  const pendingContractsCount = studentContracts.filter((c) => c.status !== 'Assinado').length;
+
+  const visibleAnnouncements = React.useMemo(
+    () =>
+      filterVisibleAnnouncements(
+        announcements,
+        isSelfResponsible ? 'aluno_responsavel' : 'aluno'
+      ),
+    [announcements, isSelfResponsible]
+  );
+  const popupUserKey = `student:${student.id}`;
+  const seenAnnouncementIds = React.useMemo(
+    () => getSeenAnnouncementIds(popupUserKey),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [popupUserKey, seenAnnVersion, announcements]
+  );
+  const unreadAnnouncementsCount = React.useMemo(
+    () => visibleAnnouncements.filter((a) => !seenAnnouncementIds.has(a.id)).length,
+    [visibleAnnouncements, seenAnnouncementIds]
+  );
+
+  useEffect(() => {
+    if (activeTab === 'avisos' && visibleAnnouncements.length > 0) {
+      markAnnouncementsSeen(
+        popupUserKey,
+        visibleAnnouncements.map((a) => a.id)
+      );
+      setSeenAnnVersion((v) => v + 1);
+    }
+  }, [activeTab, popupUserKey, visibleAnnouncements]);
   const classLessonLogs = lessonLogs
     .filter((l) => activeClassIds.has(l.classId))
     .sort((a, b) => b.date.localeCompare(a.date));
@@ -208,6 +287,16 @@ export const PortalAluno: React.FC<Props> = ({
   const pendingAssignmentsCount = classAssignments.filter(
     (a) => !getSubmissionForAssignment(a.id)
   ).length;
+
+  const studentBadgeCount =
+    unreadAnnouncementsCount +
+    pendingAssignmentsCount +
+    (isSelfResponsible ? overdueBilletsCount + pendingContractsCount : 0);
+
+  useEffect(() => {
+    syncAppBadge(studentBadgeCount);
+    syncDocumentTitleBadge(studentBadgeCount);
+  }, [studentBadgeCount]);
 
   // Calculate overall attendance for this student
   let totalClasses = 0;
@@ -302,7 +391,7 @@ export const PortalAluno: React.FC<Props> = ({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 bg-indigo-500/20 text-indigo-300 rounded-full text-xs font-semibold border border-indigo-400/30">
-                Portal do Aluno
+                {isSelfResponsible ? 'Portal Integrado · Aluno & Responsável' : 'Portal do Aluno'}
               </span>
               <span className="text-xs text-slate-300">CPF: {student.cpf}</span>
             </div>
@@ -333,20 +422,28 @@ export const PortalAluno: React.FC<Props> = ({
           <div className="flex items-start gap-3">
             <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
             <div className="text-xs space-y-0.5">
-              <p className="font-bold text-sm">Matrícula Suspensa por Pendência Financeira</p>
+              <p className="font-bold text-sm">
+                {isSelfResponsible
+                  ? 'Matrícula Suspensa por Pendência Financeira'
+                  : 'Matrícula Temporariamente Suspensa'}
+              </p>
               <p className="text-amber-900">
-                {student.suspensionInfo?.reason ||
-                  'Suas aulas estão temporariamente suspensas até a regularização dos débitos em aberto.'}
+                {isSelfResponsible
+                  ? student.suspensionInfo?.reason ||
+                    'Suas aulas estão temporariamente suspensas até a regularização dos débitos em aberto.'
+                  : 'Suas aulas estão temporariamente suspensas. Peça ao seu responsável financeiro para verificar a situação junto à secretaria.'}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setActiveTab('financeiro')}
-            className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-xs transition"
-          >
-            Ver Boletos / Regularizar
-          </button>
+          {isSelfResponsible && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('financeiro')}
+              className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-xs transition"
+            >
+              Ver Boletos / Regularizar
+            </button>
+          )}
         </div>
       )}
 
@@ -362,6 +459,14 @@ export const PortalAluno: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Slide / Carrossel de Avisos, Propagandas e Eventos */}
+      {visibleAnnouncements.length > 0 && (
+        <AnnouncementsSlider
+          announcements={visibleAnnouncements}
+          onViewAll={() => setActiveTab('avisos')}
+        />
+      )}
+
       {/* Tabs Bar */}
       <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl shadow-sm border border-slate-200 overflow-x-auto subtle-scrollbar md:overflow-visible">
         <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap text-xs font-semibold">
@@ -375,19 +480,34 @@ export const PortalAluno: React.FC<Props> = ({
             },
             { id: 'presenca', label: 'Frequência & Aulas', icon: Calendar },
             { id: 'materiais', label: 'Biblioteca & Materiais', icon: BookOpen, badge: classMaterials.length },
-            {
-              id: 'financeiro',
-              label: 'Mensalidades & Boletos',
-              icon: CreditCard,
-              badge: studentBillets.filter((b) => b.status === 'Aberto' || b.status === 'Vencido').length,
-            },
+            ...(isSelfResponsible
+              ? [
+                  {
+                    id: 'financeiro',
+                    label: 'Mensalidades & Boletos',
+                    icon: CreditCard,
+                    badge: openBilletsCount,
+                  },
+                  {
+                    id: 'contratos',
+                    label: 'Contratos',
+                    icon: PenTool,
+                    badge: pendingContractsCount,
+                  },
+                ]
+              : []),
             {
               id: 'documentos',
-              label: 'Documentos & Contratos',
+              label: 'Documentos',
               icon: FileText,
               badge: studentDocRequests.filter((d) => d.status === 'Disponível').length,
             },
-            { id: 'avisos', label: 'Mural de Avisos', icon: Bell, badge: announcements.length },
+            {
+              id: 'avisos',
+              label: 'Mural de Avisos',
+              icon: Bell,
+              badge: unreadAnnouncementsCount > 0 ? unreadAnnouncementsCount : visibleAnnouncements.length,
+            },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -415,7 +535,17 @@ export const PortalAluno: React.FC<Props> = ({
       </div>
 
       {/* Tab Contents */}
-      <div className="animate-in fade-in duration-200">
+      <div className="space-y-5 animate-in fade-in duration-200">
+        <StudentPendingAlertsBanner
+          student={student}
+          classes={classes}
+          attendance={attendance}
+          grades={grades}
+          assignments={assignments}
+          submissions={submissions}
+          heading="Seus avisos e pendências"
+          onNavigate={(target) => setActiveTab(target)}
+        />
         {/* BOLETIM */}
         {activeTab === 'boletim' && (
           <div className="space-y-6">
@@ -1049,131 +1179,186 @@ export const PortalAluno: React.FC<Props> = ({
           </div>
         )}
 
-        {/* FINANCEIRO */}
-        {activeTab === 'financeiro' && (
-          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
-            <h3 className="font-bold text-sm text-slate-900">Meus Boletos & Carnê de Mensalidades</h3>
-            <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
-              <div className="overflow-x-auto subtle-scrollbar">
-              <table className="w-full text-left min-w-[520px]">
-                <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
-                  <tr>
-                    <th className="p-3">Mês Ref.</th>
-                    <th className="p-3">Vencimento</th>
-                    <th className="p-3">Valor</th>
-                    <th className="p-3">Status</th>
-                    <th className="p-3 text-right">Ação</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {studentBillets.map((b) => (
-                    <tr key={b.id} className="hover:bg-slate-50">
-                      <td className="p-3 font-semibold text-slate-900">{b.referenceMonth}</td>
-                      <td className="p-3 font-mono tabular-nums">{new Date(b.dueDate).toLocaleDateString('pt-BR')}</td>
-                      <td className="p-3 font-bold font-mono tabular-nums">R$ {b.amount.toFixed(2)}</td>
-                      <td className="p-3">
-                        <span
-                          className={`px-2 py-0.5 rounded font-semibold text-[10px] ${
-                            b.status === 'Pago'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {b.status}
-                        </span>
-                      </td>
-                      <td className="p-3 text-right">
-                        <button
-                          onClick={() => onOpenBillet(b)}
-                          className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg font-medium transition"
-                        >
-                          Ver Boleto / PIX
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        {/* FINANCEIRO (SOMENTE ALUNO QUE É PRÓPRIO RESPONSÁVEL) */}
+        {isSelfResponsible && activeTab === 'financeiro' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="bg-white rounded-2xl border border-slate-200 p-4">
+                <span className="text-[11px] font-semibold text-slate-500 uppercase">Em Aberto / Vencidos</span>
+                <p className="text-2xl font-bold font-mono tabular-nums text-amber-700 mt-1">
+                  R$ {openBilletsTotal.toFixed(2)}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                  {openBilletsCount} parcela(s){overdueBilletsCount > 0 ? ` · ${overdueBilletsCount} vencida(s)` : ''}
+                </p>
               </div>
+              <div className="bg-white rounded-2xl border border-slate-200 p-4">
+                <span className="text-[11px] font-semibold text-slate-500 uppercase">Total Pago</span>
+                <p className="text-2xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
+                  R$ {paidBilletsTotal.toFixed(2)}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                  {studentBillets.filter((b) => b.status === 'Pago').length} boleto(s) quitado(s)
+                </p>
+              </div>
+              <div className="bg-white rounded-2xl border border-slate-200 p-4">
+                <span className="text-[11px] font-semibold text-slate-500 uppercase">Responsável Financeiro</span>
+                <p className="text-sm font-bold text-slate-900 mt-1 truncate">{contratanteInfo.name || student.name}</p>
+                <p className="text-[11px] text-slate-500 mt-0.5">Você mesmo (contratante titular)</p>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
+              <h3 className="font-bold text-sm text-slate-900">Meus Boletos &amp; Carnê de Mensalidades</h3>
+              {studentBillets.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                  Nenhum boleto lançado no momento.
+                </div>
+              ) : (
+                <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+                  <div className="overflow-x-auto subtle-scrollbar">
+                    <table className="w-full text-left min-w-[520px]">
+                      <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase font-semibold">
+                        <tr>
+                          <th className="p-3">Mês Ref.</th>
+                          <th className="p-3">Vencimento</th>
+                          <th className="p-3">Valor</th>
+                          <th className="p-3">Status</th>
+                          <th className="p-3 text-right">Ação</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {studentBillets.map((b) => (
+                          <tr key={b.id} className="hover:bg-slate-50">
+                            <td className="p-3 font-semibold text-slate-900">{b.referenceMonth}</td>
+                            <td className="p-3 font-mono tabular-nums">{new Date(b.dueDate).toLocaleDateString('pt-BR')}</td>
+                            <td className="p-3 font-bold font-mono tabular-nums">R$ {b.amount.toFixed(2)}</td>
+                            <td className="p-3">
+                              <span
+                                className={`px-2 py-0.5 rounded font-semibold text-[10px] ${
+                                  b.status === 'Pago'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : b.status === 'Vencido'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {b.status}
+                              </span>
+                            </td>
+                            <td className="p-3 text-right">
+                              <button
+                                onClick={() => onOpenBillet(b)}
+                                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg font-medium transition"
+                              >
+                                Ver Boleto / PIX
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
 
-        {/* DOCUMENTOS & CONTRATOS */}
-        {activeTab === 'documentos' && (
-          <div className="space-y-6">
-            {/* Contrato Digital do Aluno */}
-            {studentContract && (
-              <div className="bg-white rounded-2xl shadow-xs border border-indigo-200 p-4 sm:p-6 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-3">
-                  <div>
-                    <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
-                      <PenTool className="w-4 h-4 text-indigo-600" />
-                      Contrato de Prestação de Serviços Educacionais
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Contrato nº <strong className="font-mono text-slate-800">{studentContract.contractNumber}</strong> • Curso:{' '}
-                      {studentContract.courseName}
-                    </p>
-                  </div>
-                  <div>
-                    {studentContract.status === 'Assinado' ? (
-                      <span className="px-3 py-1 bg-emerald-100 text-emerald-900 rounded-full font-bold text-xs flex items-center gap-1">
-                        <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                        Assinado Digitalmente
-                      </span>
-                    ) : (
-                      <span className="px-3 py-1 bg-amber-100 text-amber-900 rounded-full font-bold text-xs flex items-center gap-1">
-                        <AlertCircle className="w-4 h-4 text-amber-600" />
-                        Pendente de Assinatura
-                      </span>
+        {/* CONTRATOS (SOMENTE ALUNO QUE É PRÓPRIO RESPONSÁVEL) */}
+        {isSelfResponsible && activeTab === 'contratos' && (
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
+            <div className="border-b border-slate-100 pb-3">
+              <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                <PenTool className="w-4 h-4 text-indigo-600" />
+                Meus Contratos de Prestação de Serviços Educacionais
+              </h3>
+              <p className="text-xs text-slate-500">
+                Visualize, imprima ou assine digitalmente seus contratos diretamente por aqui.
+              </p>
+            </div>
+
+            {studentContracts.length === 0 ? (
+              <div className="p-8 text-center text-slate-400 text-xs bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                Nenhum contrato formal registrado no momento.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                {studentContracts.map((ct) => (
+                  <div
+                    key={ct.id}
+                    className="p-5 bg-slate-50 border border-slate-200 rounded-2xl space-y-4 flex flex-col justify-between"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-slate-500 text-[10px]">
+                          Contrato Nº {ct.contractNumber}
+                        </span>
+                        {ct.status === 'Assinado' ? (
+                          <span className="px-2.5 py-0.5 bg-emerald-100 text-emerald-800 font-bold rounded-full text-[10px] flex items-center gap-1">
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                            Assinado Digitalmente
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-0.5 bg-amber-100 text-amber-800 font-bold rounded-full text-[10px] flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
+                            Pendente de Assinatura
+                          </span>
+                        )}
+                      </div>
+
+                      <div>
+                        <h4 className="font-bold text-slate-900 text-sm">{ct.courseName}</h4>
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200 text-[11px] space-y-1 text-slate-600">
+                        <p>
+                          <strong>Valor Total:</strong>{' '}
+                          <span className="font-mono tabular-nums">R$ {ct.totalAmount.toFixed(2)}</span>{' '}
+                          ({ct.installments}x de R$ {ct.installmentValue.toFixed(2)})
+                        </p>
+                        <p>
+                          <strong>Protocolo:</strong>{' '}
+                          <code className="font-mono text-[10px] text-slate-700">
+                            {ct.hashValidation || 'Aguardando validação'}
+                          </code>
+                        </p>
+                        {ct.signedAt && (
+                          <p className="text-emerald-700 font-medium">
+                            Assinado por {ct.signedByName} em{' '}
+                            {new Date(ct.signedAt).toLocaleDateString('pt-BR')}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {onOpenContract && (
+                      <button
+                        onClick={() => onOpenContract(ct)}
+                        className={`w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 shadow-xs transition ${
+                          ct.status === 'Assinado'
+                            ? 'bg-slate-900 hover:bg-slate-800 text-white'
+                            : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                        }`}
+                      >
+                        <PenTool className="w-3.5 h-3.5" />
+                        <span>
+                          {ct.status === 'Assinado'
+                            ? 'Visualizar / Imprimir Contrato Assinado'
+                            : 'Assinar Contrato Agora na Tela'}
+                        </span>
+                      </button>
                     )}
                   </div>
-                </div>
-
-                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <span className="text-slate-500 block">Valor do Modulo/Curso:</span>
-                    <span className="font-bold text-slate-900 font-mono tabular-nums">
-                      R$ {studentContract.totalAmount.toFixed(2)}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 block">Plano de Pagamento:</span>
-                    <span className="font-semibold text-slate-800">
-                      {studentContract.installments}x de R$ {studentContract.installmentValue.toFixed(2)}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 block">Protocolo de Validação:</span>
-                    <span className="font-mono text-[10px] text-slate-600 truncate block">
-                      {studentContract.hashValidation || 'Aguardando validação'}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex justify-end gap-2">
-                  {onOpenContract && (
-                    <button
-                      onClick={() => onOpenContract(studentContract)}
-                      className={`px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 shadow-xs transition ${
-                        studentContract.status === 'Assinado'
-                          ? 'bg-slate-900 hover:bg-slate-800 text-white'
-                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                      }`}
-                    >
-                      <PenTool className="w-4 h-4" />
-                      <span>
-                        {studentContract.status === 'Assinado'
-                          ? 'Visualizar / Imprimir Contrato Assinado'
-                          : 'Assinar Contrato Agora na Tela'}
-                      </span>
-                    </button>
-                  )}
-                </div>
+                ))}
               </div>
             )}
+          </div>
+        )}
 
+        {/* DOCUMENTOS */}
+        {activeTab === 'documentos' && (
+          <div className="space-y-6">
             {/* Solicitações de Documentos */}
             <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
@@ -1264,21 +1449,134 @@ export const PortalAluno: React.FC<Props> = ({
         {/* AVISOS */}
         {activeTab === 'avisos' && (
           <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-6 space-y-4">
-            <h3 className="font-bold text-sm text-slate-900">Mural de Avisos da Escola</h3>
-            <div className="space-y-3 text-xs">
-              {announcements.map((ann) => (
-                <div key={ann.id} className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
-                  <div className="flex items-center justify-between">
-                    <h4 className="font-bold text-slate-900 text-sm">{ann.title}</h4>
-                    <span className="text-[11px] text-slate-500">{ann.date} • {ann.author}</span>
-                  </div>
-                  <p className="text-slate-600 leading-relaxed">{ann.content}</p>
-                </div>
-              ))}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-sm text-slate-900">
+                  Mural de Avisos, Propagandas &amp; Eventos
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Comunicados, novidades e programação da escola direcionados para você.
+                </p>
+              </div>
+              <span className="text-[11px] font-semibold text-slate-500 font-mono tabular-nums">
+                {visibleAnnouncements.length} item(ns)
+              </span>
             </div>
+
+            {visibleAnnouncements.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                Nenhum aviso, evento ou comunicado ativo no momento.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                {visibleAnnouncements.map((ann) => {
+                  const meta = getAnnouncementCategoryMeta(ann.category);
+                  const safeCtaUrl = getSafeExternalUrl(ann.ctaUrl);
+                  const isImportant = ann.priority === 'importante';
+                  const CategoryIcon =
+                    ann.category === 'propaganda'
+                      ? Megaphone
+                      : ann.category === 'evento'
+                      ? Calendar
+                      : Bell;
+                  return (
+                    <div
+                      key={ann.id}
+                      className={`rounded-2xl border overflow-hidden flex flex-col justify-between transition ${
+                        isImportant
+                          ? 'bg-amber-50/40 border-amber-200'
+                          : 'bg-slate-50/70 border-slate-200'
+                      }`}
+                    >
+                      <div>
+                        {ann.imageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setReopenPopupAnn(ann)}
+                            className="w-full h-40 bg-slate-900 overflow-hidden block cursor-pointer group"
+                          >
+                            <img
+                              src={ann.imageUrl}
+                              alt={ann.title}
+                              className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                            />
+                          </button>
+                        )}
+                        <div className="p-4 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.badgeClass}`}
+                              >
+                                <CategoryIcon className="w-3 h-3" />
+                                {meta.label}
+                              </span>
+                              {isImportant && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                                  <AlertTriangle className="w-3 h-3" />
+                                  Importante
+                                </span>
+                              )}
+                              {ann.eventDate && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono tabular-nums">
+                                  <Calendar className="w-3 h-3" />
+                                  {formatShortBrDate(ann.eventDate)}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-slate-500 font-mono tabular-nums">
+                              {formatShortBrDate(ann.date)}
+                            </span>
+                          </div>
+                          <h4 className="font-bold text-slate-900 text-sm leading-snug">
+                            {ann.title}
+                          </h4>
+                          <p className="text-slate-600 leading-relaxed whitespace-pre-line">
+                            {ann.content}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="px-4 py-2.5 border-t border-slate-200/80 bg-white/70 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[10px] text-slate-500">{ann.author}</span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setReopenPopupAnn(ann)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            Visualizar
+                          </button>
+                          {safeCtaUrl && (
+                            <a
+                              href={safeCtaUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold transition"
+                            >
+                              <span>{ann.ctaLabel?.trim() || 'Acessar'}</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>
+
+      {/* Popup automático para avisos importantes (ou reabertura manual) */}
+      <ImportantAnnouncementPopup
+        announcements={visibleAnnouncements}
+        userKey={popupUserKey}
+        forceOpenAnnouncement={reopenPopupAnn}
+        onCloseForceOpen={() => setReopenPopupAnn(null)}
+      />
 
       {/* Submit Assignment Modal */}
       {selectedAssignmentForSub && (

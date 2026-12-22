@@ -14,6 +14,7 @@ import {
   Contract,
   LessonLog,
 } from '../../types';
+import { StudentPendingAlertsBanner } from './StudentPendingAlertsBanner';
 import {
   Users,
   GraduationCap,
@@ -351,7 +352,22 @@ export const PortalFamilia: React.FC<Props> = ({
       </div>
 
       {/* Tab Content */}
-      <div className="animate-in fade-in duration-200">
+      <div className="space-y-5 animate-in fade-in duration-200">
+        {currentChild && (
+          <StudentPendingAlertsBanner
+            student={currentChild}
+            classes={classes}
+            attendance={attendance}
+            grades={grades}
+            assignments={assignments}
+            submissions={submissions}
+            heading={`Avisos pedagógicos de ${currentChild.name.split(' ')[0]}`}
+            onNavigate={(target) => {
+              if (target === 'exercicios') setActiveTab('tarefas');
+              else setActiveTab('academico');
+            }}
+          />
+        )}
         {/* BOLETIM */}
         {activeTab === 'academico' && currentChild && (
           <div className="space-y-6">

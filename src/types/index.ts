@@ -129,6 +129,7 @@ export interface Student {
   enrollmentDueDate?: string;
   enrollmentPaymentStatus?: 'Pago' | 'Agendado';
   enrollmentPaidDate?: string;
+  enrollmentPaymentMethod?: 'Pix' | 'Débito' | 'Crédito' | 'Dinheiro' | 'Boleto';
   materialFee?: number;
   workbooksCount?: number;
   materialPaymentMethod?: string;
@@ -276,7 +277,7 @@ export interface Billet {
   paidDate?: string;
   paymentDate?: string;
   paidAmount?: number;
-  paymentMethod?: 'Pix' | 'Boleto' | 'Cartão' | 'Dinheiro';
+  paymentMethod?: 'Pix' | 'Boleto' | 'Cartão' | 'Débito' | 'Crédito' | 'Dinheiro';
   barcode: string;
   referenceMonth: string;
 }
@@ -632,6 +633,7 @@ export interface Contract {
   enrollmentFee?: number;
   enrollmentDueDate?: string;
   enrollmentPaymentStatus?: 'Pago' | 'Agendado';
+  enrollmentPaymentMethod?: 'Pix' | 'Débito' | 'Crédito' | 'Dinheiro' | 'Boleto';
   installments: number;
   installmentValue: number;
   dueDay?: number;
@@ -813,6 +815,15 @@ export interface SchoolAnnouncement {
   author: string;
   target: 'todos' | 'alunos' | 'pais';
   priority: 'normal' | 'importante';
+  category?: 'aviso' | 'propaganda' | 'evento';
+  imageUrl?: string;
+  showAsPopup?: boolean;
+  popupMode?: 'auto' | 'arte' | 'mensagem';
+  eventDate?: string;
+  expiresAt?: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+  active?: boolean;
 }
 
 export interface DocumentRequest {
@@ -1244,6 +1255,8 @@ export interface Colaborador {
   cpf: string;
   rg?: string;
   birthDate?: string;
+  gender?: 'Masculino' | 'Feminino' | 'Outro' | 'Não informado';
+  address?: Address;
   role:
     | 'master'
     | 'socio'
@@ -1812,4 +1825,5 @@ export interface DayConsolidationResult {
 export * from './tasks';
 export * from './surveys';
 export * from './rh';
+export * from './pedagogical';
 

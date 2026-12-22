@@ -42,6 +42,7 @@ import {
   TrendingUp,
   FileCheck2,
   PenTool,
+  Loader2,
 } from 'lucide-react';
 import { 
   Colaborador, 
@@ -60,15 +61,19 @@ import {
   InviteLinkRecord,
   Contract,
   Lead,
+  Address,
 } from '../../types';
 import {
   maskCPF,
   maskPhone,
   maskRG,
+  maskCEP,
+  maskUF,
   normalizeEmail,
   formatCurrencyBRL,
   STANDARD_PLACEHOLDERS,
 } from '../../utils/masks';
+import { fetchAddressByCep } from '../../utils/cep';
 import {
   calculateDistanceMeters,
   formatDistanceLabel,
@@ -315,6 +320,16 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
   const [phone, setPhone] = useState('');
   const [cpf, setCpf] = useState('');
   const [rg, setRg] = useState('');
+  const [birthDate, setBirthDate] = useState('');
+  const [gender, setGender] = useState<NonNullable<Colaborador['gender']> | ''>('');
+  const [addrZip, setAddrZip] = useState('');
+  const [addrStreet, setAddrStreet] = useState('');
+  const [addrNumber, setAddrNumber] = useState('');
+  const [addrComplement, setAddrComplement] = useState('');
+  const [addrNeighborhood, setAddrNeighborhood] = useState('');
+  const [addrCity, setAddrCity] = useState('');
+  const [addrState, setAddrState] = useState('');
+  const [isLoadingCep, setIsLoadingCep] = useState(false);
   const [jobTitle, setJobTitle] = useState('Professor(a)');
   const [department, setDepartment] = useState<Colaborador['department']>('Pedagógico');
   const [role, setRole] = useState<Colaborador['role']>('professor');
@@ -470,6 +485,16 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     setPhone('');
     setCpf('');
     setRg('');
+    setBirthDate('');
+    setGender('');
+    setAddrZip('');
+    setAddrStreet('');
+    setAddrNumber('');
+    setAddrComplement('');
+    setAddrNeighborhood('');
+    setAddrCity('');
+    setAddrState('');
+    setIsLoadingCep(false);
     setJobTitle('Professor(a)');
     setDepartment('Pedagógico');
     setRole('professor');
@@ -622,6 +647,16 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     setPhone(colab.phone);
     setCpf(colab.cpf);
     setRg(colab.rg || '');
+    setBirthDate(colab.birthDate || '');
+    setGender(colab.gender || '');
+    setAddrZip(colab.address?.zip || '');
+    setAddrStreet(colab.address?.street || '');
+    setAddrNumber(colab.address?.number || '');
+    setAddrComplement(colab.address?.complement || '');
+    setAddrNeighborhood(colab.address?.neighborhood || '');
+    setAddrCity(colab.address?.city || '');
+    setAddrState(colab.address?.state || '');
+    setIsLoadingCep(false);
     const hydratedFuncoes = getColaboradorFunctions(colab);
     setFuncoes(hydratedFuncoes);
     setPontoEnabled(isColaboradorPontoEnabled(colab));
@@ -826,12 +861,35 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
     const isPureSocioNow = cleanedFuncoes.every((f) => f.role === 'socio');
     const effectivePontoEnabled = isPureSocioNow ? false : Boolean(pontoEnabled);
 
+    const hasAddress =
+      addrZip.trim() ||
+      addrStreet.trim() ||
+      addrNumber.trim() ||
+      addrComplement.trim() ||
+      addrNeighborhood.trim() ||
+      addrCity.trim() ||
+      addrState.trim();
+    const formattedAddress: Address | undefined = hasAddress
+      ? {
+          zip: addrZip.trim(),
+          street: addrStreet.trim(),
+          number: addrNumber.trim(),
+          complement: addrComplement.trim() || undefined,
+          neighborhood: addrNeighborhood.trim(),
+          city: addrCity.trim(),
+          state: addrState.trim(),
+        }
+      : undefined;
+
     const payload: Omit<Colaborador, 'id'> = {
       name: name.trim(),
       email: email.trim(),
       phone: phone.trim(),
       cpf: cpf.trim(),
       rg: rg.trim(),
+      birthDate: birthDate.trim() || undefined,
+      gender: gender || undefined,
+      address: formattedAddress,
       jobTitle: combinedTitle,
       department: primaryFn.department || department,
       role: primaryRole,
@@ -3722,6 +3780,161 @@ export const ColaboradoresRH: React.FC<ColaboradoresRHProps> = ({
                     onChange={(e) => setRg(maskRG(e.target.value))}
                     className="w-full border border-slate-300 rounded-xl p-2.5 font-mono"
                   />
+                </div>
+              </div>
+
+              {/* Dados Pessoais Demográficos & Endereço com Busca por CEP */}
+              <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Data de Nascimento
+                    </label>
+                    <input
+                      type="date"
+                      value={birthDate}
+                      onChange={(e) => setBirthDate(e.target.value)}
+                      className="w-full border border-slate-300 rounded-xl p-2.5 bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Sexo</label>
+                    <select
+                      value={gender}
+                      onChange={(e) =>
+                        setGender(e.target.value as NonNullable<Colaborador['gender']> | '')
+                      }
+                      className="w-full border border-slate-300 rounded-xl p-2.5 bg-white"
+                    >
+                      <option value="">Não informado</option>
+                      <option value="Feminino">Feminino</option>
+                      <option value="Masculino">Masculino</option>
+                      <option value="Outro">Outro</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">CEP</label>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        placeholder={STANDARD_PLACEHOLDERS.cep}
+                        value={addrZip}
+                        onChange={async (e) => {
+                          const masked = maskCEP(e.target.value);
+                          setAddrZip(masked);
+                          if (masked.replace(/\D/g, '').length === 8) {
+                            setIsLoadingCep(true);
+                            const res = await fetchAddressByCep(masked);
+                            setIsLoadingCep(false);
+                            if (res.found) {
+                              setAddrZip(res.cep);
+                              setAddrStreet((prev) => res.street || prev);
+                              setAddrComplement((prev) => res.complement || prev);
+                              setAddrNeighborhood((prev) => res.neighborhood || prev);
+                              setAddrCity((prev) => res.city || prev);
+                              setAddrState((prev) => res.state || prev);
+                              toast.success('Endereço localizado pelo CEP!');
+                            } else if (res.error) {
+                              toast.error(res.error);
+                            }
+                          }
+                        }}
+                        className="flex-1 min-w-0 border border-slate-300 rounded-xl p-2.5 font-mono bg-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={isLoadingCep}
+                        onClick={async () => {
+                          setIsLoadingCep(true);
+                          const res = await fetchAddressByCep(addrZip);
+                          setIsLoadingCep(false);
+                          if (res.found) {
+                            setAddrZip(res.cep);
+                            setAddrStreet((prev) => res.street || prev);
+                            setAddrComplement((prev) => res.complement || prev);
+                            setAddrNeighborhood((prev) => res.neighborhood || prev);
+                            setAddrCity((prev) => res.city || prev);
+                            setAddrState((prev) => res.state || prev);
+                            toast.success('Endereço localizado pelo CEP!');
+                          } else {
+                            toast.error(res.error || 'CEP não encontrado.');
+                          }
+                        }}
+                        className="px-3 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:opacity-60 text-white font-semibold flex items-center justify-center shrink-0"
+                        title="Buscar endereço pelo CEP"
+                      >
+                        {isLoadingCep ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Search className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-6">
+                    <label className="block font-semibold text-slate-700 mb-1">Logradouro / Rua</label>
+                    <input
+                      type="text"
+                      placeholder="Rua, avenida, praça..."
+                      value={addrStreet}
+                      onChange={(e) => setAddrStreet(e.target.value)}
+                      className="w-full border border-slate-300 rounded-xl p-2.5 bg-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">Número</label>
+                    <input
+                      type="text"
+                      placeholder="Nº"
+                      value={addrNumber}
+                      onChange={(e) => setAddrNumber(e.target.value)}
+                      className="w-full border border-slate-300 rounded-xl p-2.5 bg-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-4">
+                    <label className="block font-semibold text-slate-700 mb-1">Complemento</label>
+                    <input
+                      type="text"
+                      placeholder="Apto, bloco, casa..."
+                      value={addrComplement}
+                      onChange={(e) => setAddrComplement(e.target.value)}
+                      className="w-full border border-slate-300 rounded-xl p-2.5 bg-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-5">
+                    <label className="block font-semibold text-slate-700 mb-1">Bairro</label>
+                    <input
+                      type="text"
+                      placeholder="Bairro"
+                      value={addrNeighborhood}
+                      onChange={(e) => setAddrNeighborhood(e.target.value)}
+                      className="w-full border border-slate-300 rounded-xl p-2.5 bg-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-5">
+                    <label className="block font-semibold text-slate-700 mb-1">Cidade</label>
+                    <input
+                      type="text"
+                      placeholder="Cidade"
+                      value={addrCity}
+                      onChange={(e) => setAddrCity(e.target.value)}
+                      className="w-full border border-slate-300 rounded-xl p-2.5 bg-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">UF</label>
+                    <input
+                      type="text"
+                      maxLength={2}
+                      placeholder={STANDARD_PLACEHOLDERS.uf}
+                      value={addrState}
+                      onChange={(e) => setAddrState(maskUF(e.target.value))}
+                      className="w-full border border-slate-300 rounded-xl p-2.5 font-mono uppercase bg-white"
+                    />
+                  </div>
                 </div>
               </div>
 

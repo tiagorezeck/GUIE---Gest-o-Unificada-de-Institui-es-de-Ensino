@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   AlertTriangle,
   TrendingUp,
+  Award,
 } from 'lucide-react';
 import { CashFlowTab } from './CashFlowTab';
 import { BalancoPatrimonialTab } from './BalancoPatrimonialTab';
@@ -22,6 +23,7 @@ import { DRETab } from './DRETab';
 import { ManagementDRE } from './ManagementDRE';
 import { DailySalesGoalsView } from './DailySalesGoalsView';
 import { ComercialMarketingBIView } from './ComercialMarketingBIView';
+import { AbcCurveView } from './AbcCurveView';
 import { PeriodFilter, getDateRange, type PeriodoPreset } from './PeriodFilter';
 import {
   PieChart as RechartsPie,
@@ -44,7 +46,7 @@ interface Props {
   embeddedInAdmin?: boolean;
 }
 
-type Tab = 'caixa_vendas' | 'resumo' | 'fluxo_caixa' | 'metas' | 'comercial_marketing' | 'dre' | 'balanco';
+type Tab = 'caixa_vendas' | 'resumo' | 'fluxo_caixa' | 'metas' | 'comercial_marketing' | 'curva_abc' | 'dre' | 'balanco';
 
 export function FinanceiroPage({ externalDates, onBackToDashboard, embeddedInAdmin }: Props) {
   const store = useSchoolStore();
@@ -190,6 +192,7 @@ export function FinanceiroPage({ externalDates, onBackToDashboard, embeddedInAdm
     { key: 'fluxo_caixa', label: 'FDC - Fluxo de Caixa', icon: ArrowLeftRight },
     { key: 'metas', label: 'Metas', icon: Target },
     { key: 'comercial_marketing', label: 'Comercial & Marketing', icon: TrendingUp },
+    { key: 'curva_abc', label: 'Curva ABC', icon: Award },
     { key: 'dre', label: 'DRE', icon: FileText },
     { key: 'balanco', label: 'Balanço Patrimonial', icon: Scale },
   ];
@@ -507,6 +510,7 @@ export function FinanceiroPage({ externalDates, onBackToDashboard, embeddedInAdm
       {tab === 'comercial_marketing' && (
         <ComercialMarketingBIView periodoInicio={inicio} periodoFim={fim} />
       )}
+      {tab === 'curva_abc' && <AbcCurveView />}
       {tab === 'dre' && (
         <div className="space-y-4">
           <div className="bg-white border border-slate-200 rounded-2xl p-2 inline-flex items-center gap-1.5 shadow-2xs">

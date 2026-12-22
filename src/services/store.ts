@@ -94,8 +94,16 @@ import {
   RhCandidate,
   RhAlertActionRecord,
   RhAccessAuditEntry,
+  PedagogicalPpiDocument,
+  PedagogicalLessonPlan,
+  PedagogicalAlertAck,
+  PedagogicalDocStatus,
 } from '../types';
 import { DEFAULT_COMPETENCIES, DEFAULT_RH_SETTINGS } from '../utils/rhEngine';
+import {
+  computeLeadTemperatureFromScore,
+  doesParticipationMatchStudent,
+} from '../utils/surveyEngine';
 import {
   DEFAULT_TASK_TAGS,
   createDefaultSavedViews,
@@ -318,6 +326,9 @@ const PERSISTED_COLLECTIONS = [
   'rhCandidates',
   'rhAlertActions',
   'rhAccessAudit',
+  'pedagogicalPpis',
+  'pedagogicalLessonPlans',
+  'pedagogicalAlertAcks',
 ] as const;
 
 const OBJECT_COLLECTION_KEYS = new Set<string>(['schoolInfo', 'rbacConfig', 'taskFunnelColumns', 'rhSettings']);
@@ -1144,6 +1155,9 @@ function buildEmptyDatabaseState(options?: {
     rhCandidates: [] as RhCandidate[],
     rhAlertActions: [] as RhAlertActionRecord[],
     rhAccessAudit: [] as RhAccessAuditEntry[],
+    pedagogicalPpis: [] as PedagogicalPpiDocument[],
+    pedagogicalLessonPlans: [] as PedagogicalLessonPlan[],
+    pedagogicalAlertAcks: [] as PedagogicalAlertAck[],
   };
 }
 
@@ -1245,6 +1259,9 @@ let state = {
   rhCandidates: getStored<RhCandidate[]>('rhCandidates', []),
   rhAlertActions: getStored<RhAlertActionRecord[]>('rhAlertActions', []),
   rhAccessAudit: getStored<RhAccessAuditEntry[]>('rhAccessAudit', []),
+  pedagogicalPpis: getStored<PedagogicalPpiDocument[]>('pedagogicalPpis', []),
+  pedagogicalLessonPlans: getStored<PedagogicalLessonPlan[]>('pedagogicalLessonPlans', []),
+  pedagogicalAlertAcks: getStored<PedagogicalAlertAck[]>('pedagogicalAlertAcks', []),
 };
 state.rbacConfig = getStored<RbacConfig>('rbacConfig', getDefaultRbacConfig());
 
@@ -2217,6 +2234,9 @@ export const SchoolStore = {
       rhCandidates: [] as RhCandidate[],
       rhAlertActions: [] as RhAlertActionRecord[],
       rhAccessAudit: [] as RhAccessAuditEntry[],
+      pedagogicalPpis: [] as PedagogicalPpiDocument[],
+      pedagogicalLessonPlans: [] as PedagogicalLessonPlan[],
+      pedagogicalAlertAcks: [] as PedagogicalAlertAck[],
     };
 
     return demoData;
@@ -5527,6 +5547,247 @@ export const SchoolStore = {
     notify();
   },
 
+  writeOffBilletsBatch(
+    billetIds: string[],
+    paymentMethod: 'Pix' | 'Boleto' | 'Cartão' | 'Débito' | 'Crédito' | 'Dinheiro',
+    options?: {
+      paidDateMode?: 'due_date' | 'today' | 'custom';
+      customDate?: string;
+      contaId?: string;
+    }
+  ): { count: number; totalAmount: number } {
+    const idSet = new Set(billetIds);
+    const targets = state.billets.filter((b) => idSet.has(b.id) && b.status !== 'Pago' && b.status !== 'Cancelado');
+    if (targets.length === 0) return { count: 0, totalAmount: 0 };
+
+    const todayStr = new Date().toISOString().split('T')[0];
+    const mode = options?.paidDateMode || 'due_date';
+    const targetAccount =
+      (options?.contaId && (state.financialAccounts || []).find((a) => a.id === options.contaId)) ||
+      (state.financialAccounts || []).find((a) => a.type !== 'cartao_credito') ||
+      (state.financialAccounts || [])[0];
+
+    const resolvePaidDate = (b: Billet) => {
+      if (mode === 'today') return todayStr;
+      if (mode === 'custom' && options?.customDate) return options.customDate.split('T')[0];
+      return (b.dueDate || todayStr).split('T')[0];
+    };
+
+    let totalAmount = 0;
+    const paidMap = new Map<string, string>();
+    const matStudentIds = new Map<string, string>();
+    const touchedStudentIds = new Set<string>();
+
+    targets.forEach((b) => {
+      const pDate = resolvePaidDate(b);
+      paidMap.set(b.id, pDate);
+      totalAmount += b.amount || 0;
+      if (b.studentId) touchedStudentIds.add(b.studentId);
+      const isMat =
+        b.id.endsWith('-mat') || (b.referenceMonth || '').toLowerCase().includes('matr');
+      if (isMat && b.studentId) {
+        matStudentIds.set(b.studentId, pDate);
+      }
+    });
+
+    state.billets = state.billets.map((b) => {
+      const pDate = paidMap.get(b.id);
+      if (!pDate) return b;
+      return {
+        ...b,
+        status: 'Pago',
+        paidDate: pDate,
+        paymentDate: pDate,
+        paidAmount: b.paidAmount || b.amount,
+        paymentMethod,
+      };
+    });
+    setStored('billets', state.billets);
+
+    if (matStudentIds.size > 0) {
+      state.students = state.students.map((st) => {
+        const pDate = matStudentIds.get(st.id);
+        if (!pDate) return st;
+        return {
+          ...st,
+          enrollmentPaymentStatus: 'Pago',
+          enrollmentPaidDate: pDate,
+          enrollmentPaymentMethod:
+            paymentMethod === 'Cartão' ? 'Crédito' : paymentMethod,
+        };
+      });
+      setStored('students', state.students);
+
+      state.contracts = state.contracts.map((ct) => {
+        if (!matStudentIds.has(ct.studentId)) return ct;
+        if (ct.isLockedSigned && !ct.manualSigned) return ct;
+        return {
+          ...ct,
+          enrollmentPaymentStatus: 'Pago',
+          enrollmentPaymentMethod:
+            paymentMethod === 'Cartão' ? 'Crédito' : paymentMethod,
+        };
+      });
+      setStored('contracts', state.contracts);
+    }
+
+    const stamp = Date.now();
+    const newTxs: Transaction[] = targets.map((b, idx) => ({
+      id: `tx-batch-${stamp}-${idx}`,
+      type: 'receita',
+      description: `Baixa em Lote (${b.referenceMonth}) - ${b.studentName}`,
+      category: 'Mensalidades',
+      amount: b.amount,
+      date: paidMap.get(b.id) || todayStr,
+      status: 'Confirmado',
+      paymentMethod,
+      contaId: targetAccount?.id,
+    }));
+    state.transactions = [...newTxs, ...state.transactions];
+    setStored('transactions', state.transactions);
+
+    if (targetAccount) {
+      state.financialAccounts = (state.financialAccounts || []).map((acc) =>
+        acc.id === targetAccount.id
+          ? { ...acc, saldo: Number(((acc.saldo ?? 0) + totalAmount).toFixed(2)) }
+          : acc
+      );
+      setStored('financialAccounts', state.financialAccounts);
+    }
+
+    this.addNotification({
+      title: 'Baixa em Lote Registrada',
+      message: `${targets.length} boleto(s) marcados como pagos (R$ ${totalAmount.toFixed(2)}) via ${paymentMethod}.`,
+      type: 'success',
+      link: '/adm',
+    });
+
+    // Reativa alunos suspensos caso não haja mais boletos em atraso
+    for (const sId of touchedStudentIds) {
+      const suspended = state.students.find((s) => s.id === sId && s.status === 'Suspenso');
+      if (suspended) {
+        const stillOverdue = state.billets.some(
+          (b) =>
+            b.studentId === sId &&
+            (b.status === 'Vencido' || (b.status === 'Aberto' && b.dueDate < todayStr))
+        );
+        if (!stillOverdue) {
+          this.reactivateStudent({
+            studentId: sId,
+            reason: 'Reativação automática após baixa em lote de boletos',
+          });
+        }
+      }
+    }
+
+    notify();
+    return { count: targets.length, totalAmount };
+  },
+
+  registerEnrollmentPayment(
+    studentId: string,
+    paymentMethod: 'Pix' | 'Débito' | 'Crédito' | 'Dinheiro' | 'Boleto',
+    amount?: number,
+    paidDateInput?: string,
+    contaId?: string
+  ) {
+    const student = state.students.find((s) => s.id === studentId);
+    const paidDate = (paidDateInput || new Date().toISOString().split('T')[0]).split('T')[0];
+
+    const matBillet = state.billets.find(
+      (b) =>
+        b.studentId === studentId &&
+        b.status !== 'Cancelado' &&
+        (b.id.endsWith('-mat') || (b.referenceMonth || '').toLowerCase().includes('matr'))
+    );
+
+    const finalAmount =
+      typeof amount === 'number' && amount >= 0
+        ? amount
+        : matBillet?.amount ?? student?.enrollmentFee ?? 0;
+
+    const targetAccount =
+      (contaId && (state.financialAccounts || []).find((a) => a.id === contaId)) ||
+      (state.financialAccounts || []).find((a) => a.type !== 'cartao_credito') ||
+      (state.financialAccounts || [])[0];
+
+    if (matBillet) {
+      state.billets = state.billets.map((b) =>
+        b.id === matBillet.id
+          ? {
+              ...b,
+              status: 'Pago',
+              paidDate,
+              paymentDate: paidDate,
+              paidAmount: finalAmount,
+              paymentMethod,
+            }
+          : b
+      );
+      setStored('billets', state.billets);
+    }
+
+    state.students = state.students.map((st) =>
+      st.id === studentId
+        ? {
+            ...st,
+            enrollmentPaymentStatus: 'Pago',
+            enrollmentPaidDate: paidDate,
+            enrollmentPaymentMethod: paymentMethod,
+            enrollmentFee: st.enrollmentFee ?? finalAmount,
+          }
+        : st
+    );
+    setStored('students', state.students);
+
+    state.contracts = state.contracts.map((ct) =>
+      ct.studentId === studentId && (!ct.isLockedSigned || ct.manualSigned)
+        ? {
+            ...ct,
+            enrollmentPaymentStatus: 'Pago',
+            enrollmentPaymentMethod: paymentMethod,
+          }
+        : ct
+    );
+    setStored('contracts', state.contracts);
+
+    if (finalAmount > 0) {
+      const tx: Transaction = {
+        id: 'tx-mat-' + Date.now(),
+        type: 'receita',
+        description: `Taxa de Matrícula (${paymentMethod}) - ${student?.name || matBillet?.studentName || 'Aluno'}`,
+        category: 'Mensalidades',
+        amount: finalAmount,
+        date: paidDate,
+        status: 'Confirmado',
+        paymentMethod,
+        contaId: targetAccount?.id,
+      };
+      state.transactions = [tx, ...state.transactions];
+      setStored('transactions', state.transactions);
+
+      if (targetAccount) {
+        state.financialAccounts = (state.financialAccounts || []).map((acc) =>
+          acc.id === targetAccount.id
+            ? { ...acc, saldo: Number(((acc.saldo ?? 0) + finalAmount).toFixed(2)) }
+            : acc
+        );
+        setStored('financialAccounts', state.financialAccounts);
+      }
+    }
+
+    this.addNotification({
+      title: 'Matrícula Paga',
+      message: `Pagamento da matrícula de ${student?.name || 'aluno'} registrado via ${paymentMethod}${
+        finalAmount > 0 ? ` (R$ ${finalAmount.toFixed(2)})` : ''
+      }.`,
+      type: 'success',
+      link: '/adm',
+    });
+
+    notify();
+  },
+
   addCourse(courseData: Omit<Course, 'id'>) {
     const cleanModules = Array.isArray(courseData.modules)
       ? Array.from(
@@ -5907,13 +6168,23 @@ export const SchoolStore = {
     notify();
   },
 
-  addAnnouncement(annData: Omit<SchoolAnnouncement, 'id' | 'date'>) {
+  addAnnouncement(annData: Omit<SchoolAnnouncement, 'id' | 'date'>): SchoolAnnouncement {
     const newAnn: SchoolAnnouncement = {
       ...annData,
       id: 'ann-' + Date.now(),
       date: new Date().toISOString().split('T')[0],
+      active: annData.active !== false,
     };
     state.announcements = [newAnn, ...state.announcements];
+    setStored('announcements', state.announcements);
+    notify();
+    return newAnn;
+  },
+
+  updateAnnouncement(id: string, patch: Partial<Omit<SchoolAnnouncement, 'id'>>) {
+    state.announcements = state.announcements.map((a) =>
+      a.id === id ? { ...a, ...patch } : a
+    );
     setStored('announcements', state.announcements);
     notify();
   },
@@ -10601,6 +10872,7 @@ export const SchoolStore = {
     }
 
     let createdLeadId: string | undefined;
+    const computedLeadTemp = computeLeadTemperatureFromScore(payload.computedScorePercent);
     if (
       payload.isNewLead &&
       cleanName &&
@@ -10617,16 +10889,43 @@ export const SchoolStore = {
         source: `Pesquisa: ${survey.title}`.slice(0, 80),
         estimatedValue: 0,
         assignedTo: 'Equipe Comercial',
-        notes: `Lead captado automaticamente ao responder à pesquisa "${survey.title}".`,
+        notes: `Lead captado automaticamente ao responder à pesquisa "${survey.title}".${
+          typeof payload.computedScorePercent === 'number'
+            ? ` Score de qualificação: ${payload.computedScorePercent.toFixed(0)}% (${computedLeadTemp}).`
+            : ''
+        }`,
         noFunil: true,
         statusLead: 'ativo',
-        classificacao: 'Morno',
+        classificacao: computedLeadTemp,
       });
       createdLeadId = lead.id;
     }
 
+    // Match internal student automatically when audience is alunos or evaluation is internal
+    let resolvedLinkedEntityId = payload.linkedEntityId;
+    if (
+      !resolvedLinkedEntityId &&
+      (survey.audience === 'alunos' || survey.scope === 'interna' || survey.kind === 'avaliacao') &&
+      (cleanName || cleanPhone || payload.respondentEmail)
+    ) {
+      const matchedStudent = (state.students || []).find((st) =>
+        doesParticipationMatchStudent(
+          {
+            participantName: cleanName,
+            participantPhone: cleanPhone,
+            participantEmail: payload.respondentEmail,
+          },
+          st
+        )
+      );
+      if (matchedStudent) resolvedLinkedEntityId = matchedStudent.id;
+    }
+
+    const evalYear = survey.evaluationYear || new Date(nowIso).getFullYear();
+    const rewardDelivered = Boolean(survey.reward?.enabled);
+
     let participationId: string | undefined;
-    if (cleanName || cleanPhone) {
+    if (cleanName || cleanPhone || resolvedLinkedEntityId) {
       participationId = `spart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const entry: SurveyParticipation = {
         id: participationId,
@@ -10635,8 +10934,10 @@ export const SchoolStore = {
         participantName: cleanName || 'Participante',
         participantPhone: cleanPhone || undefined,
         participantEmail: (payload.respondentEmail || '').trim() || undefined,
-        linkedEntityId: payload.linkedEntityId,
+        linkedEntityId: resolvedLinkedEntityId,
         leadId: createdLeadId,
+        evaluationYear: evalYear,
+        rewardDelivered,
         respondedAt: nowIso,
       };
       state.surveyParticipations = [entry, ...(state.surveyParticipations || [])];
@@ -10652,6 +10953,8 @@ export const SchoolStore = {
           surveyId: survey.id,
           anonymous: true,
           respondentType: 'anonimo',
+          evaluationYear: evalYear,
+          rewardDelivered,
           answers: payload.answers,
           computedScorePercent: payload.computedScorePercent,
           npsScore: payload.npsScore,
@@ -10666,8 +10969,11 @@ export const SchoolStore = {
           respondentName: cleanName || undefined,
           respondentPhone: cleanPhone || undefined,
           respondentEmail: (payload.respondentEmail || '').trim() || undefined,
-          linkedEntityId: payload.linkedEntityId,
+          linkedEntityId: resolvedLinkedEntityId,
           leadId: createdLeadId,
+          evaluationYear: evalYear,
+          leadTemperature: payload.isNewLead ? computedLeadTemp : undefined,
+          rewardDelivered,
           answers: payload.answers,
           computedScorePercent: payload.computedScorePercent,
           npsScore: payload.npsScore,
@@ -11009,6 +11315,139 @@ export const SchoolStore = {
     state.rhAccessAudit = [entry, ...(state.rhAccessAudit || [])].slice(0, 300);
     setStored('rhAccessAudit', state.rhAccessAudit);
   },
+
+  // --- Pedagogical Compliance: PPI, Planos de Aula e Ações de Alertas ---
+  savePedagogicalPpi(
+    data: Omit<PedagogicalPpiDocument, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ): PedagogicalPpiDocument {
+    const now = new Date().toISOString();
+    const list = state.pedagogicalPpis || [];
+    const existingIdx = data.id ? list.findIndex((p) => p.id === data.id) : -1;
+    let saved: PedagogicalPpiDocument;
+    if (existingIdx >= 0) {
+      saved = {
+        ...list[existingIdx],
+        ...data,
+        id: list[existingIdx].id,
+        createdAt: list[existingIdx].createdAt,
+        updatedAt: now,
+      };
+      state.pedagogicalPpis = list.map((p, i) => (i === existingIdx ? saved : p));
+    } else {
+      saved = {
+        ...data,
+        id: data.id || `ppi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      state.pedagogicalPpis = [saved, ...list];
+    }
+    setStored('pedagogicalPpis', state.pedagogicalPpis);
+    notify();
+    return saved;
+  },
+
+  deletePedagogicalPpi(id: string) {
+    state.pedagogicalPpis = (state.pedagogicalPpis || []).filter((p) => p.id !== id);
+    trackDeletedId('pedagogicalPpis', id);
+    setStored('pedagogicalPpis', state.pedagogicalPpis);
+    notify();
+  },
+
+  reviewPedagogicalPpi(
+    id: string,
+    status: PedagogicalDocStatus,
+    feedback?: string,
+    reviewerName?: string
+  ) {
+    const now = new Date().toISOString();
+    state.pedagogicalPpis = (state.pedagogicalPpis || []).map((p) =>
+      p.id === id
+        ? {
+            ...p,
+            status,
+            coordinatorFeedback: feedback !== undefined ? feedback : p.coordinatorFeedback,
+            reviewedBy: reviewerName || state.currentUser?.name || 'Coordenação',
+            reviewedAt: now,
+            updatedAt: now,
+          }
+        : p
+    );
+    setStored('pedagogicalPpis', state.pedagogicalPpis);
+    notify();
+  },
+
+  savePedagogicalLessonPlan(
+    data: Omit<PedagogicalLessonPlan, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ): PedagogicalLessonPlan {
+    const now = new Date().toISOString();
+    const list = state.pedagogicalLessonPlans || [];
+    const existingIdx = data.id ? list.findIndex((p) => p.id === data.id) : -1;
+    let saved: PedagogicalLessonPlan;
+    if (existingIdx >= 0) {
+      saved = {
+        ...list[existingIdx],
+        ...data,
+        id: list[existingIdx].id,
+        createdAt: list[existingIdx].createdAt,
+        updatedAt: now,
+      };
+      state.pedagogicalLessonPlans = list.map((p, i) => (i === existingIdx ? saved : p));
+    } else {
+      saved = {
+        ...data,
+        id: data.id || `plan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      state.pedagogicalLessonPlans = [saved, ...list];
+    }
+    setStored('pedagogicalLessonPlans', state.pedagogicalLessonPlans);
+    notify();
+    return saved;
+  },
+
+  deletePedagogicalLessonPlan(id: string) {
+    state.pedagogicalLessonPlans = (state.pedagogicalLessonPlans || []).filter((p) => p.id !== id);
+    trackDeletedId('pedagogicalLessonPlans', id);
+    setStored('pedagogicalLessonPlans', state.pedagogicalLessonPlans);
+    notify();
+  },
+
+  reviewPedagogicalLessonPlan(
+    id: string,
+    status: PedagogicalDocStatus,
+    feedback?: string,
+    reviewerName?: string
+  ) {
+    const now = new Date().toISOString();
+    state.pedagogicalLessonPlans = (state.pedagogicalLessonPlans || []).map((p) =>
+      p.id === id
+        ? {
+            ...p,
+            status,
+            coordinatorFeedback: feedback !== undefined ? feedback : p.coordinatorFeedback,
+            reviewedBy: reviewerName || state.currentUser?.name || 'Coordenação',
+            reviewedAt: now,
+            updatedAt: now,
+          }
+        : p
+    );
+    setStored('pedagogicalLessonPlans', state.pedagogicalLessonPlans);
+    notify();
+  },
+
+  addPedagogicalAlertAck(data: Omit<PedagogicalAlertAck, 'id' | 'createdAt'>): PedagogicalAlertAck {
+    const item: PedagogicalAlertAck = {
+      ...data,
+      id: `pedack-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    state.pedagogicalAlertAcks = [item, ...(state.pedagogicalAlertAcks || [])].slice(0, 500);
+    setStored('pedagogicalAlertAcks', state.pedagogicalAlertAcks);
+    notify();
+    return item;
+  },
 };
 
 let localHydrationPromise: Promise<void> | null = null;
@@ -11190,6 +11629,18 @@ export function useSchoolStore() {
       amount?: number,
       contaId?: string
     ) => SchoolStore.writeOffBillet(bId, method, amount, contaId),
+    writeOffBilletsBatch: (
+      bIds: string[],
+      method: 'Pix' | 'Boleto' | 'Cartão' | 'Débito' | 'Crédito' | 'Dinheiro',
+      options?: { paidDateMode?: 'due_date' | 'today' | 'custom'; customDate?: string; contaId?: string }
+    ) => SchoolStore.writeOffBilletsBatch(bIds, method, options),
+    registerEnrollmentPayment: (
+      studentId: string,
+      method: 'Pix' | 'Débito' | 'Crédito' | 'Dinheiro' | 'Boleto',
+      amount?: number,
+      paidDate?: string,
+      contaId?: string
+    ) => SchoolStore.registerEnrollmentPayment(studentId, method, amount, paidDate, contaId),
     addCourse: (c: Omit<Course, 'id'>) => SchoolStore.addCourse(c),
     updateCourse: (id: string, c: Partial<Course>) => SchoolStore.updateCourse(id, c),
     addCourseModule: (courseIdOrName: string, moduleName: string) =>
@@ -11224,6 +11675,8 @@ export function useSchoolStore() {
     addStudyMaterial: (m: Omit<StudyMaterial, 'id' | 'uploadDate'>) => SchoolStore.addStudyMaterial(m),
     deleteStudyMaterial: (id: string) => SchoolStore.deleteStudyMaterial(id),
     addAnnouncement: (a: Omit<SchoolAnnouncement, 'id' | 'date'>) => SchoolStore.addAnnouncement(a),
+    updateAnnouncement: (id: string, patch: Partial<Omit<SchoolAnnouncement, 'id'>>) =>
+      SchoolStore.updateAnnouncement(id, patch),
     deleteAnnouncement: (id: string) => SchoolStore.deleteAnnouncement(id),
     addNotification: (n: Omit<NotificationItem, 'id' | 'timestamp' | 'read'>) => SchoolStore.addNotification(n),
     markNotificationRead: (id: string) => SchoolStore.markNotificationRead(id),
@@ -11621,6 +12074,28 @@ export function useSchoolStore() {
       payload: { userAccounts?: UserAccount[]; inviteLinks?: InviteLinkRecord[] },
       skipCloudSync = true
     ) => SchoolStore.setAuthCollections(payload, skipCloudSync),
+    savePedagogicalPpi: (
+      data: Omit<PedagogicalPpiDocument, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+    ) => SchoolStore.savePedagogicalPpi(data),
+    deletePedagogicalPpi: (id: string) => SchoolStore.deletePedagogicalPpi(id),
+    reviewPedagogicalPpi: (
+      id: string,
+      status: PedagogicalDocStatus,
+      feedback?: string,
+      reviewerName?: string
+    ) => SchoolStore.reviewPedagogicalPpi(id, status, feedback, reviewerName),
+    savePedagogicalLessonPlan: (
+      data: Omit<PedagogicalLessonPlan, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+    ) => SchoolStore.savePedagogicalLessonPlan(data),
+    deletePedagogicalLessonPlan: (id: string) => SchoolStore.deletePedagogicalLessonPlan(id),
+    reviewPedagogicalLessonPlan: (
+      id: string,
+      status: PedagogicalDocStatus,
+      feedback?: string,
+      reviewerName?: string
+    ) => SchoolStore.reviewPedagogicalLessonPlan(id, status, feedback, reviewerName),
+    addPedagogicalAlertAck: (data: Omit<PedagogicalAlertAck, 'id' | 'createdAt'>) =>
+      SchoolStore.addPedagogicalAlertAck(data),
   };
 }
 

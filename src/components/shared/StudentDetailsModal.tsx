@@ -23,6 +23,8 @@ import {
   Ban,
   History,
   AlertTriangle,
+  ClipboardCheck,
+  Gift,
 } from 'lucide-react';
 import { getGradeAssessmentEntries } from '../../utils/gradingConfig';
 import {
@@ -34,6 +36,8 @@ import {
   isStudentSelfResponsible,
   summarizeContractedCourses,
 } from '../../utils/staffHelpers';
+import { getStudentEvaluationHistory } from '../../utils/surveyEngine';
+import { useSchoolStore } from '../../services/store';
 
 interface Props {
   student: Student | null;
@@ -63,6 +67,8 @@ export const StudentDetailsModal: React.FC<Props> = ({
   onCancelStudent,
 }) => {
   const [activeTab, setActiveTab] = useState<'info' | 'parents' | 'history' | 'billets' | 'docs'>('info');
+  const store = useSchoolStore();
+  const currentYear = new Date().getFullYear();
 
   if (!student) return null;
 
@@ -75,6 +81,13 @@ export const StudentDetailsModal: React.FC<Props> = ({
     studentBillets,
   });
   const certReleaseStatus = getCertificateReleaseStatus(student.id, billets);
+  const evalHistory = getStudentEvaluationHistory(
+    student,
+    store.surveys || [],
+    store.surveyParticipations || [],
+    store.surveyResponses || []
+  );
+  const evaluatedCurrentYear = evalHistory.hasEvaluatedInYear(currentYear);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
@@ -108,6 +121,21 @@ export const StudentDetailsModal: React.FC<Props> = ({
                 >
                   {student.status}
                 </span>
+                {evalHistory.items.length > 0 && (
+                  <span
+                    title={`Anos com avaliação registrada: ${evalHistory.evaluatedYears.join(', ')}`}
+                    className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-semibold border tabular-nums ${
+                      evaluatedCurrentYear
+                        ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                        : 'bg-slate-600/40 text-slate-200 border-slate-400/30'
+                    }`}
+                  >
+                    <ClipboardCheck className="w-3 h-3" />
+                    {evaluatedCurrentYear
+                      ? `Avaliou ${currentYear}`
+                      : `Avaliou ${evalHistory.evaluatedYears[0]}`}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-300">
                 CPF: {student.cpf} • Turma:{' '}
@@ -833,6 +861,80 @@ export const StudentDetailsModal: React.FC<Props> = ({
                     </tbody>
                   </table>
                 </div>
+              </div>
+
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <h4 className="font-bold text-slate-900 flex items-center gap-1.5">
+                    <ClipboardCheck className="w-4 h-4 text-indigo-600" />
+                    <span>Histórico de Avaliações Internas</span>
+                  </h4>
+                  {evalHistory.evaluatedYears.length > 0 && (
+                    <span className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                      Anos registrados: {evalHistory.evaluatedYears.join(', ')}
+                    </span>
+                  )}
+                </div>
+
+                {evalHistory.items.length === 0 ? (
+                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-slate-500 text-center">
+                    Este aluno ainda não respondeu nenhuma avaliação interna.
+                  </div>
+                ) : (
+                  <div className="border border-slate-200 rounded-lg overflow-hidden">
+                    <table className="w-full text-left">
+                      <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase">
+                        <tr>
+                          <th className="p-2.5">Ano</th>
+                          <th className="p-2.5">Avaliação / Pesquisa</th>
+                          <th className="p-2.5">Data</th>
+                          <th className="p-2.5">Modo / Nota</th>
+                          <th className="p-2.5">Recompensa</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {evalHistory.items.map((item) => (
+                          <tr key={item.key}>
+                            <td className="p-2.5 font-mono font-bold text-indigo-700 tabular-nums">
+                              {item.year}
+                            </td>
+                            <td className="p-2.5 font-semibold text-slate-900">
+                              {item.surveyTitle}
+                            </td>
+                            <td className="p-2.5 text-slate-600 tabular-nums">
+                              {new Date(item.respondedAt).toLocaleDateString('pt-BR')}
+                            </td>
+                            <td className="p-2.5">
+                              {item.anonymous ? (
+                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                                  Anônima
+                                </span>
+                              ) : typeof item.score10 === 'number' ? (
+                                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold font-mono tabular-nums">
+                                  {item.score10.toFixed(1)}/10
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold">
+                                  Registrada
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-2.5 text-slate-600">
+                              {item.rewardTitle ? (
+                                <span className="inline-flex items-center gap-1 text-amber-700 font-semibold text-[11px]">
+                                  <Gift className="w-3 h-3" />
+                                  {item.rewardTitle}
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
           )}

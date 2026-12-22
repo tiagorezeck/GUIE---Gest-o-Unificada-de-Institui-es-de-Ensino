@@ -488,9 +488,9 @@ export const TaskKanbanView: React.FC<TaskKanbanViewProps> = ({
   };
 
   return (
-    <div className="space-y-2">
+    <div className="flex-1 min-h-0 flex flex-col gap-2">
       {/* Compact Funnel Controls Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-1">
         <div className="flex items-center gap-2 text-xs text-slate-600">
           <span className="font-semibold text-slate-800">Funil: {funnelLabel}</span>
           <span className="text-[11px] font-mono tabular-nums text-slate-400">
@@ -542,7 +542,7 @@ export const TaskKanbanView: React.FC<TaskKanbanViewProps> = ({
 
       {/* Inline Funnel Editor Card directly on screen */}
       {showFunnelEditor && (
-        <div className="bg-white border border-indigo-200 rounded-2xl p-3 space-y-2.5 shadow-2xs">
+        <div className="shrink-0 max-h-[38vh] overflow-y-auto bg-white border border-indigo-200 rounded-2xl p-3 space-y-2.5 shadow-2xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-bold text-slate-900">
               Editar etapas do funil: <span className="text-indigo-700">{funnelLabel}</span>
@@ -683,7 +683,7 @@ export const TaskKanbanView: React.FC<TaskKanbanViewProps> = ({
 
       {/* Delete non-empty column migration confirmation */}
       {deletePrompt && (
-        <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="shrink-0 bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs text-rose-950">
             <Trash2 className="w-4 h-4 text-rose-600 shrink-0" />
             <span>
@@ -727,7 +727,7 @@ export const TaskKanbanView: React.FC<TaskKanbanViewProps> = ({
 
       {/* Manager override confirmation */}
       {overridePrompt && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="shrink-0 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs text-amber-950">
             <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
             <span>
@@ -761,8 +761,8 @@ export const TaskKanbanView: React.FC<TaskKanbanViewProps> = ({
         </div>
       )}
 
-      {/* Responsive Kanban Board with horizontal scroll at min width */}
-      <div className="flex items-start gap-2.5 overflow-x-auto pb-2.5">
+      {/* Full-height Kanban Board with horizontal scrollbar pinned to bottom edge */}
+      <div className="flex-1 min-h-0 flex items-stretch gap-2.5 overflow-x-auto pb-1.5">
         {columns.map((col) => {
           const colTasks = tasks.filter((t) => t.status === col.key);
           const isOver = dragOverCol === col.key;
@@ -790,7 +790,7 @@ export const TaskKanbanView: React.FC<TaskKanbanViewProps> = ({
                   if (task) tryMove(task, col.key);
                 }}
                 title={`Expandir "${col.label}" (vazia)`}
-                className={`w-11 shrink-0 min-h-[300px] rounded-2xl border flex flex-col items-center py-3 gap-3 transition ${
+                className={`w-11 shrink-0 min-h-[300px] lg:min-h-0 h-full rounded-2xl border flex flex-col items-center py-3 gap-3 transition ${
                   isOver
                     ? 'bg-indigo-50 border-indigo-400 text-indigo-700'
                     : 'bg-slate-100/80 border-slate-200 hover:bg-slate-200/70 text-slate-600'
@@ -827,14 +827,14 @@ export const TaskKanbanView: React.FC<TaskKanbanViewProps> = ({
                 const task = tasks.find((t) => t.id === id);
                 if (task) tryMove(task, col.key);
               }}
-              className={`flex-1 min-w-[260px] rounded-2xl border transition-colors min-h-[300px] flex flex-col ${
+              className={`flex-1 min-w-[260px] rounded-2xl border transition-colors min-h-[300px] lg:min-h-0 h-full flex flex-col overflow-hidden ${
                 isOver
                   ? 'bg-indigo-50/70 border-indigo-300'
                   : 'bg-slate-100/80 border-slate-200'
               }`}
             >
               {/* Column header with inline rename, collapse-when-empty, and delete */}
-              <div className="px-3 py-2 border-b border-slate-200/80 flex items-center justify-between gap-1.5 group">
+              <div className="shrink-0 px-3 py-2 border-b border-slate-200/80 flex items-center justify-between gap-1.5 group">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <span
                     className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -924,8 +924,8 @@ export const TaskKanbanView: React.FC<TaskKanbanViewProps> = ({
                 </div>
               </div>
 
-              {/* Cards */}
-              <div className="p-2 space-y-2 flex-1">
+              {/* Cards (scroll vertically inside column while keeping horizontal scrollbar at bottom) */}
+              <div className="p-2 space-y-2 flex-1 min-h-0 overflow-y-auto subtle-scrollbar">
                 {colTasks.length === 0 ? (
                   <div className="py-8 text-center text-[11px] text-slate-400">
                     Arraste tarefas aqui
@@ -937,7 +937,7 @@ export const TaskKanbanView: React.FC<TaskKanbanViewProps> = ({
 
               {/* Inline quick task add */}
               {onQuickCreateTask && (
-                <div className="px-2 pb-2">
+                <div className="shrink-0 px-2 pb-2 pt-1">
                   {quickTaskColKey === col.key ? (
                     <form
                       onSubmit={(e) => {
@@ -1001,8 +1001,8 @@ export const TaskKanbanView: React.FC<TaskKanbanViewProps> = ({
 
         {/* Fallback column if tasks exist in a custom status from another funnel */}
         {unmatchedTasks.length > 0 && (
-          <div className="flex-1 min-w-[260px] rounded-2xl border border-dashed border-amber-300 bg-amber-50/40 min-h-[300px] flex flex-col">
-            <div className="px-3 py-2 border-b border-amber-200 flex items-center justify-between">
+          <div className="flex-1 min-w-[260px] rounded-2xl border border-dashed border-amber-300 bg-amber-50/40 min-h-[300px] lg:min-h-0 h-full flex flex-col overflow-hidden">
+            <div className="shrink-0 px-3 py-2 border-b border-amber-200 flex items-center justify-between">
               <span className="text-xs font-bold text-amber-900 truncate">
                 Outras etapas
               </span>
@@ -1010,12 +1010,12 @@ export const TaskKanbanView: React.FC<TaskKanbanViewProps> = ({
                 {unmatchedTasks.length}
               </span>
             </div>
-            <div className="p-2 space-y-2 flex-1">{unmatchedTasks.map(renderTaskCard)}</div>
+            <div className="p-2 space-y-2 flex-1 min-h-0 overflow-y-auto subtle-scrollbar">{unmatchedTasks.map(renderTaskCard)}</div>
           </div>
         )}
 
         {/* Right-edge inline "+ Nova etapa" card */}
-        <div className="w-56 shrink-0">
+        <div className="w-56 shrink-0 self-start">
           {showAddStageCard ? (
             <form
               onSubmit={handleAddStage}

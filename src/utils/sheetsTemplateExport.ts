@@ -77,6 +77,9 @@ export const GOOGLE_SHEETS_TAB_MAP: Record<string, string> = {
   rhCandidates: 'RH_Candidatos',
   rhAlertActions: 'RH_Acoes_Alertas',
   rhAccessAudit: 'RH_Auditoria_LGPD',
+  pedagogicalPpis: 'Pedagogico_PPI',
+  pedagogicalLessonPlans: 'Pedagogico_Planos_Aula',
+  pedagogicalAlertAcks: 'Pedagogico_Acoes_Alertas',
 };
 
 export const OBJECT_COLLECTIONS = new Set<string>(['schoolInfo', 'rbacConfig', 'rhSettings']);

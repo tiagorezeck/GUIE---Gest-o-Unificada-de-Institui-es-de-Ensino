@@ -634,31 +634,35 @@ export const GuieRhModule: React.FC<GuieRhModuleProps> = ({
       )}
 
       {/* 7-Tab Individual Dossier Modal */}
-      {dossierColab && (
-        <RhEmployeeDossierModal
-          colaborador={dossierColab}
-          profile={profiles.find((p) => p.colaboradorId === dossierColab.id)}
-          allColaboradores={colaboradores}
-          period={period}
-          productivity={productivityMap.get(dossierColab.id)}
-          pontos={legacyProps.pontos || []}
-          pontoOccurrences={store.pontoOccurrences || []}
-          ocorrenciasRH={legacyProps.ocorrenciasRH || []}
-          evaluations={evaluations}
-          competencies={competencies}
-          pdis={pdis}
-          descriptors={descriptors}
-          salaryHistory={salaryHistory}
-          documents={legacyProps.employeeDocuments || []}
-          surveyScore10={surveyScoreForColab(dossierColab)}
-          currentUserRole={currentUserRole}
-          currentUserName={currentUserName}
-          onClose={() => setDossierColab(null)}
-          onSaveProfile={(cid, u) => store.upsertRhProfile(cid, u)}
-          onLogAccess={(action, tid, tname, det) => store.logRhAccess(action, tid, tname, det)}
-          onAddPdi={(d) => store.addRhPdi(d)}
-        />
-      )}
+      {dossierColab && (() => {
+        const liveColab = colaboradores.find((c) => c.id === dossierColab.id) || dossierColab;
+        return (
+          <RhEmployeeDossierModal
+            colaborador={liveColab}
+            profile={profiles.find((p) => p.colaboradorId === liveColab.id)}
+            allColaboradores={colaboradores}
+            period={period}
+            productivity={productivityMap.get(liveColab.id)}
+            pontos={legacyProps.pontos || []}
+            pontoOccurrences={store.pontoOccurrences || []}
+            ocorrenciasRH={legacyProps.ocorrenciasRH || []}
+            evaluations={evaluations}
+            competencies={competencies}
+            pdis={pdis}
+            descriptors={descriptors}
+            salaryHistory={salaryHistory}
+            documents={legacyProps.employeeDocuments || []}
+            surveyScore10={surveyScoreForColab(liveColab)}
+            currentUserRole={currentUserRole}
+            currentUserName={currentUserName}
+            onClose={() => setDossierColab(null)}
+            onSaveProfile={(cid, u) => store.upsertRhProfile(cid, u)}
+            onUpdateColaborador={(cid, u) => legacyProps.onUpdateColaborador(cid, u)}
+            onLogAccess={(action, tid, tname, det) => store.logRhAccess(action, tid, tname, det)}
+            onAddPdi={(d) => store.addRhPdi(d)}
+          />
+        );
+      })()}
     </div>
   );
 };

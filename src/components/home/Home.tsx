@@ -27,8 +27,10 @@ import {
   Billet,
   UserProfile,
   SchoolInfo,
+  Lead,
 } from '../../types';
 import { HorariosCalendarioView } from '../calendar/HorariosCalendarioView';
+import { AudienceDemographicsPanel } from '../shared/AudienceDemographicsPanel';
 import {
   DeepNavTarget,
   DiagnosticDomain,
@@ -38,6 +40,7 @@ import {
 
 interface Props {
   students: Student[];
+  leads?: Lead[];
   classes: ClassItem[];
   preEnrollments: PreEnrollment[];
   billets: Billet[];
@@ -58,6 +61,7 @@ type DomainFilter = 'all' | DiagnosticDomain;
 
 export const Home: React.FC<Props> = ({
   students,
+  leads = [],
   classes,
   preEnrollments,
   billets,
@@ -556,24 +560,26 @@ export const Home: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* SEÇÃO PRINCIPAL: CALENDÁRIO DE HORÁRIOS COM DIAS, TURMAS E EVENTOS AGENDADOS */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
-              <Calendar className="w-5 h-5 text-indigo-600" />
-              <span>Calendário de Horários, Turmas & Eventos</span>
-            </h2>
-            <p className="text-xs text-slate-500">
-              Grade horária com as turmas fixadas e eventos escolares agendados
-            </p>
-          </div>
+      {/* SEÇÃO PRINCIPAL: CALENDÁRIO DE HORÁRIOS AJUSTADO À TELA (16:9) */}
+      <div className="space-y-2 scroll-mt-[72px]">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-base sm:text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
+            <Calendar className="w-5 h-5 text-indigo-600" />
+            <span>Calendário de Horários, Turmas & Eventos</span>
+          </h2>
+          <p className="text-xs text-slate-500">
+            Grade horária com as turmas fixadas e eventos escolares agendados
+          </p>
         </div>
 
         <HorariosCalendarioView
+          fitViewport
           onNavigateToClass={() => onDeepNavigate({ route: '/secretaria', subTab: 2 })}
         />
       </div>
+
+      {/* Dados Demográficos: Alunos (Sexo e Faixa Etária) e Leads (Responsável) */}
+      <AudienceDemographicsPanel students={students} leads={leads} />
 
       {/* Bottom Operational Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

@@ -44,6 +44,7 @@ import { PublicSurveyPage } from './components/surveys/PublicSurveyPage';
 import { parsePublicSurveyPath } from './utils/surveyEngine';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 import { FirstOpenInstallModal } from './components/pwa/FirstOpenInstallModal';
+import { syncAppBadge, syncDocumentTitleBadge } from './utils/pwaBadge';
 import { AuthPortal } from './components/auth/AuthPortal';
 import { DemoPushAuthModal } from './components/auth/DemoPushAuthModal';
 import {
@@ -93,6 +94,10 @@ import {
   buildAiAgentContextSnapshot,
   DeepNavTarget,
 } from './utils/schoolDiagnostics';
+import {
+  buildPedagogicalBellNotifications,
+  computePedagogicalCompliance,
+} from './utils/pedagogicalComplianceEngine';
 import { Student, Billet, Contract, UserProfile } from './types';
 
 const ONBOARDING_DISMISSED_KEY = 'guie_onboarding_dismissed';
@@ -358,6 +363,11 @@ export default function App() {
           userAccounts: store.userAccounts,
           events: store.events,
           tasks: store.tasks,
+          lessonLogs: store.lessonLogs,
+          assignments: store.assignments,
+          ppiDocuments: store.pedagogicalPpis,
+          lessonPlans: store.pedagogicalLessonPlans,
+          pedagogicalAlertAcks: store.pedagogicalAlertAcks,
         },
         store.currentUser,
         effectiveAllowedRoutes
@@ -383,10 +393,120 @@ export default function App() {
       store.userAccounts,
       store.events,
       store.tasks,
+      store.lessonLogs,
+      store.assignments,
+      store.pedagogicalPpis,
+      store.pedagogicalLessonPlans,
+      store.pedagogicalAlertAcks,
       store.currentUser,
       store.rbacConfig,
     ]
   );
+
+  // Sino pedagógico virtual (sem spam no store, desaparece automaticamente ao resolver)
+  const [readPedBellIds, setReadPedBellIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('guie_read_ped_bell_ids');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const markPedBellRead = (ids: string[]) => {
+    setReadPedBellIds((prev) => {
+      const next = Array.from(new Set([...prev, ...ids])).slice(-80);
+      try {
+        localStorage.setItem('guie_read_ped_bell_ids', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  const mergedNotifications = useMemo(() => {
+    const user = store.currentUser;
+    const isTeacherOnly = user.role === 'professor' || user.role === 'instrutor';
+    const userEmail = (user.email || '').trim().toLowerCase();
+    const userName = (user.name || '').trim().toLowerCase();
+    const scopedClasses = isTeacherOnly
+      ? (store.classes || []).filter((c) => {
+          if (user.teacherId && c.teacherId === user.teacherId) return true;
+          if (userName && (c.teacherName || '').trim().toLowerCase() === userName) return true;
+          const teacherMatch = (store.teachers || []).find(
+            (t) => userEmail && (t.email || '').trim().toLowerCase() === userEmail
+          );
+          return Boolean(teacherMatch && c.teacherId === teacherMatch.id);
+        })
+      : store.classes || [];
+    const allowedClassIds = new Set(scopedClasses.map((c) => c.id));
+    const scopedStudents = isTeacherOnly
+      ? (store.students || []).filter(
+          (s) =>
+            allowedClassIds.has(s.classId) ||
+            scopedClasses.some((c) => (c.enrolledStudentIds || []).includes(s.id))
+        )
+      : store.students || [];
+
+    const pedAlerts = computePedagogicalCompliance({
+      schoolInfo: store.schoolInfo,
+      classes: scopedClasses,
+      students: scopedStudents,
+      teachers: store.teachers,
+      colaboradores: store.colaboradores,
+      events: store.events,
+      attendance: store.attendance || [],
+      lessonLogs: store.lessonLogs || [],
+      grades: store.grades || [],
+      assignments: store.assignments || [],
+      submissions: store.submissions || [],
+      occurrences: store.occurrences || [],
+      ppiDocuments: store.pedagogicalPpis || [],
+      lessonPlans: store.pedagogicalLessonPlans || [],
+      alertAcks: store.pedagogicalAlertAcks || [],
+    }).alerts;
+
+    const readSet = new Set(readPedBellIds);
+    const virtualBell = buildPedagogicalBellNotifications(
+      pedAlerts,
+      user,
+      store.notifications || []
+    ).map((n) => ({
+      ...n,
+      read: readSet.has(n.id),
+    }));
+
+    return [...virtualBell, ...(store.notifications || [])];
+  }, [
+    store.currentUser,
+    store.classes,
+    store.teachers,
+    store.students,
+    store.schoolInfo,
+    store.colaboradores,
+    store.events,
+    store.attendance,
+    store.lessonLogs,
+    store.grades,
+    store.assignments,
+    store.submissions,
+    store.occurrences,
+    store.pedagogicalPpis,
+    store.pedagogicalLessonPlans,
+    store.pedagogicalAlertAcks,
+    store.notifications,
+    readPedBellIds,
+  ]);
+
+  // Sincroniza número de notificação no ícone do PWA (Badging API) e no título da aba
+  useEffect(() => {
+    if (currentRoute === '/aluno') return;
+    const unreadCount = mergedNotifications.filter((n) => !n.read).length;
+    syncAppBadge(unreadCount);
+    syncDocumentTitleBadge(unreadCount);
+  }, [mergedNotifications, currentRoute]);
 
   useEffect(() => {
     let active = true;
@@ -1006,7 +1126,7 @@ export default function App() {
         currentUser={store.currentUser}
         sessionRole={sessionUser.role}
         pendingUsersCount={pendingUsersCount}
-        notifications={store.notifications}
+        notifications={mergedNotifications}
         onOpenDrawer={() => setIsDrawerOpen((prev) => !prev)}
         onSwitchUser={(user) => {
           if (!isSchoolManagerRole(sessionUser.role)) return;
@@ -1028,8 +1148,22 @@ export default function App() {
         onLogout={handleLogout}
         onOpenAccessManagement={handleOpenAccessManagement}
         onOpenInstallModal={() => setIsInstallModalOpen(true)}
-        onMarkNotificationRead={(id) => store.markNotificationRead(id)}
-        onClearNotifications={() => store.clearNotifications()}
+        onMarkNotificationRead={(id) => {
+          if (id.startsWith('ped-bell-')) {
+            markPedBellRead([id]);
+            setProfessoresInitialTab(id.startsWith('ped-bell-docs') ? 7 : 6);
+            setTabSyncNonce((n) => n + 1);
+            return;
+          }
+          store.markNotificationRead(id);
+        }}
+        onClearNotifications={() => {
+          const virtualIds = mergedNotifications
+            .filter((n) => n.id.startsWith('ped-bell-'))
+            .map((n) => n.id);
+          if (virtualIds.length > 0) markPedBellRead(virtualIds);
+          store.clearNotifications();
+        }}
         onNavigate={(r) => {
           if (r === '/configuracoes') setConfigInitialTab(defaultConfigTabForSession);
           if (r === '/agenda-ativa') {
@@ -1300,12 +1434,15 @@ export default function App() {
           className={`flex-1 w-full mx-auto min-w-0 ${
             currentRoute === '/comercial'
               ? 'max-w-[1920px] px-2.5 sm:px-4 py-2 flex flex-col lg:h-[calc(100vh-65px)] lg:overflow-hidden'
+              : currentRoute === '/tarefas'
+              ? 'max-w-none px-2.5 sm:px-4 py-2 flex flex-col lg:h-[calc(100vh-65px)] lg:overflow-hidden'
               : 'max-w-none p-2.5 sm:p-4 lg:p-6'
           }`}
         >
         {currentRoute === '/' && (
           <Home
             students={store.students}
+            leads={store.leads}
             classes={store.classes}
             preEnrollments={store.preEnrollments}
             billets={store.billets}
@@ -1536,6 +1673,11 @@ export default function App() {
             onNavigateToExternalPortal={() => navigate('/estudante/matricula')}
             agendaAtivaEnabled={agendaAtivaEnabled}
             onOpenAgendaAtiva={(tab) => openAgendaAtiva(tab || 'eventos')}
+            announcements={store.announcements}
+            currentAuthorName={store.currentUser?.name || 'Marketing & Comunicação'}
+            onAddAnnouncement={(ann) => store.addAnnouncement(ann)}
+            onUpdateAnnouncement={(id, patch) => store.updateAnnouncement(id, patch)}
+            onDeleteAnnouncement={(id) => store.deleteAnnouncement(id)}
           />
         )}
 

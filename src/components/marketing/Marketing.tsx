@@ -20,10 +20,12 @@ import {
   Share2,
   CalendarClock,
   ClipboardCheck,
+  Bell,
 } from 'lucide-react';
-import { MarketingCampaign, Course, Lead } from '../../types';
+import { MarketingCampaign, Course, Lead, SchoolAnnouncement } from '../../types';
 import { AgendaAtivaMarketingTab } from './AgendaAtivaMarketingTab';
 import { SurveysModule } from '../surveys/SurveysModule';
+import { AnnouncementsManagerTab } from './AnnouncementsManagerTab';
 
 interface Props {
   schoolName?: string;
@@ -36,6 +38,11 @@ interface Props {
   onNavigateToExternalPortal: () => void;
   agendaAtivaEnabled?: boolean;
   onOpenAgendaAtiva?: (tab?: 'eventos' | 'qrcode' | 'dashboard') => void;
+  announcements?: SchoolAnnouncement[];
+  currentAuthorName?: string;
+  onAddAnnouncement?: (ann: Omit<SchoolAnnouncement, 'id' | 'date'>) => void;
+  onUpdateAnnouncement?: (id: string, patch: Partial<Omit<SchoolAnnouncement, 'id'>>) => void;
+  onDeleteAnnouncement?: (id: string) => void;
 }
 
 export const Marketing: React.FC<Props> = ({
@@ -49,8 +56,15 @@ export const Marketing: React.FC<Props> = ({
   onNavigateToExternalPortal,
   agendaAtivaEnabled = true,
   onOpenAgendaAtiva,
+  announcements = [],
+  currentAuthorName = 'Marketing & Comunicação',
+  onAddAnnouncement,
+  onUpdateAnnouncement,
+  onDeleteAnnouncement,
 }) => {
-  const [activeTab, setActiveTab] = useState<'campanhas' | 'agenda_ativa' | 'pesquisas' | 'links' | 'disparador'>('campanhas');
+  const [activeTab, setActiveTab] = useState<
+    'campanhas' | 'avisos_slides' | 'agenda_ativa' | 'pesquisas' | 'links' | 'disparador'
+  >('campanhas');
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Modal new campaign
@@ -231,6 +245,9 @@ export const Marketing: React.FC<Props> = ({
         <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap">
           {[
             { id: 'campanhas', label: 'Campanhas de Captação', icon: Megaphone },
+            ...(onAddAnnouncement && onUpdateAnnouncement && onDeleteAnnouncement
+              ? [{ id: 'avisos_slides', label: 'Slides & Popups (Portal)', icon: Bell }]
+              : []),
             ...(agendaAtivaEnabled
               ? [{ id: 'agenda_ativa', label: 'Agenda Ativa (Eventos & QR)', icon: CalendarClock }]
               : []),
@@ -334,6 +351,20 @@ export const Marketing: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      {/* TAB: SLIDES, PROPAGANDAS & POPUPS DO PORTAL */}
+      {activeTab === 'avisos_slides' &&
+        onAddAnnouncement &&
+        onUpdateAnnouncement &&
+        onDeleteAnnouncement && (
+          <AnnouncementsManagerTab
+            announcements={announcements}
+            defaultAuthor={currentAuthorName}
+            onAddAnnouncement={onAddAnnouncement}
+            onUpdateAnnouncement={onUpdateAnnouncement}
+            onDeleteAnnouncement={onDeleteAnnouncement}
+          />
+        )}
 
       {/* TAB: AGENDA ATIVA (EVENTOS, LINKS & QR CODES) */}
       {activeTab === 'agenda_ativa' && agendaAtivaEnabled && (

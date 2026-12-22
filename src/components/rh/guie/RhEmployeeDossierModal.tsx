@@ -77,6 +77,7 @@ interface RhEmployeeDossierModalProps {
     details?: string
   ) => void;
   onAddPdi?: (item: Omit<RhPdiItem, 'id' | 'createdAt' | 'updatedAt'>) => void;
+  onUpdateColaborador?: (colaboradorId: string, updates: Partial<Colaborador>) => void;
   currentUserName: string;
 }
 
@@ -110,6 +111,7 @@ export const RhEmployeeDossierModal: React.FC<RhEmployeeDossierModalProps> = ({
   onSaveProfile,
   onLogAccess,
   onAddPdi,
+  onUpdateColaborador,
   currentUserName,
 }) => {
   const [tab, setTab] = useState<DossierTab>('dados');
@@ -118,7 +120,7 @@ export const RhEmployeeDossierModal: React.FC<RhEmployeeDossierModalProps> = ({
   // Editable complementary fields (never duplicates Colaborador)
   const [managerId, setManagerId] = useState(profile?.managerColaboradorId || '');
   const [gender, setGender] = useState<'Masculino' | 'Feminino' | 'Outro' | 'Não informado' | ''>(
-    profile?.gender || ''
+    colaborador.gender || profile?.gender || ''
   );
   const [education, setEducation] = useState(profile?.education || '');
   const [emergencyName, setEmergencyName] = useState(profile?.emergencyContactName || '');
@@ -240,6 +242,9 @@ export const RhEmployeeDossierModal: React.FC<RhEmployeeDossierModalProps> = ({
       benefitsSummary: benefitsSummary.trim() || undefined,
       careerLevel: careerLevel.trim() || undefined,
     });
+    if (onUpdateColaborador && (gender || undefined) !== colaborador.gender) {
+      onUpdateColaborador(colaborador.id, { gender: gender || undefined });
+    }
     onLogAccess('alteracao_perfil', colaborador.id, colaborador.name, 'Atualização de dados complementares');
     toast.success('Dados complementares salvos!');
   };
@@ -367,6 +372,7 @@ export const RhEmployeeDossierModal: React.FC<RhEmployeeDossierModalProps> = ({
                 <div><span className="text-slate-400 block">Telefone</span><strong className="text-slate-800">{colaborador.phone || '—'}</strong></div>
                 <div><span className="text-slate-400 block">CPF / RG</span><strong className="text-slate-800">{colaborador.cpf || '—'} {colaborador.rg ? `/ ${colaborador.rg}` : ''}</strong></div>
                 <div><span className="text-slate-400 block">Data de Nascimento</span><strong className="text-slate-800">{colaborador.birthDate || '—'}</strong></div>
+                <div><span className="text-slate-400 block">Sexo</span><strong className="text-slate-800">{colaborador.gender || profile?.gender || '—'}</strong></div>
                 <div><span className="text-slate-400 block">Admissão</span><strong className="text-slate-800">{colaborador.hireDate || '—'}</strong></div>
                 <div><span className="text-slate-400 block">Carga Horária Semanal</span><strong className="text-slate-800">{colaborador.weeklyHours ? `${colaborador.weeklyHours}h` : '—'}</strong></div>
                 <div>
@@ -387,6 +393,26 @@ export const RhEmployeeDossierModal: React.FC<RhEmployeeDossierModalProps> = ({
                 </div>
                 <div><span className="text-slate-400 block">Banco de Horas</span><strong className="text-slate-800 tabular-nums">{colaborador.hourBankMinutes ?? 0} min</strong></div>
                 <div><span className="text-slate-400 block">Unidade</span><strong className="text-slate-800">{colaborador.unitName || 'Principal'}</strong></div>
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <span className="text-slate-400 block">Endereço</span>
+                  <strong className="text-slate-800">
+                    {colaborador.address && (colaborador.address.street || colaborador.address.zip || colaborador.address.city)
+                      ? [
+                          colaborador.address.street
+                            ? `${colaborador.address.street}${colaborador.address.number ? `, ${colaborador.address.number}` : ''}`
+                            : '',
+                          colaborador.address.complement || '',
+                          colaborador.address.neighborhood || '',
+                          colaborador.address.city
+                            ? `${colaborador.address.city}${colaborador.address.state ? `/${colaborador.address.state}` : ''}`
+                            : '',
+                          colaborador.address.zip ? `CEP ${colaborador.address.zip}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' — ')
+                      : '—'}
+                  </strong>
+                </div>
               </div>
 
               <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4">
@@ -408,7 +434,7 @@ export const RhEmployeeDossierModal: React.FC<RhEmployeeDossierModalProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="text-[11px] font-bold text-slate-600 block mb-1">Gênero (Demográfico RH)</label>
+                    <label className="text-[11px] font-bold text-slate-600 block mb-1">Sexo (Demográfico RH)</label>
                     <select
                       value={gender}
                       onChange={(e) => setGender(e.target.value as any)}
