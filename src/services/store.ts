@@ -64,6 +64,7 @@ import {
   PedagogicalExecution,
   PontoOccurrenceRecord,
   PontoAuditEntry,
+  PontoModuleSettings,
   MonthlyPontoClosing,
   DevicePlatform,
   GuieTask,
@@ -237,12 +238,16 @@ import {
   createImmutableOriginalSnapshot,
   detectForgottenClosings,
   detectTimeOverlaps,
+  deterministicChainHash,
   ensureRoomQrToken,
   generateReceiptCode,
   getEffectivePontoSettings,
+  getGeneralUnitQrConfig,
   isHolidayOrClosedDay,
+  normalizeUnitQrKey,
   resolveColaboradorFunctionsAndRules,
   validateAuthorizedDevice,
+  validateGeneralQrInput,
   validatePedagogicalQrScan,
 } from '../utils/pontoEngine';
 
@@ -6884,6 +6889,15 @@ export const SchoolStore = {
     notify();
   },
 
+  replacePlanoContas(items: PlanoContaItem[]) {
+    const sorted = [...items].sort((a, b) =>
+      a.codigo.localeCompare(b.codigo, undefined, { numeric: true })
+    );
+    state.planoContas = sorted;
+    setStored('planoContas', sorted);
+    notify();
+  },
+
   saveMetaFinanceira(meta: MetaFinanceira) {
     const existing = [...(state.metasFinanceiras || [])];
     const idx = existing.findIndex((m) => m.periodo === meta.periodo);
@@ -9161,6 +9175,13 @@ export const SchoolStore = {
     userAgent?: string;
     notes?: string;
     bypassDeviceCheck?: boolean;
+    qrInput?: string;
+    enforceQr?: boolean;
+    bypassQrCheck?: boolean;
+    isContingency?: boolean;
+    contingencyReason?: string;
+    isOffline?: boolean;
+    offlineClientId?: string;
   }): { ok: boolean; error?: string; ponto?: PontoRecord; overlapAlert?: string } {
     const colab = (state.colaboradores || []).find((c) => c.id === params.colaboradorId);
     if (!colab) return { ok: false, error: 'Colaborador não encontrado no cadastro do GUIE.' };
@@ -9214,6 +9235,45 @@ export const SchoolStore = {
       return { ok: false, error: 'Nenhuma função habilitada encontrada para este colaborador.' };
     }
 
+    // Validação de contingência manual (quando QR/câmera/internet falhar)
+    const isContingency = Boolean(params.isContingency);
+    const cleanContingencyReason = String(params.contingencyReason || '').trim();
+    if (isContingency && cleanContingencyReason.length < 5) {
+      return {
+        ok: false,
+        error: 'Informe a justificativa (mínimo 5 caracteres) para registrar ponto em contingência manual.',
+      };
+    }
+
+    // Validação do QR Code oficial do Ponto Geral (padrão unificado com o Pedagógico)
+    let validatedQrUnit: string | undefined;
+    let validatedQrNonce: string | undefined;
+    let validatedQrAt: string | undefined;
+    if (!isContingency && !params.bypassQrCheck && (params.enforceQr || params.qrInput !== undefined)) {
+      const qrCheck = validateGeneralQrInput({
+        qrInput: params.qrInput || '',
+        settings,
+        schoolName: state.schoolInfo?.name,
+        availableUnits: settings.units,
+      });
+      if (!qrCheck.valid) {
+        this.appendPontoAudit({
+          actorId: colab.userProfileId || colab.id,
+          actorName: colab.name,
+          actorRole: colab.jobTitle,
+          action: 'qr_tentativa_invalida',
+          entityType: 'ponto',
+          entityId: colab.id,
+          summary: `Tentativa inválida de QR Code no Ponto Geral: ${qrCheck.reason}`,
+          afterData: { qrInput: params.qrInput, errorCode: qrCheck.errorCode },
+        });
+        return { ok: false, error: qrCheck.reason || 'QR Code inválido para o Ponto Geral.' };
+      }
+      validatedQrUnit = qrCheck.unit?.unitName;
+      validatedQrNonce = qrCheck.unit?.token;
+      validatedQrAt = new Date().toISOString();
+    }
+
     const now = new Date();
     const date = params.date || now.toISOString().split('T')[0];
     const startTime =
@@ -9258,7 +9318,7 @@ export const SchoolStore = {
       date,
       modality: 'geral',
       tipo: 'escola_presencial',
-      unitName: resolvedFn.funcao.unitName || colab.unitName || 'Unidade Principal',
+      unitName: validatedQrUnit || resolvedFn.funcao.unitName || colab.unitName || 'Unidade Principal',
       startTime,
       expectedEndTime: ruleSnapshot.plannedEndTime || '18:00',
       durationMinutes: 0,
@@ -9271,8 +9331,8 @@ export const SchoolStore = {
       discountMinutes: 0,
       latitude: params.latitude,
       longitude: params.longitude,
-      locationName: params.locationName || 'Sede da Instituição',
-      locationStatus: params.locationStatus || 'Sem Localização',
+      locationName: validatedQrUnit || params.locationName || 'Sede da Instituição',
+      locationStatus: validatedQrUnit ? 'Escola Confirmada' : params.locationStatus || 'Sem Localização',
       funcaoId: resolvedFn.funcao.id,
       funcaoTitle: resolvedFn.funcao.title,
       scheduleId: ruleSnapshot.scheduleId,
@@ -9280,11 +9340,28 @@ export const SchoolStore = {
       deviceLabel: devCheck.device?.deviceLabel || params.deviceLabel,
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
+      qrNonce: validatedQrNonce,
+      qrValidatedAt: validatedQrAt,
       overlapDetected: Boolean(openPedagogical) || overlapCheck.overlapDetected,
       ruleSnapshot,
       receiptCode,
       previousRecordHash: prevHash,
-      notes: params.notes,
+      notes: isContingency
+        ? `[CONTINGÊNCIA MANUAL] ${cleanContingencyReason}${params.notes ? ` • ${params.notes}` : ''}`
+        : params.notes,
+      registrationOrigin: isContingency
+        ? params.isOffline
+          ? 'offline_manual'
+          : 'contingencia_manual'
+        : params.isOffline
+          ? 'offline_qr'
+          : 'qr_code',
+      contingencyReason: isContingency ? cleanContingencyReason : undefined,
+      pendingApproval: isContingency ? true : undefined,
+      syncStatus: params.isOffline ? 'pendente_sync' : 'sincronizado',
+      offlineClientId: params.offlineClientId,
+      capturedOfflineAt: params.isOffline ? now.toISOString() : undefined,
+      syncedAt: params.isOffline ? undefined : now.toISOString(),
       originalData: createImmutableOriginalSnapshot({
         date,
         startTime,
@@ -9299,6 +9376,45 @@ export const SchoolStore = {
 
     state.pontos = [newPonto, ...(state.pontos || [])];
     setStored('pontos', state.pontos);
+
+    if (isContingency) {
+      const adjReq: PontoAdjustmentRequest = {
+        id: `adj-cont-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        pontoId: newPonto.id,
+        colaboradorId: colab.id,
+        colaboradorNome: colab.name,
+        userId: colab.userProfileId,
+        date,
+        requestType: 'abertura',
+        requestedStartTime: startTime,
+        reason: `[Contingência Manual • Ponto Geral${params.isOffline ? ' • Offline' : ''}] ${cleanContingencyReason}`,
+        locationNote: newPonto.unitName,
+        status: 'Pendente',
+        createdAt: now.toISOString(),
+      };
+      state.pontoAdjustments = [adjReq, ...(state.pontoAdjustments || [])];
+      setStored('pontoAdjustments', state.pontoAdjustments);
+
+      this.appendPontoAudit({
+        actorId: colab.userProfileId || colab.id,
+        actorName: colab.name,
+        actorRole: resolvedFn.funcao.role || colab.role,
+        action: 'contingencia_manual',
+        entityType: 'ponto',
+        entityId: newPonto.id,
+        colaboradorId: colab.id,
+        colaboradorNome: colab.name,
+        summary: `Abertura em contingência manual (Ponto Geral) às ${startTime}${params.isOffline ? ' [OFFLINE]' : ''}: ${cleanContingencyReason}`,
+        deviceId: newPonto.deviceId,
+        ipAddress: params.ipAddress,
+        afterData: {
+          pontoId: newPonto.id,
+          funcaoTitle: newPonto.funcaoTitle,
+          reason: cleanContingencyReason,
+          isOffline: Boolean(params.isOffline),
+        },
+      });
+    }
 
     if (devCheck.device) {
       state.authorizedDevices = (state.authorizedDevices || []).map((d) =>
@@ -9435,6 +9551,75 @@ export const SchoolStore = {
 
     notify();
     return { ok: true, ponto: updated };
+  },
+
+  generateGeneralQrToken(
+    unitName?: string,
+    options?: { rotateVersion?: boolean; enabled?: boolean }
+  ): { unitName: string; unitKey: string; token: string; version: number; enabled: boolean } {
+    const settings = getEffectivePontoSettings(state.schoolInfo);
+    const targetUnit = String(unitName || settings.units?.[0] || 'Unidade Principal').trim() || 'Unidade Principal';
+    const unitKey = normalizeUnitQrKey(targetUnit);
+    const current = getGeneralUnitQrConfig({
+      settings,
+      schoolName: state.schoolInfo?.name,
+      unitName: targetUnit,
+    });
+    const nextVersion = options?.rotateVersion ? current.version + 1 : current.version;
+    const nextEnabled = options?.enabled !== undefined ? options.enabled : true;
+    const nextToken = options?.rotateVersion
+      ? deterministicChainHash(
+          `GENERAL_QR|${state.schoolInfo?.name || 'GUIE'}|${unitKey}|${nextVersion}|${Date.now()}`
+        ).slice(0, 12)
+      : current.token;
+    const updatedAt = new Date().toISOString();
+    const isDefaultUnit = unitKey === normalizeUnitQrKey(settings.units?.[0] || 'Unidade Principal');
+
+    const nextSettings: PontoModuleSettings = {
+      ...settings,
+      ...(isDefaultUnit
+        ? {
+            generalQrToken: nextToken,
+            generalQrVersion: nextVersion,
+            generalQrEnabled: nextEnabled,
+          }
+        : {}),
+      generalUnitQrs: {
+        ...(settings.generalUnitQrs || {}),
+        [unitKey]: {
+          token: nextToken,
+          version: nextVersion,
+          enabled: nextEnabled,
+          updatedAt,
+        },
+      },
+    };
+
+    state.schoolInfo = {
+      ...state.schoolInfo,
+      pontoSettings: nextSettings,
+    };
+    setStored('schoolInfo', state.schoolInfo);
+
+    this.appendPontoAudit({
+      actorId: state.currentUser?.id || 'admin',
+      actorName: state.currentUser?.name || 'Administração',
+      actorRole: state.currentUser?.role || 'diretor',
+      action: 'qr_geral_gerado',
+      entityType: 'ponto',
+      entityId: unitKey,
+      summary: `QR Code do Ponto Geral atualizado para "${targetUnit}" (v${nextVersion}${nextEnabled ? ', ativo' : ', desativado'}).`,
+      afterData: { unitName: targetUnit, unitKey, version: nextVersion, token: nextToken, enabled: nextEnabled },
+    });
+    notify();
+
+    return {
+      unitName: targetUnit,
+      unitKey,
+      token: nextToken,
+      version: nextVersion,
+      enabled: nextEnabled,
+    };
   },
 
   generateRoomQrToken(roomId: string, options?: { rotateVersion?: boolean }): Room | undefined {
@@ -9675,6 +9860,241 @@ export const SchoolStore = {
 
     notify();
     return { ok: true, ponto: newPonto, execution: newExecution };
+  },
+
+  openPedagogicalClassWithContingency(params: {
+    colaboradorId: string;
+    roomId: string;
+    classIdOverride?: string;
+    reason: string;
+    date?: string;
+    currentHHMM?: string;
+    deviceFingerprint?: string;
+    deviceLabel?: string;
+    isOffline?: boolean;
+    offlineClientId?: string;
+  }): {
+    ok: boolean;
+    error?: string;
+    ponto?: PontoRecord;
+    execution?: PedagogicalExecution;
+  } {
+    const cleanReason = String(params.reason || '').trim();
+    if (cleanReason.length < 5) {
+      return {
+        ok: false,
+        error: 'Informe a justificativa (mínimo 5 caracteres) para abrir a aula em contingência manual.',
+      };
+    }
+
+    const colab = (state.colaboradores || []).find((c) => c.id === params.colaboradorId);
+    if (!colab) return { ok: false, error: 'Colaborador não localizado.' };
+
+    const room = (state.rooms || []).find((r) => r.id === params.roomId);
+    if (!room) return { ok: false, error: 'Selecione uma sala válida para o registro em contingência.' };
+
+    const classItem =
+      (params.classIdOverride
+        ? (state.classes || []).find((c) => c.id === params.classIdOverride)
+        : undefined) ||
+      (state.classes || []).find((c) => c.room === room.name || c.room === room.id);
+
+    const settings = getEffectivePontoSettings(state.schoolInfo);
+    const resolved = resolveColaboradorFunctionsAndRules({
+      colaborador: colab,
+      cargosRH: state.cargosRH,
+      workSchedules: state.workSchedules,
+      settings,
+    });
+    const resolvedFn =
+      resolved.functions.find(
+        (f) => f.funcao.department === 'Pedagógico' || f.funcao.role === 'professor'
+      ) || resolved.functions[0];
+    const ruleSnapshot = resolvedFn
+      ? buildRuleSnapshot({ colaborador: colab, resolvedFuncao: resolvedFn })
+      : undefined;
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const date = params.date || nowIso.split('T')[0];
+    const currentHHMM =
+      params.currentHHMM ||
+      `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+    const pontoId = `ponto-ped-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const execId = `pedex-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const receiptCode = generateReceiptCode(pontoId, date, currentHHMM);
+    const origin: PontoRecord['registrationOrigin'] = params.isOffline
+      ? 'offline_manual'
+      : 'contingencia_manual';
+
+    const newExecution: PedagogicalExecution = {
+      id: execId,
+      pontoId,
+      colaboradorId: colab.id,
+      colaboradorNome: colab.name,
+      funcaoId: resolvedFn?.funcao.id,
+      funcaoTitle: resolvedFn?.funcao.title || 'Professor(a)',
+      isSubstitute: false,
+      expectedTeacherName: classItem?.teacherName,
+      unitName: room.unitName || colab.unitName || 'Unidade Principal',
+      roomId: room.id,
+      roomName: room.name,
+      classId: classItem?.id || 'contingencia-sem-turma',
+      className: classItem?.name || `Aula em ${room.name} (Contingência)`,
+      courseName: classItem?.courseName,
+      date,
+      openedAt: currentHHMM,
+      durationMinutes: 0,
+      qrTokenUsed: 'CONTINGENCIA_MANUAL',
+      qrValidatedAt: nowIso,
+      deviceId: params.deviceFingerprint,
+      status: 'aberta',
+      createdAt: nowIso,
+      registrationOrigin: origin,
+      contingencyReason: cleanReason,
+      pendingApproval: true,
+      syncStatus: params.isOffline ? 'pendente_sync' : 'sincronizado',
+      offlineClientId: params.offlineClientId,
+      capturedOfflineAt: params.isOffline ? nowIso : undefined,
+      syncedAt: params.isOffline ? undefined : nowIso,
+    };
+
+    const newPonto: PontoRecord = {
+      id: pontoId,
+      colaboradorId: colab.id,
+      colaboradorNome: colab.name,
+      userId: colab.userProfileId,
+      date,
+      modality: 'pedagogico',
+      tipo: 'aula_turma',
+      classId: newExecution.classId,
+      className: newExecution.className,
+      roomId: room.id,
+      roomName: room.name,
+      unitName: newExecution.unitName,
+      startTime: currentHHMM,
+      expectedEndTime: currentHHMM,
+      durationMinutes: 0,
+      registeredMinutes: 0,
+      workedMinutes: 0,
+      computableMinutes: 0,
+      remunerableMinutes: 0,
+      expectedWorkloadMinutes: ruleSnapshot?.expectedWorkloadMinutes ?? 100,
+      status: 'em_andamento',
+      discountMinutes: 0,
+      locationName: `${room.name}${room.unitName ? ` • ${room.unitName}` : ''}`,
+      locationStatus: 'Escola Confirmada',
+      funcaoId: resolvedFn?.funcao.id,
+      funcaoTitle: resolvedFn?.funcao.title || 'Professor(a)',
+      scheduleId: ruleSnapshot?.scheduleId,
+      deviceId: params.deviceFingerprint,
+      deviceLabel: params.deviceLabel,
+      pedagogicalExecutionId: execId,
+      ruleSnapshot,
+      receiptCode,
+      notes: `[CONTINGÊNCIA MANUAL] ${cleanReason}`,
+      registrationOrigin: origin,
+      contingencyReason: cleanReason,
+      pendingApproval: true,
+      syncStatus: params.isOffline ? 'pendente_sync' : 'sincronizado',
+      offlineClientId: params.offlineClientId,
+      capturedOfflineAt: params.isOffline ? nowIso : undefined,
+      syncedAt: params.isOffline ? undefined : nowIso,
+      originalData: createImmutableOriginalSnapshot({
+        date,
+        startTime: currentHHMM,
+        durationMinutes: 0,
+        funcaoId: resolvedFn?.funcao.id,
+        funcaoTitle: resolvedFn?.funcao.title,
+        classId: newExecution.classId,
+        className: newExecution.className,
+        roomId: room.id,
+        roomName: room.name,
+        deviceId: params.deviceFingerprint,
+      }),
+    };
+
+    const adjReq: PontoAdjustmentRequest = {
+      id: `adj-ped-cont-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      pontoId: newPonto.id,
+      colaboradorId: colab.id,
+      colaboradorNome: colab.name,
+      userId: colab.userProfileId,
+      date,
+      requestType: 'abertura',
+      requestedStartTime: currentHHMM,
+      reason: `[Contingência Manual • Ponto Pedagógico${params.isOffline ? ' • Offline' : ''}] Sala ${room.name} (${newExecution.className}): ${cleanReason}`,
+      locationNote: newExecution.unitName,
+      status: 'Pendente',
+      createdAt: nowIso,
+    };
+
+    state.pedagogicalExecutions = [newExecution, ...(state.pedagogicalExecutions || [])];
+    state.pontos = [newPonto, ...(state.pontos || [])];
+    state.pontoAdjustments = [adjReq, ...(state.pontoAdjustments || [])];
+    setStored('pedagogicalExecutions', state.pedagogicalExecutions);
+    setStored('pontos', state.pontos);
+    setStored('pontoAdjustments', state.pontoAdjustments);
+
+    this.appendPontoAudit({
+      actorId: colab.userProfileId || colab.id,
+      actorName: colab.name,
+      actorRole: resolvedFn?.funcao.role || colab.role,
+      action: 'contingencia_manual',
+      entityType: 'pedagogico',
+      entityId: execId,
+      colaboradorId: colab.id,
+      colaboradorNome: colab.name,
+      summary: `Abertura em contingência manual na ${room.name} (${newExecution.className}) às ${currentHHMM}${params.isOffline ? ' [OFFLINE]' : ''}: ${cleanReason}`,
+      deviceId: params.deviceFingerprint,
+      afterData: { roomId: room.id, classId: newExecution.classId, reason: cleanReason, isOffline: Boolean(params.isOffline) },
+    });
+
+    notify();
+    return { ok: true, ponto: newPonto, execution: newExecution };
+  },
+
+  markPontoOfflineSynced(
+    items: Array<{ entityId: string; syncedAt?: string; kind?: string }>
+  ): number {
+    if (!items || items.length === 0) return 0;
+    const byId = new Map(items.map((i) => [i.entityId, i.syncedAt || new Date().toISOString()]));
+    let updatedCount = 0;
+
+    state.pontos = (state.pontos || []).map((p) => {
+      const syncedAt = byId.get(p.id) || (p.offlineClientId ? byId.get(p.offlineClientId) : undefined);
+      if (!syncedAt || p.syncStatus === 'sincronizado') return p;
+      updatedCount += 1;
+      return { ...p, syncStatus: 'sincronizado', syncedAt };
+    });
+
+    state.pedagogicalExecutions = (state.pedagogicalExecutions || []).map((ex) => {
+      const syncedAt =
+        byId.get(ex.id) ||
+        byId.get(ex.pontoId) ||
+        (ex.offlineClientId ? byId.get(ex.offlineClientId) : undefined);
+      if (!syncedAt || ex.syncStatus === 'sincronizado') return ex;
+      updatedCount += 1;
+      return { ...ex, syncStatus: 'sincronizado', syncedAt };
+    });
+
+    if (updatedCount > 0) {
+      setStored('pontos', state.pontos);
+      setStored('pedagogicalExecutions', state.pedagogicalExecutions);
+      this.appendPontoAudit({
+        actorId: state.currentUser?.id || 'sistema',
+        actorName: state.currentUser?.name || 'Sincronização Automática',
+        actorRole: state.currentUser?.role || 'sistema',
+        action: 'sincronizacao_offline',
+        entityType: 'ponto',
+        entityId: items[0].entityId,
+        summary: `${updatedCount} registro(s) salvo(s) offline sincronizado(s) com sucesso após retorno da conexão.`,
+        afterData: { count: updatedCount, entityIds: Array.from(byId.keys()) },
+      });
+      notify();
+    }
+    return updatedCount;
   },
 
   closePedagogicalClass(params: {
@@ -11729,6 +12149,7 @@ export function useSchoolStore() {
     removeFinancialAccount: (id: string) => SchoolStore.removeFinancialAccount(id),
     savePlanoConta: (item: PlanoContaItem) => SchoolStore.savePlanoConta(item),
     deletePlanoConta: (codigo: string) => SchoolStore.deletePlanoConta(codigo),
+    replacePlanoContas: (items: PlanoContaItem[]) => SchoolStore.replacePlanoContas(items),
     saveContractTemplate: (template: ContractTemplate, summary?: string) => SchoolStore.saveContractTemplate(template, summary),
     setDefaultContractTemplate: (id: string) => SchoolStore.setDefaultContractTemplate(id),
     deleteContractTemplate: (id: string) => SchoolStore.deleteContractTemplate(id),
@@ -11886,10 +12307,18 @@ export function useSchoolStore() {
     iniciarPontoGeral: (p: Parameters<typeof SchoolStore.iniciarPontoGeral>[0]) => SchoolStore.iniciarPontoGeral(p),
     trocarFuncaoPontoComCorrecao: (p: Parameters<typeof SchoolStore.trocarFuncaoPontoComCorrecao>[0]) =>
       SchoolStore.trocarFuncaoPontoComCorrecao(p),
+    generateGeneralQrToken: (unitName?: string, opts?: { rotateVersion?: boolean; enabled?: boolean }) =>
+      SchoolStore.generateGeneralQrToken(unitName, opts),
     generateRoomQrToken: (roomId: string, opts?: { rotateVersion?: boolean }) =>
       SchoolStore.generateRoomQrToken(roomId, opts),
     openPedagogicalClassWithQr: (p: Parameters<typeof SchoolStore.openPedagogicalClassWithQr>[0]) =>
       SchoolStore.openPedagogicalClassWithQr(p),
+    openPedagogicalClassWithContingency: (
+      p: Parameters<typeof SchoolStore.openPedagogicalClassWithContingency>[0]
+    ) => SchoolStore.openPedagogicalClassWithContingency(p),
+    markPontoOfflineSynced: (
+      items: Parameters<typeof SchoolStore.markPontoOfflineSynced>[0]
+    ) => SchoolStore.markPontoOfflineSynced(items),
     closePedagogicalClass: (p: Parameters<typeof SchoolStore.closePedagogicalClass>[0]) =>
       SchoolStore.closePedagogicalClass(p),
     markForgottenClosingsPending: (d?: string, t?: string) => SchoolStore.markForgottenClosingsPending(d, t),

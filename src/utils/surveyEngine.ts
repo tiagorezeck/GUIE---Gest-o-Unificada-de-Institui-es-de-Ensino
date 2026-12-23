@@ -932,6 +932,54 @@ export const SURVEY_TEMPLATES: SurveyTemplatePreset[] = [
       },
     ],
   },
+  {
+    id: 'tpl-feedback-nao-fechamento',
+    badge: 'NÃO FECHAMENTO',
+    estimatedMinutes: 1,
+    name: 'Feedback de Leads que Não Compraram',
+    kind: 'avaliacao',
+    scope: 'externa',
+    audience: 'geral_leads',
+    privacyMode: 'geral_aberto',
+    scoreTarget: 'escola_geral',
+    allowNewLeads: false,
+    subtitle: 'Entenda por que o atendimento não converteu em matrícula.',
+    description:
+      'Avalia a qualidade do atendimento comercial e identifica objeções de preço, horário ou proposta para melhorar a conversão.',
+    thankYouMessage:
+      'Muito obrigado pelo seu feedback sincero! Vamos usar sua opinião para evoluir nosso atendimento.',
+    questions: [
+      {
+        title: 'Qual foi o principal motivo para não fechar a matrícula neste momento?',
+        categoryTag: 'OBJEÇÃO',
+        impact: 'nenhum',
+        type: 'multipla_escolha',
+        required: true,
+        options: [
+          { id: 'nf-1a', label: 'Investimento / valor acima do orçamento' },
+          { id: 'nf-1b', label: 'Horário ou dias de aula incompatíveis' },
+          { id: 'nf-1c', label: 'Ainda estou comparando outras escolas' },
+          { id: 'nf-1d', label: 'Vou deixar para o próximo semestre' },
+          { id: 'nf-1e', label: 'Não era exatamente o curso que eu procurava' },
+        ],
+      },
+      {
+        title: 'Como você avalia o atendimento que recebeu da nossa equipe?',
+        categoryTag: 'ATENDIMENTO',
+        impact: 'satisfacao_nps',
+        type: 'estrelas',
+        required: true,
+        weight: 2,
+      },
+      {
+        title: 'O que poderíamos melhorar para atender melhor você no futuro?',
+        categoryTag: 'MELHORIAS',
+        impact: 'nenhum',
+        type: 'resposta_longa',
+        required: false,
+      },
+    ],
+  },
 ];
 
 export function instantiateSurveyFromTemplate(

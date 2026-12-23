@@ -8,6 +8,8 @@ interface ClassroomQrScannerModalProps {
   onDetected: (qrPayload: string) => void;
   title?: string;
   subtitle?: string;
+  manualLabel?: string;
+  manualPlaceholder?: string;
 }
 
 export const ClassroomQrScannerModal: React.FC<ClassroomQrScannerModalProps> = ({
@@ -16,6 +18,8 @@ export const ClassroomQrScannerModal: React.FC<ClassroomQrScannerModalProps> = (
   onDetected,
   title = 'Ler QR Code da Sala de Aula',
   subtitle = 'Aponte a câmera autenticada do GUIE para a placa de QR Code instalada na sala.',
+  manualLabel = 'Código ou payload QR da sala (fallback sem câmera)',
+  manualPlaceholder = 'Ex: GUIE_ROOM_QR:v1:room-1:... ou token curto',
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -226,14 +230,14 @@ export const ClassroomQrScannerModal: React.FC<ClassroomQrScannerModalProps> = (
           >
             <label className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-600">
               <Keyboard className="h-3.5 w-3.5" />
-              Código ou payload QR da sala (fallback sem câmera)
+              {manualLabel}
             </label>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={manualCode}
                 onChange={(e) => setManualCode(e.target.value)}
-                placeholder="Ex: GUIE_ROOM_QR:v1:room-1:... ou token curto"
+                placeholder={manualPlaceholder}
                 className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-800 focus:border-indigo-500 focus:outline-none"
               />
               <button

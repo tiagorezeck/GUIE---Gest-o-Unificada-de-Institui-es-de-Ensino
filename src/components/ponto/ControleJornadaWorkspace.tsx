@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import {
@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  CloudUpload,
   Download,
   FileSpreadsheet,
   FileText,
@@ -34,6 +35,7 @@ import {
   Trash2,
   UserCheck,
   Users,
+  WifiOff,
   X,
   XCircle,
 } from 'lucide-react';
@@ -69,6 +71,18 @@ import {
 import { isSchoolManagerRole } from '../shared/UserAvatar';
 import { PontoEletronicoPortal } from '../rh/PontoEletronicoPortal';
 import { PontoPedagogicoPanel } from './PontoPedagogicoPanel';
+import { PontoGeralQrPanel } from './PontoGeralQrPanel';
+import { PontoSyncStatusBanner } from './PontoSyncStatusBanner';
+import { PontoContingencyModal } from './PontoContingencyModal';
+import {
+  clearSyncedPontoQueueItems,
+  enqueuePontoOfflineItem,
+  flushPontoOfflineQueue,
+  getPendingPontoQueueCount,
+  isDeviceOnline,
+  PontoOfflineQueueItem,
+  subscribePontoOfflineQueue,
+} from '../../services/pontoOfflineSync';
 import {
   computeMonthlyApurationForColaborador,
   consolidateMultiActivityDay,
@@ -77,6 +91,7 @@ import {
   isHolidayOrClosedDay,
   resolveColaboradorFunctionsAndRules,
   validateAuthorizedDevice,
+  validateGeneralQrInput,
   verifyAuditChain,
 } from '../../utils/pontoEngine';
 import { formatMinutesHM, formatSignedMinutesHM } from '../../utils/pontoUtils';
@@ -146,6 +161,12 @@ interface ControleJornadaWorkspaceProps {
     deviceFingerprint?: string;
     deviceLabel?: string;
     notes?: string;
+    qrInput?: string;
+    enforceQr?: boolean;
+    isContingency?: boolean;
+    contingencyReason?: string;
+    isOffline?: boolean;
+    offlineClientId?: string;
   }) => { ok: boolean; error?: string; ponto?: PontoRecord; overlapAlert?: string };
   onTrocarFuncaoPontoComCorrecao: (params: {
     pontoId: string;
@@ -153,6 +174,10 @@ interface ControleJornadaWorkspaceProps {
     reason: string;
     actorName: string;
   }) => { ok: boolean; error?: string; ponto?: PontoRecord };
+  onGenerateGeneralQrToken?: (
+    unitName?: string,
+    opts?: { rotateVersion?: boolean; enabled?: boolean }
+  ) => void;
   onGenerateRoomQrToken: (roomId: string, opts?: { rotateVersion?: boolean }) => Room | undefined;
   onOpenPedagogicalClassWithQr: (params: {
     qrInput: string;
@@ -161,6 +186,19 @@ interface ControleJornadaWorkspaceProps {
     deviceFingerprint?: string;
     deviceLabel?: string;
   }) => { ok: boolean; error?: string; execution?: PedagogicalExecution; ponto?: PontoRecord };
+  onOpenPedagogicalClassWithContingency?: (params: {
+    colaboradorId: string;
+    roomId: string;
+    classIdOverride?: string;
+    reason: string;
+    deviceFingerprint?: string;
+    deviceLabel?: string;
+    isOffline?: boolean;
+    offlineClientId?: string;
+  }) => { ok: boolean; error?: string; execution?: PedagogicalExecution; ponto?: PontoRecord };
+  onMarkPontoOfflineSynced?: (
+    items: Array<{ entityId: string; syncedAt?: string; kind?: string }>
+  ) => number;
   onClosePedagogicalClass: (params: {
     executionId: string;
     lessonTopic?: string;
@@ -377,9 +415,87 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
   // Drill-down individual modal
   const [drillDownColabId, setDrillDownColabId] = useState<string | null>(null);
 
-  // Ponto Geral function selector & formal function switch state
+  // Ponto Geral function selector, QR Code & formal function switch state
   const [chosenFuncaoId, setChosenFuncaoId] = useState<string>('');
+  const [generalQrInput, setGeneralQrInput] = useState<string>('');
   const [switchModalOpen, setSwitchModalOpen] = useState(false);
+
+  // Offline queue & online status + Contingência manual modal
+  const [isOnline, setIsOnline] = useState<boolean>(() => isDeviceOnline());
+  const [offlineQueue, setOfflineQueue] = useState<PontoOfflineQueueItem[]>([]);
+  const [isSyncingQueue, setIsSyncingQueue] = useState<boolean>(false);
+  const [contingencyModal, setContingencyModal] = useState<{
+    open: boolean;
+    mode: 'geral' | 'pedagogico';
+    roomId?: string;
+    reasonHint?: string;
+  }>({ open: false, mode: 'geral' });
+
+  const runQueueSync = useCallback(
+    async (notifyIfNothing = false) => {
+      const pending = getPendingPontoQueueCount();
+      if (pending === 0) {
+        if (notifyIfNothing) toast.info('Todos os registros de ponto já estão sincronizados.');
+        return;
+      }
+      setIsSyncingQueue(true);
+      try {
+        const res = await flushPontoOfflineQueue({
+          onSynced: (syncedItems) => {
+            props.onMarkPontoOfflineSynced?.(
+              syncedItems.map((item) => ({
+                entityId: item.entityId,
+                syncedAt: item.syncedAt,
+                kind: item.kind,
+              }))
+            );
+          },
+        });
+        if (res.syncedCount > 0) {
+          toast.success(`${res.syncedCount} registro(s) salvo(s) offline sincronizado(s) com sucesso!`);
+        } else if (!res.online && notifyIfNothing) {
+          toast.warning('Sem conexão no momento. Os registros continuam salvos com segurança neste aparelho.');
+        }
+      } finally {
+        setIsSyncingQueue(false);
+      }
+    },
+    [props.onMarkPontoOfflineSynced]
+  );
+
+  useEffect(() => {
+    const unsub = subscribePontoOfflineQueue(setOfflineQueue);
+    const handleOnline = () => {
+      setIsOnline(true);
+      void runQueueSync(false);
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      toast.warning('Sem internet: o ponto continua funcionando e será salvo offline neste aparelho.');
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    // Tenta sincronizar pendências antigas ao abrir o módulo online
+    if (isDeviceOnline()) {
+      void runQueueSync(false);
+    }
+
+    const timer = window.setInterval(() => {
+      if (isDeviceOnline() && getPendingPontoQueueCount() > 0) {
+        void runQueueSync(false);
+      }
+    }, 30000);
+
+    return () => {
+      unsub();
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.clearInterval(timer);
+    };
+  }, [runQueueSync]);
+
+  const pendingSyncCount = useMemo(() => getPendingPontoQueueCount(offlineQueue), [offlineQueue]);
   const [switchNewFuncaoId, setSwitchNewFuncaoId] = useState('');
   const [switchReason, setSwitchReason] = useState('');
 
@@ -457,13 +573,13 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
       { id: 'painel', label: 'Painel', icon: LayoutDashboard, badge: forgottenCount || undefined, managerOnly: true },
       { id: 'ponto_geral', label: 'Ponto Geral', icon: Fingerprint },
       { id: 'ponto_pedagogico', label: 'Ponto Pedagógico', icon: QrCode },
-      { id: 'escalas', label: 'Escalas e Jornadas', icon: CalendarDays },
-      { id: 'dispositivos', label: 'Dispositivos', icon: Smartphone, badge: isManager && pendingDeviceReqs ? pendingDeviceReqs : undefined },
-      { id: 'autorizacoes', label: 'Autorizações & Substituições', icon: UserCheck, badge: isManager && pendingAdj + pendingSubs > 0 ? pendingAdj + pendingSubs : undefined, managerOnly: true },
+      { id: 'escalas', label: 'Escalas', icon: CalendarDays },
+      { id: 'autorizacoes', label: 'Autorizações', icon: UserCheck, badge: isManager && pendingAdj + pendingSubs > 0 ? pendingAdj + pendingSubs : undefined, managerOnly: true },
       { id: 'ocorrencias', label: 'Ocorrências', icon: AlertTriangle, badge: openOccs || undefined },
-      { id: 'apuracao', label: 'Apuração de Horas', icon: Scale },
+      { id: 'apuracao', label: 'Apuração', icon: Scale },
       { id: 'relatorios', label: 'Relatórios', icon: FileSpreadsheet },
-      { id: 'auditoria', label: 'Histórico & Auditoria', icon: History, managerOnly: true },
+      { id: 'auditoria', label: 'Auditoria', icon: History, managerOnly: true },
+      { id: 'dispositivos', label: 'Dispositivos', icon: Smartphone, badge: isManager && pendingDeviceReqs ? pendingDeviceReqs : undefined },
     ];
     return isManager ? allTabs : allTabs.filter((t) => !t.managerOnly);
   }, [
@@ -627,22 +743,152 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
       toast.error('Selecione qual atividade você vai realizar antes de iniciar o ponto.');
       return;
     }
+    const requireQr = settings.requireQrForGeneral !== false;
+    if (requireQr) {
+      const qrCheck = validateGeneralQrInput({
+        qrInput: generalQrInput,
+        settings,
+        schoolName: schoolInfo.name,
+        availableUnits: settings.units,
+      });
+      if (!qrCheck.valid) {
+        toast.error(qrCheck.reason || 'Leia o QR Code oficial da unidade antes de iniciar o ponto.');
+        return;
+      }
+    }
+    const offlineMode = !isDeviceOnline();
     const res = props.onIniciarPontoGeral({
       colaboradorId: activeColab.id,
       funcaoId: targetFnId || undefined,
       deviceFingerprint: clientDevice.deviceFingerprint,
       deviceLabel: clientDevice.deviceLabel,
+      qrInput: generalQrInput.trim() || undefined,
+      enforceQr: requireQr,
+      isOffline: offlineMode,
     });
     if (!res.ok) {
       toast.error(res.error || 'Não foi possível iniciar o ponto.');
       return;
     }
+    if (res.ponto) {
+      enqueuePontoOfflineItem({
+        entityId: res.ponto.id,
+        kind: 'ponto_geral_abertura',
+        colaboradorId: activeColab.id,
+        colaboradorNome: activeColab.name,
+        date: res.ponto.date,
+        timeHHMM: res.ponto.startTime,
+        origin: offlineMode ? 'offline_qr' : 'qr_code',
+        summary: `Entrada em ${res.ponto.funcaoTitle || activeColab.jobTitle}`,
+        initialStatus: offlineMode ? 'pendente' : 'sincronizado',
+      });
+    }
+    setGeneralQrInput('');
     toast.success(
-      `Turno iniciado em "${res.ponto?.funcaoTitle}" às ${res.ponto?.startTime} (Comprovante ${res.ponto?.receiptCode}).`
+      offlineMode
+        ? `Turno salvo OFFLINE às ${res.ponto?.startTime} — será enviado automaticamente quando a internet voltar.`
+        : `Turno iniciado em "${res.ponto?.funcaoTitle}" às ${res.ponto?.startTime} (Comprovante ${res.ponto?.receiptCode}).`
     );
     if (res.overlapAlert) {
       toast.warning(res.overlapAlert);
     }
+  };
+
+  const handleConfirmContingency = (payload: {
+    reason: string;
+    funcaoId?: string;
+    roomId?: string;
+    classIdOverride?: string;
+  }) => {
+    if (!activeColab) {
+      toast.error('Nenhum colaborador vinculado ao seu login.');
+      return;
+    }
+    const offlineMode = !isDeviceOnline();
+    const offlineClientId = `off-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    if (contingencyModal.mode === 'geral') {
+      const targetFnId =
+        payload.funcaoId ||
+        (resolvedActiveColab.functions.length === 1
+          ? resolvedActiveColab.functions[0].funcao.id
+          : chosenFuncaoId);
+      const res = props.onIniciarPontoGeral({
+        colaboradorId: activeColab.id,
+        funcaoId: targetFnId || undefined,
+        deviceFingerprint: clientDevice.deviceFingerprint,
+        deviceLabel: clientDevice.deviceLabel,
+        isContingency: true,
+        contingencyReason: payload.reason,
+        isOffline: offlineMode,
+        offlineClientId,
+      });
+      if (!res.ok) {
+        toast.error(res.error || 'Não foi possível registrar ponto em contingência.');
+        return;
+      }
+      if (res.ponto) {
+        enqueuePontoOfflineItem({
+          entityId: res.ponto.id,
+          kind: 'ponto_geral_abertura',
+          colaboradorId: activeColab.id,
+          colaboradorNome: activeColab.name,
+          date: res.ponto.date,
+          timeHHMM: res.ponto.startTime,
+          origin: offlineMode ? 'offline_manual' : 'contingencia_manual',
+          reason: payload.reason,
+          summary: `Entrada em contingência (${res.ponto.funcaoTitle || activeColab.jobTitle})`,
+          initialStatus: offlineMode ? 'pendente' : 'sincronizado',
+        });
+      }
+      setContingencyModal({ open: false, mode: 'geral' });
+      toast.success(
+        offlineMode
+          ? 'Ponto manual salvo OFFLINE e enviado para validação do gestor quando reconectar.'
+          : 'Ponto em contingência registrado e enviado para validação em Autorizações.'
+      );
+      return;
+    }
+
+    // Modo Pedagógico
+    if (!props.onOpenPedagogicalClassWithContingency || !payload.roomId) {
+      toast.error('Registro em contingência pedagógica indisponível.');
+      return;
+    }
+    const res = props.onOpenPedagogicalClassWithContingency({
+      colaboradorId: activeColab.id,
+      roomId: payload.roomId,
+      classIdOverride: payload.classIdOverride,
+      reason: payload.reason,
+      deviceFingerprint: clientDevice.deviceFingerprint,
+      deviceLabel: clientDevice.deviceLabel,
+      isOffline: offlineMode,
+      offlineClientId,
+    });
+    if (!res.ok) {
+      toast.error(res.error || 'Não foi possível abrir a aula em contingência.');
+      return;
+    }
+    if (res.execution) {
+      enqueuePontoOfflineItem({
+        entityId: res.execution.id,
+        kind: 'ponto_pedagogico_abertura',
+        colaboradorId: activeColab.id,
+        colaboradorNome: activeColab.name,
+        date: res.execution.date,
+        timeHHMM: res.execution.openedAt,
+        origin: offlineMode ? 'offline_manual' : 'contingencia_manual',
+        reason: payload.reason,
+        summary: `Aula em contingência — ${res.execution.roomName}`,
+        initialStatus: offlineMode ? 'pendente' : 'sincronizado',
+      });
+    }
+    setContingencyModal({ open: false, mode: 'pedagogico' });
+    toast.success(
+      offlineMode
+        ? 'Aula aberta em contingência OFFLINE — será sincronizada automaticamente ao reconectar.'
+        : 'Aula aberta em contingência e enviada para validação do gestor em Autorizações.'
+    );
   };
 
   const handleConfirmFormalFunctionSwitch = (e: React.FormEvent) => {
@@ -852,37 +1098,55 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
   );
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+    <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-5 space-y-4 sm:space-y-5">
       {/* Header Principal do Módulo Controle de Jornada */}
-      <div className="rounded-3xl bg-slate-950 text-white p-6 shadow-xl border border-slate-800">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-3 py-1 text-[11px] font-bold text-emerald-300">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              Módulo Integrado aos Cadastros Oficiais do GUIE
+      <div className="rounded-2xl bg-slate-950 text-white px-4 py-3.5 sm:px-5 sm:py-4 shadow-xl border border-slate-800">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 lg:gap-4">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg sm:text-xl font-black tracking-tight leading-tight">
+                Controle de Jornada & Execução Profissional
+              </h1>
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-300 whitespace-nowrap shrink-0">
+                <ShieldCheck className="h-3 w-3 shrink-0" />
+                Integrado ao GUIE
+              </span>
             </div>
-            <h1 className="text-2xl font-black tracking-tight">
-              Controle de Jornada & Execução Profissional
-            </h1>
-            <p className="text-xs text-slate-300 max-w-2xl">
-              O cadastro define as regras, o colaborador identifica a atividade e o sistema apura ponto geral, aulas por QR Code, escalas, dispositivos, substituições e fechamento mensal com trilha de auditoria.
+            <p className="text-[11px] sm:text-xs text-slate-400 truncate">
+              Ponto geral, aulas por QR Code, escalas, dispositivos, substituições e fechamento mensal com trilha de auditoria.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap lg:flex-nowrap items-center gap-1.5 shrink-0">
+            {!isOnline && (
+              <span className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 text-slate-950 px-2.5 py-1.5 text-[11px] font-black whitespace-nowrap shrink-0">
+                <WifiOff className="h-3.5 w-3.5 shrink-0" />
+                Offline
+              </span>
+            )}
+            {isOnline && pendingSyncCount > 0 && (
+              <button
+                type="button"
+                onClick={() => void runQueueSync(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500/25 border border-indigo-400/50 px-2.5 py-1.5 text-[11px] font-bold text-indigo-200 hover:bg-indigo-500/35 whitespace-nowrap shrink-0"
+              >
+                <CloudUpload className="h-3.5 w-3.5 shrink-0" />
+                {pendingSyncCount} pend.
+              </button>
+            )}
             {holidayToday.isHoliday && (
-              <span className="inline-flex items-center gap-1.5 rounded-2xl bg-amber-500/20 border border-amber-400/40 px-3 py-2 text-xs font-bold text-amber-200">
-                <CalendarDays className="h-4 w-4" />
-                Calendário: {holidayToday.event?.title}
+              <span className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 px-2.5 py-1.5 text-[11px] font-bold text-amber-200 whitespace-nowrap shrink-0">
+                <CalendarDays className="h-3.5 w-3.5 shrink-0" />
+                <span className="max-w-[180px] sm:max-w-none truncate">Calendário: {holidayToday.event?.title}</span>
               </span>
             )}
             {props.onOpenInstallModal && (
               <button
                 type="button"
                 onClick={props.onOpenInstallModal}
-                className="inline-flex items-center gap-1.5 rounded-2xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-bold text-slate-200 hover:bg-slate-800 transition"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-slate-800 transition whitespace-nowrap shrink-0"
               >
-                <MonitorSmartphone className="h-4 w-4 text-emerald-400" />
+                <MonitorSmartphone className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
                 App / PWA
               </button>
             )}
@@ -890,17 +1154,20 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
               <button
                 type="button"
                 onClick={props.onOpenAdminRH}
-                className="inline-flex items-center gap-1.5 rounded-2xl bg-white/10 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/20 transition"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-white/20 transition whitespace-nowrap shrink-0"
               >
-                <Users className="h-4 w-4" />
-                Cadastro de Equipe (RH)
+                <Users className="h-3.5 w-3.5 shrink-0" />
+                Equipe (RH)
               </button>
             )}
           </div>
         </div>
 
-        {/* Barra de Navegação das 10 Áreas */}
-        <div className="mt-5 flex flex-wrap gap-1.5 border-t border-slate-800 pt-4">
+        {/* Barra de Navegação das 10 Áreas — linha única no notebook e rolagem suave até mobile */}
+        <nav
+          aria-label="Navegação do Controle de Jornada"
+          className="mt-3 flex flex-nowrap items-center gap-1 border-t border-slate-800/90 pt-3 overflow-x-auto subtle-scrollbar"
+        >
           {visibleAreas.map((tab) => {
             const Icon = tab.icon;
             const active = activeArea === tab.id;
@@ -909,17 +1176,17 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveArea(tab.id)}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                className={`inline-flex items-center gap-1 xl:gap-1.5 rounded-xl px-2 xl:px-2.5 py-1.5 text-[11px] xl:text-xs font-bold tracking-tight transition whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-emerald-500 text-slate-950 shadow'
                     : 'bg-slate-900/90 text-slate-300 hover:bg-slate-800 hover:text-white'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
+                <Icon className="h-3.5 w-3.5 shrink-0" />
                 <span>{tab.label}</span>
                 {tab.badge !== undefined && tab.badge > 0 && (
                   <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-black ${
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none font-black ${
                       active ? 'bg-slate-950 text-emerald-400' : 'bg-amber-500 text-slate-950'
                     }`}
                   >
@@ -929,8 +1196,20 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
               </button>
             );
           })}
-        </div>
+        </nav>
       </div>
+
+      {/* Aviso de Modo Offline / Fila de Sincronização Automática */}
+      <PontoSyncStatusBanner
+        isOnline={isOnline}
+        queue={offlineQueue}
+        syncing={isSyncingQueue}
+        onSyncNow={() => void runQueueSync(true)}
+        onClearSynced={() => {
+          clearSyncedPontoQueueItems();
+          toast.success('Registros sincronizados removidos da visualização da fila.');
+        }}
+      />
 
       {/* ================================================================= */}
       {/* 1. PAINEL DE ACOMPANHAMENTO                                       */}
@@ -1236,6 +1515,25 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
                           : 'Padrão'}
                       </strong>{' '}
                       • Comprovante <code className="font-mono">{activeOpenGeneralPonto.receiptCode}</code>
+                      {activeOpenGeneralPonto.qrValidatedAt && (
+                        <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                          <QrCode className="h-3 w-3" />
+                          QR Validado ({activeOpenGeneralPonto.unitName || 'Unidade Principal'})
+                        </span>
+                      )}
+                      {(activeOpenGeneralPonto.registrationOrigin === 'contingencia_manual' ||
+                        activeOpenGeneralPonto.registrationOrigin === 'offline_manual') && (
+                        <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                          <ShieldAlert className="h-3 w-3" />
+                          Contingência Manual (aguardando validação)
+                        </span>
+                      )}
+                      {activeOpenGeneralPonto.syncStatus === 'pendente_sync' && (
+                        <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                          <WifiOff className="h-3 w-3" />
+                          Salvo Offline (pendente sync)
+                        </span>
+                      )}
                     </p>
                   </div>
 
@@ -1259,8 +1557,26 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
                     <button
                       type="button"
                       onClick={() => {
+                        const offlineMode = !isDeviceOnline();
+                        const now = new Date();
+                        const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
                         props.onFecharPonto(activeOpenGeneralPonto.id);
-                        toast.success('Saída registrada com sucesso!');
+                        enqueuePontoOfflineItem({
+                          entityId: activeOpenGeneralPonto.id,
+                          kind: 'ponto_geral_fechamento',
+                          colaboradorId: activeOpenGeneralPonto.colaboradorId,
+                          colaboradorNome: activeOpenGeneralPonto.colaboradorNome,
+                          date: activeOpenGeneralPonto.date,
+                          timeHHMM: hhmm,
+                          origin: offlineMode ? 'offline_qr' : 'qr_code',
+                          summary: `Saída de ${activeOpenGeneralPonto.funcaoTitle || activeColab.jobTitle}`,
+                          initialStatus: offlineMode ? 'pendente' : 'sincronizado',
+                        });
+                        toast.success(
+                          offlineMode
+                            ? 'Saída salva OFFLINE — subirá automaticamente quando a internet voltar.'
+                            : 'Saída registrada com sucesso!'
+                        );
                       }}
                       className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-black text-white hover:bg-rose-700 transition"
                     >
@@ -1269,7 +1585,23 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
                   </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div className="space-y-4">
+                  <PontoGeralQrPanel
+                    mode="scanner"
+                    schoolInfo={schoolInfo}
+                    settings={settings}
+                    isManager={isManager}
+                    scannedQrInput={generalQrInput}
+                    onChangeQrInput={setGeneralQrInput}
+                    onGenerateGeneralQrToken={(unitName, opts) =>
+                      props.onGenerateGeneralQrToken?.(unitName, opts)
+                    }
+                    hasOpenShift={Boolean(activeOpenGeneralPonto)}
+                    onRequestContingency={(reasonHint) =>
+                      setContingencyModal({ open: true, mode: 'geral', reasonHint })
+                    }
+                  />
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   {resolvedActiveColab.functions.map((item) => {
                     const selected =
                       resolvedActiveColab.functions.length === 1 || chosenFuncaoId === item.funcao.id;
@@ -1315,6 +1647,7 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
                       </div>
                     );
                   })}
+                  </div>
                 </div>
               )}
 
@@ -1346,6 +1679,20 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
               )}
             </div>
           )}
+
+          {/* Placas QR Code oficiais das unidades (Visão Gestor) */}
+          <PontoGeralQrPanel
+            mode="plaques"
+            schoolInfo={schoolInfo}
+            settings={settings}
+            isManager={isManager}
+            scannedQrInput={generalQrInput}
+            onChangeQrInput={setGeneralQrInput}
+            onGenerateGeneralQrToken={(unitName, opts) =>
+              props.onGenerateGeneralQrToken?.(unitName, opts)
+            }
+            hasOpenShift={Boolean(activeOpenGeneralPonto)}
+          />
 
           {/* Portal GPS / Biometria / Pausas / Holerites já existente */}
           <PontoEletronicoPortal
@@ -1388,9 +1735,51 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
           deviceFingerprint={clientDevice.deviceFingerprint}
           deviceLabel={clientDevice.deviceLabel}
           onGenerateRoomQr={props.onGenerateRoomQrToken}
-          onOpenClassWithQr={props.onOpenPedagogicalClassWithQr}
-          onCloseClass={props.onClosePedagogicalClass}
+          onOpenClassWithQr={(params) => {
+            const offlineMode = !isDeviceOnline();
+            const res = props.onOpenPedagogicalClassWithQr(params);
+            if (res.ok && res.execution) {
+              enqueuePontoOfflineItem({
+                entityId: res.execution.id,
+                kind: 'ponto_pedagogico_abertura',
+                colaboradorId: res.execution.colaboradorId,
+                colaboradorNome: res.execution.colaboradorNome,
+                date: res.execution.date,
+                timeHHMM: res.execution.openedAt,
+                origin: offlineMode ? 'offline_qr' : 'qr_code',
+                summary: `Aula aberta na ${res.execution.roomName}`,
+                initialStatus: offlineMode ? 'pendente' : 'sincronizado',
+              });
+            }
+            return res;
+          }}
+          onCloseClass={(params) => {
+            const offlineMode = !isDeviceOnline();
+            const res = props.onClosePedagogicalClass(params);
+            if (res.ok && res.execution) {
+              enqueuePontoOfflineItem({
+                entityId: res.execution.id,
+                kind: 'ponto_pedagogico_fechamento',
+                colaboradorId: res.execution.colaboradorId,
+                colaboradorNome: res.execution.colaboradorNome,
+                date: res.execution.date,
+                timeHHMM: res.execution.closedAt || '00:00',
+                origin: offlineMode ? 'offline_qr' : 'qr_code',
+                summary: `Aula encerrada na ${res.execution.roomName}`,
+                initialStatus: offlineMode ? 'pendente' : 'sincronizado',
+              });
+            }
+            return res;
+          }}
           onCheckForgottenClosings={props.onMarkForgottenClosingsPending}
+          onRequestContingency={(opts) =>
+            setContingencyModal({
+              open: true,
+              mode: 'pedagogico',
+              roomId: opts?.roomId,
+              reasonHint: opts?.reasonHint,
+            })
+          }
         />
       )}
 
@@ -1668,6 +2057,21 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
                     <Settings2 className="h-4 w-4 text-indigo-600" />
                     Regras Gerais de Controle & Fechamento de Aula
                   </h3>
+                  <label className="flex items-center justify-between text-xs font-medium text-slate-700">
+                    <span>Exigir QR Code oficial da unidade no Ponto Geral (padrão unificado)</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.requireQrForGeneral !== false}
+                      onChange={(e) =>
+                        props.onUpdateSchoolInfo({
+                          pontoSettings: {
+                            ...settings,
+                            requireQrForGeneral: e.target.checked,
+                          },
+                        })
+                      }
+                    />
+                  </label>
                   <label className="flex items-center justify-between text-xs font-medium text-slate-700">
                     <span>Exigir dispositivo autorizado para bater ponto / abrir aula</span>
                     <input
@@ -2722,6 +3126,24 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
           </div>
         </div>
       )}
+
+      <PontoContingencyModal
+        isOpen={contingencyModal.open}
+        mode={contingencyModal.mode}
+        isOnline={isOnline}
+        colaboradorName={activeColab?.name}
+        rooms={rooms}
+        classes={classes}
+        defaultRoomId={contingencyModal.roomId}
+        defaultReason={contingencyModal.reasonHint}
+        functionOptions={resolvedActiveColab.functions.map((f) => ({
+          id: f.funcao.id,
+          title: f.funcao.title,
+        }))}
+        defaultFuncaoId={chosenFuncaoId}
+        onClose={() => setContingencyModal((prev) => ({ ...prev, open: false }))}
+        onConfirm={handleConfirmContingency}
+      />
     </div>
   );
 };

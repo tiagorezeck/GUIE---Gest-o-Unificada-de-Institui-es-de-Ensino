@@ -78,8 +78,11 @@ type ModuleTab = 'lista' | 'construtor' | 'resultados' | 'comparativos';
 type ListFilter = 'todas' | 'pesquisas' | 'avaliacoes' | 'internas' | 'externas';
 type ResultsSubView = 'resumo' | 'respostas' | 'participantes' | 'historico_alunos';
 
+export type SurveysModuleMode = 'todos' | 'pesquisa' | 'avaliacao';
+
 interface SurveysModuleProps {
   contextLabel?: string;
+  mode?: SurveysModuleMode;
 }
 
 const DEFAULT_REWARD: SurveyRewardConfig = {
@@ -111,25 +114,92 @@ const QUESTION_ICON_MAP: Record<SurveyQuestionType, React.FC<{ className?: strin
   escala_likert: MessageSquare,
 };
 
-function createBlankDraft(): Omit<SurveyDefinition, 'id' | 'createdAt' | 'updatedAt'> {
+function createBlankDraft(
+  mode: SurveysModuleMode = 'todos'
+): Omit<SurveyDefinition, 'id' | 'createdAt' | 'updatedAt'> {
   const stamp = Date.now().toString(36);
   const currentYear = new Date().getFullYear();
+  const isAvaliacaoMode = mode === 'avaliacao';
+  const isPesquisaMode = mode === 'pesquisa';
+
+  if (isPesquisaMode) {
+    return {
+      slug: `pesquisa-${stamp.slice(-5)}`,
+      title: '',
+      subtitle: '',
+      description:
+        'Responda em poucos minutos para entendermos seu objetivo e indicarmos o melhor curso para você.',
+      thankYouMessage: 'Obrigado por responder! Em breve nossa equipe entrará em contato.',
+      status: 'rascunho',
+      kind: 'pesquisa',
+      scope: 'externa',
+      evaluationYear: currentYear,
+      tagLabel: 'CAPTAÇÃO',
+      estimatedMinutes: 2,
+      audience: 'geral_leads',
+      privacyMode: 'geral_aberto',
+      allowNewLeads: true,
+      scoreTarget: 'pesquisa_mercado',
+      weightForAggregate: 1,
+      reward: { ...DEFAULT_REWARD },
+      questions: [
+        {
+          id: `q-${stamp}-1`,
+          title: 'Qual área ou curso mais desperta seu interesse hoje?',
+          categoryTag: 'INTERESSE',
+          impact: 'matriz_min',
+          type: 'multipla_escolha',
+          required: true,
+          weight: 1.5,
+          options: [
+            { id: `opt-${stamp}-1a`, label: 'Informática & Tecnologia', score: 8 },
+            { id: `opt-${stamp}-1b`, label: 'Idiomas', score: 8 },
+            { id: `opt-${stamp}-1c`, label: 'Administração & Negócios', score: 8 },
+            { id: `opt-${stamp}-1d`, label: 'Ainda estou avaliando opções', score: 4 },
+          ],
+        },
+        {
+          id: `q-${stamp}-2`,
+          title: 'Quando você pretende iniciar?',
+          categoryTag: 'MOMENTO',
+          impact: 'matriz_min',
+          type: 'multipla_escolha',
+          required: true,
+          weight: 2,
+          options: [
+            { id: `opt-${stamp}-2a`, label: 'Quero começar imediatamente', score: 10 },
+            { id: `opt-${stamp}-2b`, label: 'Nos próximos 30 dias', score: 7 },
+            { id: `opt-${stamp}-2c`, label: 'Só estou pesquisando por enquanto', score: 2 },
+          ],
+        },
+        {
+          id: `q-${stamp}-3`,
+          title: 'Qual seu principal objetivo com o curso?',
+          categoryTag: 'NECESSIDADE',
+          impact: 'nenhum',
+          type: 'resposta_longa',
+          required: false,
+        },
+      ],
+    };
+  }
+
   return {
-    slug: `pesquisa-${stamp.slice(-5)}`,
+    slug: `${isAvaliacaoMode ? 'avaliacao' : 'pesquisa'}-${stamp.slice(-5)}`,
     title: '',
     subtitle: '',
     description:
       'Responda em poucos minutos. Sua opinião é fundamental para melhorarmos nossa escola.',
     thankYouMessage: 'Obrigado por participar! Sua resposta foi registrada com sucesso.',
     status: 'rascunho',
-    kind: 'pesquisa',
-    scope: 'externa',
+    kind: isAvaliacaoMode ? 'avaliacao' : 'pesquisa',
+    scope: isAvaliacaoMode ? 'interna' : 'externa',
     evaluationYear: currentYear,
-    tagLabel: 'PESQUISA',
+    tagLabel: isAvaliacaoMode ? 'AVALIAÇÃO' : 'PESQUISA',
     estimatedMinutes: 2,
-    audience: 'geral_leads',
-    privacyMode: 'geral_aberto',
-    allowNewLeads: true,
+    audience: isAvaliacaoMode ? 'alunos' : 'geral_leads',
+    privacyMode: isAvaliacaoMode ? 'anonima_com_controle' : 'geral_aberto',
+    allowNewLeads: !isAvaliacaoMode,
     scoreTarget: 'escola_geral',
     weightForAggregate: 1,
     reward: { ...DEFAULT_REWARD },
@@ -203,11 +273,37 @@ function escapeCsvCell(raw: string): string {
   return cleaned;
 }
 
-export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) => {
+export const SurveysModule: React.FC<SurveysModuleProps> = ({
+  contextLabel,
+  mode = 'todos',
+}) => {
   const store = useSchoolStore();
-  const surveys = store.surveys || [];
-  const participations = store.surveyParticipations || [];
-  const responses = store.surveyResponses || [];
+  const isPesquisaOnly = mode === 'pesquisa';
+  const isAvaliacaoOnly = mode === 'avaliacao';
+  const allSurveys = store.surveys || [];
+  const surveys = useMemo(() => {
+    if (mode === 'todos') return allSurveys;
+    return allSurveys.filter((s) => {
+      const kind: SurveyKind =
+        s.kind || (s.scoreTarget === 'pesquisa_mercado' ? 'pesquisa' : 'avaliacao');
+      return kind === mode;
+    });
+  }, [allSurveys, mode]);
+  const surveyIdSet = useMemo(() => new Set(surveys.map((s) => s.id)), [surveys]);
+  const participations = useMemo(
+    () =>
+      mode === 'todos'
+        ? store.surveyParticipations || []
+        : (store.surveyParticipations || []).filter((p) => surveyIdSet.has(p.surveyId)),
+    [store.surveyParticipations, mode, surveyIdSet]
+  );
+  const responses = useMemo(
+    () =>
+      mode === 'todos'
+        ? store.surveyResponses || []
+        : (store.surveyResponses || []).filter((r) => surveyIdSet.has(r.surveyId)),
+    [store.surveyResponses, mode, surveyIdSet]
+  );
   const students = store.students || [];
   const currentYear = new Date().getFullYear();
 
@@ -218,7 +314,7 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
 
   const [editingSurveyId, setEditingSurveyId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Omit<SurveyDefinition, 'id' | 'createdAt' | 'updatedAt'>>(
-    () => createBlankDraft()
+    () => createBlankDraft(mode)
   );
   const [slugTouched, setSlugTouched] = useState(false);
   const [showConfigPanel, setShowConfigPanel] = useState(true);
@@ -316,7 +412,12 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
     });
   }, [surveys, searchQuery, listFilter]);
 
-  const visibleTemplates = showAllTemplates ? SURVEY_TEMPLATES : SURVEY_TEMPLATES.slice(0, 4);
+  const modeTemplates = useMemo(() => {
+    if (mode === 'todos') return SURVEY_TEMPLATES;
+    return SURVEY_TEMPLATES.filter((tpl) => tpl.kind === mode);
+  }, [mode]);
+
+  const visibleTemplates = showAllTemplates ? modeTemplates : modeTemplates.slice(0, 4);
 
   const activeResultSurvey =
     surveys.find((s) => s.id === selectedResultSurveyId) || surveys[0] || null;
@@ -395,7 +496,7 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
 
   const openNewBuilder = () => {
     setEditingSurveyId(null);
-    setDraft(createBlankDraft());
+    setDraft(createBlankDraft(mode));
     setSlugTouched(false);
     setShowConfigPanel(true);
     setShowRewardPanel(false);
@@ -739,22 +840,49 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-indigo-600">
             <Sparkles className="w-3.5 h-3.5" />
-            <span>{contextLabel ? `${contextLabel} · ` : ''}Pesquisas & Avaliações Interativas</span>
+            <span>
+              {contextLabel ? `${contextLabel} · ` : ''}
+              {isPesquisaOnly
+                ? 'Captação & Qualificação de Leads'
+                : isAvaliacaoOnly
+                ? 'Notas, Satisfação & Melhorias'
+                : 'Pesquisas & Avaliações Interativas'}
+            </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
             {activeTab === 'construtor'
               ? editingSurveyId
-                ? 'Editar Pesquisa / Avaliação'
+                ? isPesquisaOnly
+                  ? 'Editar Pesquisa de Lead'
+                  : isAvaliacaoOnly
+                  ? 'Editar Avaliação'
+                  : 'Editar Pesquisa / Avaliação'
+                : isPesquisaOnly
+                ? 'Nova Pesquisa de Lead'
+                : isAvaliacaoOnly
+                ? 'Nova Avaliação'
                 : 'Nova Pesquisa / Avaliação'
               : activeTab === 'resultados'
-              ? 'Resultados & Histórico'
+              ? isPesquisaOnly
+                ? 'Respostas & Leads Captados'
+                : 'Resultados & Histórico'
               : activeTab === 'comparativos'
               ? 'Comparativos & Desempenho'
+              : isPesquisaOnly
+              ? 'Pesquisas (Geração de Leads)'
+              : isAvaliacaoOnly
+              ? 'Avaliações (Clientes & Não Compradores)'
               : 'Pesquisas & Questionários'}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 max-w-2xl">
             {activeTab === 'construtor'
-              ? 'Monte perguntas interativas, defina o impacto no sistema e anexe um brinde, voucher ou PDF de recompensa.'
+              ? isPesquisaOnly
+                ? 'Monte perguntas para qualificar leads, gerar pontuação MIN e oferecer um brinde, voucher ou PDF de recompensa.'
+                : 'Monte avaliações para coletar notas, NPS/CSAT e sugestões de melhoria de alunos ou leads que não compraram.'
+              : isPesquisaOnly
+              ? 'Questionários interativos voltados para captação, qualificação de interesse e pesquisa de mercado.'
+              : isAvaliacaoOnly
+              ? 'Coleta de notas, NPS/CSAT e feedback de melhoria de alunos matriculados, equipe e leads que não fecharam.'
               : 'Questionários e avaliações interativas para qualificar leads, medir satisfação e acompanhar o histórico anual dos alunos.'}
           </p>
         </div>
@@ -762,32 +890,36 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {activeTab === 'lista' ? (
             <>
-              <button
-                type="button"
-                onClick={() => setActiveTab('comparativos')}
-                className="px-4 py-2.5 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 transition"
-              >
-                <BarChart3 className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Comparativos</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setResultsSubView('historico_alunos');
-                  setActiveTab('resultados');
-                }}
-                className="px-4 py-2.5 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 transition"
-              >
-                <Users className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Histórico Alunos</span>
-              </button>
+              {!isPesquisaOnly && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('comparativos')}
+                    className="px-4 py-2.5 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 transition"
+                  >
+                    <BarChart3 className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Comparativos</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResultsSubView('historico_alunos');
+                      setActiveTab('resultados');
+                    }}
+                    className="px-4 py-2.5 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 transition"
+                  >
+                    <Users className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Histórico Alunos</span>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={openNewBuilder}
                 className="px-5 py-2.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold uppercase tracking-wide inline-flex items-center gap-1.5 shadow-sm transition"
               >
                 <Plus className="w-4 h-4" />
-                <span>Criar Pesquisa</span>
+                <span>{isAvaliacaoOnly ? 'Criar Avaliação' : 'Criar Pesquisa'}</span>
               </button>
             </>
           ) : (
@@ -815,7 +947,7 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
                 <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
                 <span>Modelos Prontos Recomendados</span>
               </div>
-              {SURVEY_TEMPLATES.length > 4 && (
+              {modeTemplates.length > 4 && (
                 <button
                   type="button"
                   onClick={() => setShowAllTemplates((v) => !v)}
@@ -823,7 +955,7 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
                 >
                   {showAllTemplates
                     ? 'Mostrar menos'
-                    : `Ver todos os ${SURVEY_TEMPLATES.length} modelos`}
+                    : `Ver todos os ${modeTemplates.length} modelos`}
                 </button>
               )}
             </div>
@@ -897,7 +1029,7 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
                 {activeSurveysCount}
               </div>
               <p className="mt-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                Pesquisas Ativas
+                {isAvaliacaoOnly ? 'Avaliações Ativas' : 'Pesquisas Ativas'}
               </p>
               <Play className="absolute -right-2 -bottom-3 w-20 h-20 text-slate-100 pointer-events-none" />
             </div>
@@ -924,20 +1056,26 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Buscar pesquisa..."
+                    placeholder={isAvaliacaoOnly ? 'Buscar avaliação...' : 'Buscar pesquisa...'}
                     className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-indigo-500"
                   />
                 </div>
 
                 <div className="inline-flex flex-wrap items-center gap-1 bg-slate-100/90 p-1 rounded-xl">
                   {(
-                    [
-                      { id: 'todas', label: 'Todas' },
-                      { id: 'pesquisas', label: 'Pesquisas' },
-                      { id: 'avaliacoes', label: 'Avaliações' },
-                      { id: 'internas', label: 'Internas' },
-                      { id: 'externas', label: 'Externas' },
-                    ] as const
+                    (mode === 'todos'
+                      ? [
+                          { id: 'todas', label: 'Todas' },
+                          { id: 'pesquisas', label: 'Pesquisas' },
+                          { id: 'avaliacoes', label: 'Avaliações' },
+                          { id: 'internas', label: 'Internas' },
+                          { id: 'externas', label: 'Externas' },
+                        ]
+                      : [
+                          { id: 'todas', label: 'Todas' },
+                          { id: 'internas', label: 'Internas' },
+                          { id: 'externas', label: 'Externas' },
+                        ]) as ReadonlyArray<{ id: ListFilter; label: string }>
                   ).map((f) => (
                     <button
                       key={f.id}
@@ -957,7 +1095,13 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
 
               <span className="text-xs font-medium text-slate-500 tabular-nums shrink-0">
                 {filteredSurveys.length}{' '}
-                {filteredSurveys.length === 1 ? 'pesquisa listada' : 'pesquisas listadas'}
+                {isAvaliacaoOnly
+                  ? filteredSurveys.length === 1
+                    ? 'avaliação listada'
+                    : 'avaliações listadas'
+                  : filteredSurveys.length === 1
+                  ? 'pesquisa listada'
+                  : 'pesquisas listadas'}
               </span>
             </div>
 
@@ -965,7 +1109,9 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50/80 border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                   <tr>
-                    <th className="px-5 py-3">Pesquisa / Questionário</th>
+                    <th className="px-5 py-3">
+                      {isAvaliacaoOnly ? 'Avaliação / Feedback' : 'Pesquisa / Questionário'}
+                    </th>
                     <th className="px-4 py-3 text-center">Perguntas</th>
                     <th className="px-4 py-3 text-center">Status</th>
                     <th className="px-4 py-3 text-center">Respostas</th>
@@ -977,7 +1123,11 @@ export const SurveysModule: React.FC<SurveysModuleProps> = ({ contextLabel }) =>
                     <tr>
                       <td colSpan={5} className="px-5 py-12 text-center text-xs text-slate-500">
                         {surveys.length === 0
-                          ? 'Nenhuma pesquisa criada ainda. Escolha um modelo acima ou clique em "+ Criar Pesquisa".'
+                          ? isAvaliacaoOnly
+                            ? 'Nenhuma avaliação criada ainda. Escolha um modelo acima ou clique em "+ Criar Avaliação".'
+                            : 'Nenhuma pesquisa criada ainda. Escolha um modelo acima ou clique em "+ Criar Pesquisa".'
+                          : isAvaliacaoOnly
+                          ? 'Nenhuma avaliação corresponde ao filtro atual.'
                           : 'Nenhuma pesquisa corresponde ao filtro atual.'}
                       </td>
                     </tr>

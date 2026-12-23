@@ -16,11 +16,13 @@ import {
   AlertTriangle,
   TrendingUp,
   Award,
+  FolderTree,
 } from 'lucide-react';
 import { CashFlowTab } from './CashFlowTab';
 import { BalancoPatrimonialTab } from './BalancoPatrimonialTab';
 import { DRETab } from './DRETab';
 import { ManagementDRE } from './ManagementDRE';
+import { PlanoContasTab } from './PlanoContasTab';
 import { DailySalesGoalsView } from './DailySalesGoalsView';
 import { ComercialMarketingBIView } from './ComercialMarketingBIView';
 import { AbcCurveView } from './AbcCurveView';
@@ -51,7 +53,7 @@ type Tab = 'caixa_vendas' | 'resumo' | 'fluxo_caixa' | 'metas' | 'comercial_mark
 export function FinanceiroPage({ externalDates, onBackToDashboard, embeddedInAdmin }: Props) {
   const store = useSchoolStore();
   const [tab, setTab] = useState<Tab>('caixa_vendas');
-  const [dreSubTab, setDreSubTab] = useState<'contabil' | 'gerencial'>('contabil');
+  const [dreSubTab, setDreSubTab] = useState<'contabil' | 'gerencial' | 'plano_contas'>('contabil');
 
   const [periodo, setPeriodo] = useState<PeriodoPreset>('mes_atual');
   const [customInicio, setCustomInicio] = useState('');
@@ -529,7 +531,7 @@ export function FinanceiroPage({ externalDates, onBackToDashboard, embeddedInAdm
             <button
               type="button"
               onClick={() => setDreSubTab('gerencial')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
                 dreSubTab === 'gerencial'
                   ? 'bg-indigo-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -538,8 +540,30 @@ export function FinanceiroPage({ externalDates, onBackToDashboard, embeddedInAdm
               <Layers className="w-4 h-4" />
               <span>DRE Gerencial</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setDreSubTab('plano_contas')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                dreSubTab === 'plano_contas'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <FolderTree className="w-4 h-4" />
+              <span>Plano de Contas</span>
+            </button>
           </div>
-          {dreSubTab === 'contabil' ? <DRETab /> : <ManagementDRE />}
+          {dreSubTab === 'contabil' ? (
+            <DRETab />
+          ) : dreSubTab === 'gerencial' ? (
+            <ManagementDRE />
+          ) : (
+            <PlanoContasTab
+              planoContas={store.planoContas || []}
+              onSaveConta={(item) => store.savePlanoConta(item)}
+              onDeleteConta={(codigo) => store.deletePlanoConta(codigo)}
+            />
+          )}
         </div>
       )}
       {tab === 'balanco' && <BalancoPatrimonialTab />}

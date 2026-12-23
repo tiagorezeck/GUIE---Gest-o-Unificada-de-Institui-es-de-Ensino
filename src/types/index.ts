@@ -977,10 +977,22 @@ export interface PedagogicalRequiredFieldsConfig {
   requireObservations: boolean;
 }
 
+export interface GeneralUnitQrConfig {
+  token: string;
+  version: number;
+  enabled: boolean;
+  updatedAt: string;
+}
+
 export interface PontoModuleSettings {
   requireAuthorizedDevice: boolean;
   requireGeoForGeneral: boolean;
   requireGeoForPedagogical: boolean;
+  requireQrForGeneral?: boolean;
+  generalQrToken?: string;
+  generalQrVersion?: number;
+  generalQrEnabled?: boolean;
+  generalUnitQrs?: Record<string, GeneralUnitQrConfig>;
   allowDynamicQrChallenge: boolean;
   defaultEntryToleranceMinutes: number;
   defaultExitToleranceMinutes: number;
@@ -1413,6 +1425,13 @@ export interface PontoRecord {
   recordHash?: string;
   previousRecordHash?: string;
   notes?: string;
+  registrationOrigin?: 'qr_code' | 'contingencia_manual' | 'offline_qr' | 'offline_manual' | 'ajuste_gestor';
+  contingencyReason?: string;
+  pendingApproval?: boolean;
+  syncStatus?: 'sincronizado' | 'pendente_sync' | 'erro_sync';
+  offlineClientId?: string;
+  syncedAt?: string;
+  capturedOfflineAt?: string;
 }
 
 export type EmployeeDocumentCategory =
@@ -1675,6 +1694,13 @@ export interface PedagogicalExecution {
   status: PedagogicalExecutionStatus;
   createdAt: string;
   updatedAt?: string;
+  registrationOrigin?: 'qr_code' | 'contingencia_manual' | 'offline_qr' | 'offline_manual' | 'ajuste_gestor';
+  contingencyReason?: string;
+  pendingApproval?: boolean;
+  syncStatus?: 'sincronizado' | 'pendente_sync' | 'erro_sync';
+  offlineClientId?: string;
+  syncedAt?: string;
+  capturedOfflineAt?: string;
 }
 
 export type PontoOccurrenceType =
@@ -1745,7 +1771,10 @@ export interface PontoAuditEntry {
     | 'escala_alterada'
     | 'fechamento_mensal'
     | 'qr_sala_gerado'
-    | 'qr_tentativa_invalida';
+    | 'qr_geral_gerado'
+    | 'qr_tentativa_invalida'
+    | 'contingencia_manual'
+    | 'sincronizacao_offline';
   entityType:
     | 'ponto'
     | 'pedagogico'

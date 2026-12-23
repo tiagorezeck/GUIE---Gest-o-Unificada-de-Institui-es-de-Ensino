@@ -72,6 +72,7 @@ interface PontoPedagogicoPanelProps {
     syncToLessonLog?: boolean;
   }) => { ok: boolean; error?: string; execution?: PedagogicalExecution };
   onCheckForgottenClosings: () => { markedPontoIds: string[]; markedExecutionIds: string[] };
+  onRequestContingency?: (opts?: { roomId?: string; reasonHint?: string }) => void;
 }
 
 export const PontoPedagogicoPanel: React.FC<PontoPedagogicoPanelProps> = ({
@@ -93,6 +94,7 @@ export const PontoPedagogicoPanel: React.FC<PontoPedagogicoPanelProps> = ({
   onOpenClassWithQr,
   onCloseClass,
   onCheckForgottenClosings,
+  onRequestContingency,
 }) => {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannedQrInput, setScannedQrInput] = useState('');
@@ -557,11 +559,22 @@ export const PontoPedagogicoPanel: React.FC<PontoPedagogicoPanelProps> = ({
             <button
               type="button"
               onClick={() => setScannerOpen(true)}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 whitespace-nowrap"
             >
               <QrCode className="h-4 w-4" />
               Abrir Câmera
             </button>
+            {onRequestContingency && (
+              <button
+                type="button"
+                onClick={() => onRequestContingency()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 whitespace-nowrap transition"
+                title="Use se o QR da sala, câmera ou internet falhar"
+              >
+                <AlertTriangle className="h-3.5 w-3.5" />
+                Contingência
+              </button>
+            )}
           </div>
 
           {normalizedRooms.length > 0 && (
@@ -616,7 +629,24 @@ export const PontoPedagogicoPanel: React.FC<PontoPedagogicoPanelProps> = ({
                     </p>
                   )}
                   {!qrPreview.allowed && qrPreview.reason && (
-                    <p className="text-xs font-semibold text-rose-800 mt-1">{qrPreview.reason}</p>
+                    <div className="mt-1 space-y-2">
+                      <p className="text-xs font-semibold text-rose-800">{qrPreview.reason}</p>
+                      {onRequestContingency && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onRequestContingency({
+                              roomId: qrPreview.room?.id,
+                              reasonHint: qrPreview.reason,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-[11px] font-black text-slate-950 hover:bg-amber-400 transition"
+                        >
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          Abrir Aula em Contingência Manual
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
@@ -817,21 +847,34 @@ export const PontoPedagogicoPanel: React.FC<PontoPedagogicoPanelProps> = ({
                       )}
                     </td>
                     <td className="py-2.5">
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                          ex.status === 'encerrada'
-                            ? 'bg-emerald-100 text-emerald-700'
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                            ex.status === 'encerrada'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : ex.status === 'pendente_fechamento'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-indigo-100 text-indigo-700'
+                          }`}
+                        >
+                          {ex.status === 'encerrada'
+                            ? 'Encerrada'
                             : ex.status === 'pendente_fechamento'
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-indigo-100 text-indigo-700'
-                        }`}
-                      >
-                        {ex.status === 'encerrada'
-                          ? 'Encerrada'
-                          : ex.status === 'pendente_fechamento'
-                          ? 'Pendente Fechamento'
-                          : 'Aberta'}
-                      </span>
+                            ? 'Pendente Fechamento'
+                            : 'Aberta'}
+                        </span>
+                        {(ex.registrationOrigin === 'contingencia_manual' ||
+                          ex.registrationOrigin === 'offline_manual') && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                            Contingência
+                          </span>
+                        )}
+                        {ex.syncStatus === 'pendente_sync' && (
+                          <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                            Pendente Sync
+                          </span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

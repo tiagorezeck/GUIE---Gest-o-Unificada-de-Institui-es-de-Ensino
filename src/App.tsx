@@ -1823,8 +1823,13 @@ export default function App() {
             }
             onIniciarPontoGeral={(p) => store.iniciarPontoGeral(p)}
             onTrocarFuncaoPontoComCorrecao={(p) => store.trocarFuncaoPontoComCorrecao(p)}
+            onGenerateGeneralQrToken={(unitName, opts) => store.generateGeneralQrToken(unitName, opts)}
             onGenerateRoomQrToken={(rId, opts) => store.generateRoomQrToken(rId, opts)}
             onOpenPedagogicalClassWithQr={(p) => store.openPedagogicalClassWithQr(p)}
+            onOpenPedagogicalClassWithContingency={(p) =>
+              store.openPedagogicalClassWithContingency(p)
+            }
+            onMarkPontoOfflineSynced={(items) => store.markPontoOfflineSynced(items)}
             onClosePedagogicalClass={(p) => store.closePedagogicalClass(p)}
             onMarkForgottenClosingsPending={() => store.markForgottenClosingsPending()}
             onAddWorkSchedule={(s) => store.addWorkSchedule(s)}

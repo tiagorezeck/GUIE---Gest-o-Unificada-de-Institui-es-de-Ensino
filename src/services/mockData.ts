@@ -1,3 +1,4 @@
+import { PLANO_CONTAS_ESCOLAR_PADRAO } from '../utils/planoContasEscolar';
 import {
   Student,
   ClassItem,
@@ -1698,68 +1699,7 @@ export const INITIAL_FINANCIAL_ACCOUNTS: FinancialAccount[] = [
   },
 ];
 
-export const INITIAL_PLANO_CONTAS: PlanoContaItem[] = [
-  // 1. ATIVO
-  { codigo: '1', nome: 'ATIVO TOTAL', tipo: 'ativo', grupo: 'Ativo' },
-  { codigo: '1.1', nome: 'Ativo Circulante', tipo: 'ativo', grupo: 'Disponibilidades' },
-  { codigo: '1.1.01', nome: 'Caixa Físico & Carteira da Secretaria', tipo: 'ativo', grupo: 'Disponibilidades' },
-  { codigo: '1.1.02', nome: 'Bancos Conta Movimento (Itaú & Inter)', tipo: 'ativo', grupo: 'Disponibilidades' },
-  { codigo: '1.1.03', nome: 'Aplicações Financeiras de Curto Prazo', tipo: 'ativo', grupo: 'Investimentos' },
-  { codigo: '1.1.04', nome: 'Mensalidades Escolares a Receber', tipo: 'ativo', grupo: 'Créditos de Alunos' },
-  { codigo: '1.2', nome: 'Ativo Não Circulante', tipo: 'ativo', grupo: 'Imobilizado' },
-  { codigo: '1.2.01', nome: 'Equipamentos de Informática e Laboratório', tipo: 'ativo', grupo: 'Imobilizado' },
-  { codigo: '1.2.02', nome: 'Móveis, Carteiras e Ar-Condicionado', tipo: 'ativo', grupo: 'Imobilizado' },
-
-  // 2. PASSIVO
-  { codigo: '2', nome: 'PASSIVO TOTAL', tipo: 'passivo', grupo: 'Passivo' },
-  { codigo: '2.1', nome: 'Passivo Circulante', tipo: 'passivo', grupo: 'Obrigações' },
-  { codigo: '2.1.01', nome: 'Fornecedores de Material Didático & Livros', tipo: 'passivo', grupo: 'Fornecedores' },
-  { codigo: '2.1.02', nome: 'Salários e Encargos de Professores a Pagar', tipo: 'passivo', grupo: 'Trabalhista' },
-  { codigo: '2.1.03', nome: 'Impostos e Tributos a Recolher (Simples)', tipo: 'passivo', grupo: 'Tributário' },
-  { codigo: '2.1.04', nome: 'Faturas de Cartão de Crédito a Liquidar', tipo: 'passivo', grupo: 'Financeiro' },
-
-  // 3. PATRIMÔNIO LÍQUIDO
-  { codigo: '3', nome: 'PATRIMÔNIO LÍQUIDO', tipo: 'patrimonio', grupo: 'Patrimônio' },
-  { codigo: '3.1', nome: 'Capital Social Subscrito e Integralizado', tipo: 'patrimonio', grupo: 'Capital' },
-  { codigo: '3.2', nome: 'Reservas de Lucros e Superávit Acumulado', tipo: 'patrimonio', grupo: 'Reservas' },
-
-  // 4. RECEITAS
-  { codigo: '4', nome: 'RECEITA OPERACIONAL BRUTA', tipo: 'receita', grupo: 'Receitas' },
-  { codigo: '4.1', nome: 'Receitas com Cursos e Mensalidades', tipo: 'receita', grupo: 'Educação' },
-  { codigo: '4.1.01', nome: 'Mensalidades de Cursos Livres e Idiomas', tipo: 'receita', grupo: 'Educação' },
-  { codigo: '4.1.02', nome: 'Taxas de Matrícula e Rematrícula', tipo: 'receita', grupo: 'Secretaria' },
-  { codigo: '4.1.03', nome: 'Venda de Apostilas, Livros e Materiais', tipo: 'receita', grupo: 'Comercial' },
-  { codigo: '4.1.04', nome: 'Emissão de Segundas Vias e Certificados', tipo: 'receita', grupo: 'Taxas' },
-
-  // 5. DEDUÇÕES
-  { codigo: '5', nome: 'DEDUÇÕES DA RECEITA BRUTA', tipo: 'deducao', grupo: 'Deduções' },
-  { codigo: '5.1', nome: 'Bolsas de Estudo e Descontos Concedidos', tipo: 'deducao', grupo: 'Descontos' },
-  { codigo: '5.2', nome: 'Impostos Diretos sobre Ensino (ISS / DAS)', tipo: 'deducao', grupo: 'Tributos' },
-  { codigo: '5.3', nome: 'Cancelamentos e Estornos de Matrícula', tipo: 'deducao', grupo: 'Estornos' },
-
-  // 6. CUSTOS
-  { codigo: '6', nome: 'CUSTOS DOS SERVIÇOS PRESTADOS (CSP)', tipo: 'custo', grupo: 'Custos Diretos' },
-  { codigo: '6.1', nome: 'Folha de Pagamento dos Professores e Instrutores', tipo: 'custo', grupo: 'Corpo Docente' },
-  { codigo: '6.2', nome: 'Custo de Produção e Aquisição de Livros Didáticos', tipo: 'custo', grupo: 'Material Didático' },
-  { codigo: '6.3', nome: 'Licenças de Softwares Educacionais & Labs', tipo: 'custo', grupo: 'Tecnologia' },
-
-  // 7. DESPESAS
-  { codigo: '7', nome: 'DESPESAS OPERACIONAIS & ADMINISTRATIVAS', tipo: 'despesa', grupo: 'Despesas' },
-  { codigo: '7.1', nome: 'Despesas com Instalações (Aluguel, Condomínio, IPTU)', tipo: 'despesa', grupo: 'Infraestrutura' },
-  { codigo: '7.2', nome: 'Serviços e Utilidades (Energia Elétrica, Água, Internet)', tipo: 'despesa', grupo: 'Utilidades' },
-  { codigo: '7.3', nome: 'Marketing, Anúncios e Captação de Alunos (Ads)', tipo: 'despesa', grupo: 'Comercial & Marketing' },
-  { codigo: '7.4', nome: 'Salários da Equipe Administrativa & Secretaria', tipo: 'despesa', grupo: 'Administração' },
-  { codigo: '7.5', nome: 'Materiais de Limpeza, Copa e Escritório', tipo: 'despesa', grupo: 'Suprimentos' },
-
-  // 8. RESULTADO FINANCEIRO
-  { codigo: '8', nome: 'RESULTADO FINANCEIRO LÍQUIDO', tipo: 'financeiro', grupo: 'Financeiro' },
-  { codigo: '8.1', nome: 'Receitas Financeiras (Juros e Multas Recebidas)', tipo: 'financeiro', grupo: 'Juros Recebidos' },
-  { codigo: '8.2', nome: 'Despesas Financeiras (Tarifas Bancárias, Pix & Boletos)', tipo: 'financeiro', grupo: 'Tarifas Bancárias' },
-
-  // 9. NÃO OPERACIONAL
-  { codigo: '9', nome: 'RESULTADOS NÃO OPERACIONAIS', tipo: 'nao_operacional', grupo: 'Extraordinário' },
-  { codigo: '9.1', nome: 'Ganhos ou Perdas de Capital na Alienação de Bens', tipo: 'nao_operacional', grupo: 'Extraordinário' },
-];
+export const INITIAL_PLANO_CONTAS: PlanoContaItem[] = PLANO_CONTAS_ESCOLAR_PADRAO;
 
 export const INITIAL_METAS_FINANCEIRAS: MetaFinanceira[] = [
   {

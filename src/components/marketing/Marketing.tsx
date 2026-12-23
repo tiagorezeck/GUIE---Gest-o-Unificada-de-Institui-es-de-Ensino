@@ -21,6 +21,7 @@ import {
   CalendarClock,
   ClipboardCheck,
   Bell,
+  Star,
 } from 'lucide-react';
 import { MarketingCampaign, Course, Lead, SchoolAnnouncement } from '../../types';
 import { AgendaAtivaMarketingTab } from './AgendaAtivaMarketingTab';
@@ -63,7 +64,7 @@ export const Marketing: React.FC<Props> = ({
   onDeleteAnnouncement,
 }) => {
   const [activeTab, setActiveTab] = useState<
-    'campanhas' | 'avisos_slides' | 'agenda_ativa' | 'pesquisas' | 'links' | 'disparador'
+    'campanhas' | 'avisos_slides' | 'agenda_ativa' | 'pesquisa' | 'avaliacoes' | 'links' | 'disparador'
   >('campanhas');
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -241,19 +242,20 @@ export const Marketing: React.FC<Props> = ({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl border border-slate-200 shadow-sm overflow-x-auto subtle-scrollbar md:overflow-visible">
-        <div className="flex border-b border-slate-200 min-w-max md:min-w-0 md:flex-wrap">
+      <div className="sticky top-[65px] z-20 bg-white/95 backdrop-blur-sm rounded-2xl border border-slate-200 shadow-sm overflow-x-auto subtle-scrollbar">
+        <div className="flex flex-nowrap border-b border-slate-200 min-w-max">
           {[
-            { id: 'campanhas', label: 'Campanhas de Captação', icon: Megaphone },
+            { id: 'campanhas', label: 'Campanhas', icon: Megaphone },
             ...(onAddAnnouncement && onUpdateAnnouncement && onDeleteAnnouncement
-              ? [{ id: 'avisos_slides', label: 'Slides & Popups (Portal)', icon: Bell }]
+              ? [{ id: 'avisos_slides', label: 'Avisos (Portal)', icon: Bell }]
               : []),
             ...(agendaAtivaEnabled
-              ? [{ id: 'agenda_ativa', label: 'Agenda Ativa (Eventos & QR)', icon: CalendarClock }]
+              ? [{ id: 'agenda_ativa', label: 'Agenda Ativa', icon: CalendarClock }]
               : []),
-            { id: 'pesquisas', label: 'Pesquisas & Avaliações', icon: ClipboardCheck },
-            { id: 'links', label: 'Gerador de Links de Inscrição (UTM)', icon: Link },
-            { id: 'disparador', label: 'Disparo em Massa (WhatsApp & E-mail)', icon: Send },
+            { id: 'pesquisa', label: 'Pesquisa', icon: ClipboardCheck },
+            { id: 'avaliacoes', label: 'Avaliações', icon: Star },
+            { id: 'links', label: 'Links de Inscrição', icon: Link },
+            { id: 'disparador', label: 'Disparos em Massa', icon: Send },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -261,7 +263,7 @@ export const Marketing: React.FC<Props> = ({
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as any)}
-                className={`py-3 sm:py-3.5 px-4 sm:px-6 flex items-center space-x-2 text-xs font-semibold border-b-2 transition whitespace-nowrap shrink-0 ${
+                className={`py-3 sm:py-3.5 px-3.5 sm:px-4 flex items-center space-x-1.5 text-xs font-semibold border-b-2 transition whitespace-nowrap shrink-0 cursor-pointer ${
                   isActive
                     ? 'border-purple-600 text-purple-600 bg-purple-50/40'
                     : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
@@ -371,9 +373,22 @@ export const Marketing: React.FC<Props> = ({
         <AgendaAtivaMarketingTab onOpenAgendaAtiva={onOpenAgendaAtiva} />
       )}
 
-      {/* TAB: PESQUISAS & AVALIAÇÕES */}
-      {activeTab === 'pesquisas' && (
-        <SurveysModule contextLabel="Marketing & Captação" />
+      {/* TAB: PESQUISA (GERAÇÃO DE LEADS) */}
+      {activeTab === 'pesquisa' && (
+        <SurveysModule
+          key="pesquisa"
+          mode="pesquisa"
+          contextLabel="Marketing · Geração de Leads"
+        />
+      )}
+
+      {/* TAB: AVALIAÇÕES (NOTAS, ALUNOS & NÃO COMPRADORES) */}
+      {activeTab === 'avaliacoes' && (
+        <SurveysModule
+          key="avaliacoes"
+          mode="avaliacao"
+          contextLabel="Marketing · Notas & Melhorias"
+        />
       )}
 
       {/* TAB 2: LINK GENERATOR (UTM) */}

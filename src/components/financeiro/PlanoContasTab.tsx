@@ -11,9 +11,16 @@ import {
   Layers,
   FolderTree,
   FileSpreadsheet,
+  RefreshCw,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { ModalNovaContaHierarquica } from './ModalNovaContaHierarquica';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
+import {
+  mergePlanoContasWithStandard,
+  PLANO_CONTAS_ESCOLAR_PADRAO,
+} from '../../utils/planoContasEscolar';
+import { useSchoolStore } from '../../services/store';
 
 interface Props {
   planoContas: PlanoContaItem[];
@@ -107,27 +114,41 @@ const GRUPOS_ESTRATEGICOS: GrupoDef[] = [
   {
     key: 'nao_operacional',
     codigoBase: '9',
-    titulo: '9. RESULTADOS NÃO OPERACIONAIS (Ganhos/Perdas Extraordinárias)',
+    titulo: '9. RESULTADOS NÃO OPERACIONAIS & IMPOSTOS S/ LUCRO',
     badgeColor: 'bg-zinc-100 text-zinc-800 border-zinc-200',
     accentBorder: 'border-l-zinc-500',
     tagBg: 'bg-zinc-50 text-zinc-700',
-    descricao: 'Eventos extraordinários fora da atividade pedagógica comum.',
+    descricao: 'Ganhos/perdas extraordinárias fora da operação e provisão de IRPJ/CSLL.',
   },
 ];
 
 export const PlanoContasTab: React.FC<Props> = ({ planoContas, onSaveConta, onDeleteConta }) => {
+  const store = useSchoolStore();
   const [busca, setBusca] = useState('');
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
-    ativo: true,
-    passivo: true,
-    receita: true,
-    despesa: true,
-    custo: true,
-  });
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedParentForModal, setSelectedParentForModal] = useState<string | undefined>(undefined);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingDeleteCode, setPendingDeleteCode] = useState<string | null>(null);
+
+  const missingStandardCount = useMemo(() => {
+    const existingCodes = new Set((planoContas || []).map((p) => p.codigo));
+    return PLANO_CONTAS_ESCOLAR_PADRAO.filter((p) => !existingCodes.has(p.codigo)).length;
+  }, [planoContas]);
+
+  const handleLoadStandard = () => {
+    const merged = mergePlanoContasWithStandard(planoContas || []);
+    store.replacePlanoContas(merged);
+    toast.success(`Plano de Contas Escolar atualizado (${merged.length} contas no total). Suas contas personalizadas foram preservadas!`);
+  };
+
+  const toggleAllGroups = (open: boolean) => {
+    const next: Record<string, boolean> = {};
+    GRUPOS_ESTRATEGICOS.forEach((g) => {
+      next[g.key] = open;
+    });
+    setExpandedGroups(next);
+  };
 
   const toggleGroup = (key: string) => {
     setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -198,8 +219,8 @@ export const PlanoContasTab: React.FC<Props> = ({ planoContas, onSaveConta, onDe
           </p>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <div className="relative flex-1 sm:w-64">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+          <div className="relative flex-1 sm:w-56">
             <Search className="absolute left-3 top-2.5 text-slate-400" size={15} />
             <input
               type="text"
@@ -211,8 +232,35 @@ export const PlanoContasTab: React.FC<Props> = ({ planoContas, onSaveConta, onDe
           </div>
 
           <button
+            type="button"
+            onClick={() => toggleAllGroups(true)}
+            className="px-2.5 py-2 text-[11px] font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition cursor-pointer"
+          >
+            Expandir
+          </button>
+          <button
+            type="button"
+            onClick={() => toggleAllGroups(false)}
+            className="px-2.5 py-2 text-[11px] font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition cursor-pointer"
+          >
+            Recolher
+          </button>
+
+          {missingStandardCount > 0 && (
+            <button
+              type="button"
+              onClick={handleLoadStandard}
+              className="px-3 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer"
+              title="Adiciona todas as contas padrão para escola de cursos profissionalizantes sem apagar suas contas personalizadas"
+            >
+              <RefreshCw size={13} />
+              <span>Completar Padrão (+{missingStandardCount})</span>
+            </button>
+          )}
+
+          <button
             onClick={exportToExcel}
-            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition flex items-center gap-1.5 shrink-0"
+            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer"
             title="Exportar para Excel (.xlsx)"
           >
             <Download size={14} />
@@ -221,7 +269,7 @@ export const PlanoContasTab: React.FC<Props> = ({ planoContas, onSaveConta, onDe
 
           <button
             onClick={() => handleOpenAdd()}
-            className="px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition flex items-center gap-1.5 shrink-0 shadow-xs"
+            className="px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition flex items-center gap-1.5 shrink-0 shadow-xs cursor-pointer"
           >
             <Plus size={14} />
             <span>Nova Conta</span>

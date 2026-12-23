@@ -43,6 +43,9 @@ export const DEFAULT_PONTO_SETTINGS: PontoModuleSettings = {
   requireAuthorizedDevice: false,
   requireGeoForGeneral: false,
   requireGeoForPedagogical: false,
+  requireQrForGeneral: true,
+  generalQrEnabled: true,
+  generalQrVersion: 1,
   allowDynamicQrChallenge: true,
   defaultEntryToleranceMinutes: 10,
   defaultExitToleranceMinutes: 10,
@@ -750,6 +753,228 @@ export function consolidateMultiActivityDay(params: {
     totalDeficitMinutes: perFunction.reduce((s, f) => s + f.deficitMinutes, 0),
     totalSurplusMinutes: perFunction.reduce((s, f) => s + f.surplusMinutes, 0),
     perFunction,
+  };
+}
+
+// =========================================================================
+// QR CODE DO PONTO GERAL POR UNIDADE (PADRÃO UNIFICADO COM O PEDAGÓGICO)
+// =========================================================================
+
+export function normalizeUnitQrKey(unitName?: string): string {
+  const base = normalizeTextKey(unitName || 'Unidade Principal')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return base || 'unidade-principal';
+}
+
+export interface GeneralQrDescriptor {
+  unitName: string;
+  unitKey: string;
+  token: string;
+  version: number;
+  enabled: boolean;
+  updatedAt?: string;
+}
+
+export function getGeneralUnitQrConfig(params: {
+  settings?: PontoModuleSettings;
+  schoolName?: string;
+  unitName?: string;
+}): GeneralQrDescriptor {
+  const settings = params.settings || DEFAULT_PONTO_SETTINGS;
+  const unitName = String(params.unitName || settings.units?.[0] || 'Unidade Principal').trim() || 'Unidade Principal';
+  const unitKey = normalizeUnitQrKey(unitName);
+  const storedUnit = settings.generalUnitQrs?.[unitKey];
+
+  const isDefaultUnit = unitKey === normalizeUnitQrKey(settings.units?.[0] || 'Unidade Principal');
+  const version = storedUnit?.version || (isDefaultUnit ? settings.generalQrVersion || 1 : 1);
+  const enabled =
+    storedUnit?.enabled !== undefined
+      ? storedUnit.enabled
+      : isDefaultUnit
+        ? settings.generalQrEnabled !== false
+        : true;
+  const token =
+    storedUnit?.token ||
+    (isDefaultUnit && settings.generalQrToken) ||
+    deterministicChainHash(
+      `GENERAL_QR|${params.schoolName || 'GUIE'}|${unitKey}|${version}`
+    ).slice(0, 12);
+
+  return {
+    unitName,
+    unitKey,
+    token,
+    version,
+    enabled,
+    updatedAt: storedUnit?.updatedAt,
+  };
+}
+
+export function buildGeneralQrPayload(params: {
+  settings?: PontoModuleSettings;
+  schoolName?: string;
+  unitName?: string;
+  token?: string;
+  version?: number;
+}): string {
+  const cfg = getGeneralUnitQrConfig(params);
+  const version = params.version || cfg.version;
+  const token = params.token || cfg.token;
+  return `GUIE_PONTO_QR:v${version}:${cfg.unitKey}:${token}`;
+}
+
+export interface ParsedGeneralQr {
+  validFormat: boolean;
+  isRoomQr?: boolean;
+  version: number;
+  unitKey: string;
+  token: string;
+}
+
+export function parseGeneralQrPayload(rawText: string): ParsedGeneralQr {
+  const clean = String(rawText || '').trim();
+  if (!clean) {
+    return { validFormat: false, version: 0, unitKey: '', token: '' };
+  }
+  if (clean.startsWith('GUIE_ROOM_QR:')) {
+    return { validFormat: false, isRoomQr: true, version: 0, unitKey: '', token: '' };
+  }
+  if (clean.startsWith('GUIE_PONTO_QR:')) {
+    const parts = clean.split(':');
+    if (parts.length < 4) {
+      return { validFormat: false, version: 0, unitKey: '', token: '' };
+    }
+    const versionStr = parts[1].replace(/^v/i, '');
+    return {
+      validFormat: true,
+      version: Number(versionStr) || 1,
+      unitKey: normalizeUnitQrKey(parts[2]),
+      token: parts[3] || '',
+    };
+  }
+  if (clean.startsWith('{')) {
+    try {
+      const obj = JSON.parse(clean);
+      if (obj.roomId) {
+        return { validFormat: false, isRoomQr: true, version: 0, unitKey: '', token: '' };
+      }
+      if (obj.token && (obj.type === 'geral' || obj.unitKey)) {
+        return {
+          validFormat: true,
+          version: Number(obj.version || 1),
+          unitKey: normalizeUnitQrKey(obj.unitKey || obj.unitName || 'Unidade Principal'),
+          token: String(obj.token),
+        };
+      }
+    } catch {
+      // invalid json
+    }
+  }
+  return { validFormat: false, version: 0, unitKey: '', token: '' };
+}
+
+export function validateGeneralQrInput(params: {
+  qrInput: string;
+  settings?: PontoModuleSettings;
+  schoolName?: string;
+  availableUnits?: string[];
+}): {
+  valid: boolean;
+  errorCode?: 'qr_invalido' | 'qr_sala_errado' | 'qr_desativado' | 'qr_versao_antiga';
+  reason?: string;
+  unit?: GeneralQrDescriptor;
+  payload?: string;
+} {
+  const cleanInput = String(params.qrInput || '').trim();
+  if (!cleanInput) {
+    return {
+      valid: false,
+      errorCode: 'qr_invalido',
+      reason: 'Leia ou informe o QR Code oficial do Ponto Geral da unidade.',
+    };
+  }
+
+  const settings = params.settings || DEFAULT_PONTO_SETTINGS;
+  const units =
+    params.availableUnits && params.availableUnits.length > 0
+      ? params.availableUnits
+      : settings.units && settings.units.length > 0
+        ? settings.units
+        : ['Unidade Principal'];
+  const descriptors = units.map((u) =>
+    getGeneralUnitQrConfig({ settings, schoolName: params.schoolName, unitName: u })
+  );
+
+  const parsed = parseGeneralQrPayload(cleanInput);
+  if (parsed.isRoomQr) {
+    return {
+      valid: false,
+      errorCode: 'qr_sala_errado',
+      reason:
+        'Este QR Code pertence a uma sala de aula (Ponto Pedagógico). Escaneie a placa oficial do Ponto Geral da unidade.',
+    };
+  }
+
+  if (parsed.validFormat) {
+    const matched = descriptors.find((d) => d.unitKey === parsed.unitKey);
+    if (!matched) {
+      return {
+        valid: false,
+        errorCode: 'qr_invalido',
+        reason: 'QR Code não pertence a nenhuma unidade cadastrada no GUIE.',
+      };
+    }
+    if (!matched.enabled) {
+      return {
+        valid: false,
+        errorCode: 'qr_desativado',
+        reason: `O QR Code do Ponto Geral da unidade "${matched.unitName}" está desativado.`,
+      };
+    }
+    if (matched.version !== parsed.version || matched.token !== parsed.token) {
+      return {
+        valid: false,
+        errorCode: 'qr_versao_antiga',
+        reason: `QR Code antigo ou inválido para "${matched.unitName}". Solicite a placa atualizada (v${matched.version}).`,
+      };
+    }
+    return {
+      valid: true,
+      unit: matched,
+      payload: buildGeneralQrPayload({
+        settings,
+        schoolName: params.schoolName,
+        unitName: matched.unitName,
+      }),
+    };
+  }
+
+  // Fallback por token curto
+  const matchedByToken = descriptors.find((d) => d.token === cleanInput);
+  if (matchedByToken) {
+    if (!matchedByToken.enabled) {
+      return {
+        valid: false,
+        errorCode: 'qr_desativado',
+        reason: `O QR Code do Ponto Geral da unidade "${matchedByToken.unitName}" está desativado.`,
+      };
+    }
+    return {
+      valid: true,
+      unit: matchedByToken,
+      payload: buildGeneralQrPayload({
+        settings,
+        schoolName: params.schoolName,
+        unitName: matchedByToken.unitName,
+      }),
+    };
+  }
+
+  return {
+    valid: false,
+    errorCode: 'qr_invalido',
+    reason: 'QR Code inválido para o Ponto Geral. Escaneie a placa oficial exibida na recepção/entrada da unidade.',
   };
 }
 

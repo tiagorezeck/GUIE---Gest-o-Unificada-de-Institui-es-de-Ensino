@@ -43,7 +43,19 @@ export function DRETab() {
   const [selectedYear, setSelectedYear] = useState<string>('todos');
   const [selectedPeriod, setSelectedPeriod] = useState<string>('ano'); // 'ano' | 's1' | 's2' | 'q1' | 'q2' | 'q3' | 'q4' | 'm:0'..'m:11'
   const [statusFilter, setStatusFilter] = useState<'todos' | 'confirmado'>('todos');
-  const [showDetails, setShowDetails] = useState<boolean>(true);
+  // Cada área começa recolhida como padrão
+  const [expandedAreas, setExpandedAreas] = useState<Record<string, boolean>>({});
+  const areaKeys = ['receitaBruta', 'deducoes', 'custos', 'despesasOp', 'financeiro', 'naoOp'] as const;
+  const allExpanded = areaKeys.every((k) => Boolean(expandedAreas[k]));
+  const toggleArea = (key: string) =>
+    setExpandedAreas((prev) => ({ ...prev, [key]: !prev[key] }));
+  const setAllAreas = (open: boolean) => {
+    const next: Record<string, boolean> = {};
+    areaKeys.forEach((k) => {
+      next[k] = open;
+    });
+    setExpandedAreas(next);
+  };
 
   const availableYears = useMemo(() => {
     const years = new Set<number>([CURRENT_YEAR]);
@@ -530,15 +542,15 @@ export function DRETab() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowDetails((prev) => !prev)}
-              className="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
+              onClick={() => setAllAreas(!allExpanded)}
+              className="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
             >
-              {showDetails ? (
+              {allExpanded ? (
                 <ChevronDown className="w-4 h-4" />
               ) : (
                 <ChevronRight className="w-4 h-4" />
               )}
-              <span>{showDetails ? 'Visão Analítica' : 'Visão Sintética'}</span>
+              <span>{allExpanded ? 'Recolher Todas' : 'Expandir Todas'}</span>
             </button>
 
             <button
@@ -734,30 +746,42 @@ export function DRETab() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {/* 1. RECEITA OPERACIONAL BRUTA */}
-              <tr className="bg-slate-50/80 font-bold text-slate-900">
-                <td className="p-3.5 pl-5 text-sm">1. RECEITA OPERACIONAL BRUTA</td>
+              <tr
+                onClick={() => toggleArea('receitaBruta')}
+                className="bg-slate-50/80 hover:bg-slate-100/80 font-bold text-slate-900 cursor-pointer select-none transition"
+              >
+                <td className="p-3.5 pl-5 text-sm">
+                  <div className="flex items-center gap-2">
+                    {expandedAreas.receitaBruta ? (
+                      <ChevronDown className="w-4 h-4 text-indigo-600 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                    <span>1. RECEITA OPERACIONAL BRUTA</span>
+                  </div>
+                </td>
                 <td className="p-3.5 text-right font-mono text-sm text-emerald-700">
                   {formatCurrency(dre.receitaBruta)}
                 </td>
                 <td className="p-3.5 text-right font-mono text-slate-600">{avBruta(dre.receitaBruta)}</td>
                 <td className="p-3.5 pr-5 text-right font-mono text-slate-500">{avLiquida(dre.receitaBruta)}</td>
               </tr>
-              {showDetails && (
+              {expandedAreas.receitaBruta && (
                 <>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(+) Mensalidades e Matrículas de Cursos</td>
+                    <td className="py-2.5 pl-11 pr-3">(+) Mensalidades e Matrículas de Cursos</td>
                     <td className="py-2.5 px-3.5 text-right font-mono">{formatCurrency(dre.mensalidadesPagas)}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.mensalidadesPagas)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.mensalidadesPagas)}</td>
                   </tr>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(+) Venda de Material Didático, Apostilas & Livros</td>
+                    <td className="py-2.5 pl-11 pr-3">(+) Venda de Material Didático, Apostilas & Livros</td>
                     <td className="py-2.5 px-3.5 text-right font-mono">{formatCurrency(dre.vendaMaterial)}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.vendaMaterial)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.vendaMaterial)}</td>
                   </tr>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(+) Outras Receitas Operacionais (Certificados, Taxas & Serviços)</td>
+                    <td className="py-2.5 pl-11 pr-3">(+) Outras Receitas Operacionais (Certificados, Taxas & Serviços)</td>
                     <td className="py-2.5 px-3.5 text-right font-mono">{formatCurrency(dre.outrasReceitasOp)}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.outrasReceitasOp)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.outrasReceitasOp)}</td>
@@ -766,22 +790,34 @@ export function DRETab() {
               )}
 
               {/* 2. DEDUÇÕES */}
-              <tr className="bg-slate-50/80 font-bold text-rose-700">
-                <td className="p-3.5 pl-5">2. (-) DEDUÇÕES DA RECEITA BRUTA</td>
+              <tr
+                onClick={() => toggleArea('deducoes')}
+                className="bg-slate-50/80 hover:bg-slate-100/80 font-bold text-rose-700 cursor-pointer select-none transition"
+              >
+                <td className="p-3.5 pl-5">
+                  <div className="flex items-center gap-2">
+                    {expandedAreas.deducoes ? (
+                      <ChevronDown className="w-4 h-4 text-rose-600 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                    <span>2. (-) DEDUÇÕES DA RECEITA BRUTA</span>
+                  </div>
+                </td>
                 <td className="p-3.5 text-right font-mono">{formatSigned(dre.totalDeducoes, '-')}</td>
                 <td className="p-3.5 text-right font-mono text-rose-600">{avBruta(dre.totalDeducoes)}</td>
                 <td className="p-3.5 pr-5 text-right font-mono text-rose-500">{avLiquida(dre.totalDeducoes)}</td>
               </tr>
-              {showDetails && (
+              {expandedAreas.deducoes && (
                 <>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(-) Bolsas de Estudo, Descontos Pontualidade & Cancelamentos</td>
+                    <td className="py-2.5 pl-11 pr-3">(-) Bolsas de Estudo, Descontos Pontualidade & Cancelamentos</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-rose-600">{formatSigned(dre.deducoesDescontos, '-')}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.deducoesDescontos)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.deducoesDescontos)}</td>
                   </tr>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(-) Tributos sobre Faturamento (ISS / PIS / COFINS / Simples Nacional)</td>
+                    <td className="py-2.5 pl-11 pr-3">(-) Tributos sobre Faturamento (ISS / PIS / COFINS / Simples Nacional)</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-rose-600">{formatSigned(dre.impostosSobreReceita, '-')}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.impostosSobreReceita)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.impostosSobreReceita)}</td>
@@ -798,28 +834,40 @@ export function DRETab() {
               </tr>
 
               {/* 4. CUSTOS DOS SERVIÇOS PRESTADOS (CSP / CMV) */}
-              <tr className="bg-slate-50/80 font-bold text-orange-700">
-                <td className="p-3.5 pl-5">4. (-) CUSTOS DOS SERVIÇOS PRESTADOS & MERCADORIAS (CSP / CMV)</td>
+              <tr
+                onClick={() => toggleArea('custos')}
+                className="bg-slate-50/80 hover:bg-slate-100/80 font-bold text-orange-700 cursor-pointer select-none transition"
+              >
+                <td className="p-3.5 pl-5">
+                  <div className="flex items-center gap-2">
+                    {expandedAreas.custos ? (
+                      <ChevronDown className="w-4 h-4 text-orange-600 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                    <span>4. (-) CUSTOS DOS SERVIÇOS PRESTADOS & MERCADORIAS (CSP / CMV)</span>
+                  </div>
+                </td>
                 <td className="p-3.5 text-right font-mono">{formatSigned(dre.totalCustos, '-')}</td>
                 <td className="p-3.5 text-right font-mono text-orange-700">{avBruta(dre.totalCustos)}</td>
                 <td className="p-3.5 pr-5 text-right font-mono text-orange-600">{avLiquida(dre.totalCustos)}</td>
               </tr>
-              {showDetails && (
+              {expandedAreas.custos && (
                 <>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(-) Salários, Honorários e Encargos do Corpo Docente (Professores)</td>
+                    <td className="py-2.5 pl-11 pr-3">(-) Salários, Honorários e Encargos do Corpo Docente (Professores)</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-rose-600">{formatSigned(dre.custosDocentes, '-')}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.custosDocentes)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.custosDocentes)}</td>
                   </tr>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(-) Custo de Material Didático, Apostilas & Livros (CMV)</td>
+                    <td className="py-2.5 pl-11 pr-3">(-) Custo de Material Didático, Apostilas & Livros (CMV)</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-rose-600">{formatSigned(dre.custosMaterialDidatico, '-')}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.custosMaterialDidatico)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.custosMaterialDidatico)}</td>
                   </tr>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(-) Outros Custos Diretos, Softwares Educacionais & Insumos de Lab</td>
+                    <td className="py-2.5 pl-11 pr-3">(-) Outros Custos Diretos, Softwares Educacionais & Insumos de Lab</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-rose-600">{formatSigned(dre.outrosCustosDiretos, '-')}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.outrosCustosDiretos)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.outrosCustosDiretos)}</td>
@@ -843,36 +891,48 @@ export function DRETab() {
               </tr>
 
               {/* 6. DESPESAS OPERACIONAIS */}
-              <tr className="bg-slate-50/80 font-bold text-slate-800">
-                <td className="p-3.5 pl-5">6. (-) DESPESAS OPERACIONAIS & ADMINISTRATIVAS (SG&A)</td>
+              <tr
+                onClick={() => toggleArea('despesasOp')}
+                className="bg-slate-50/80 hover:bg-slate-100/80 font-bold text-slate-800 cursor-pointer select-none transition"
+              >
+                <td className="p-3.5 pl-5">
+                  <div className="flex items-center gap-2">
+                    {expandedAreas.despesasOp ? (
+                      <ChevronDown className="w-4 h-4 text-indigo-600 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                    <span>6. (-) DESPESAS OPERACIONAIS & ADMINISTRATIVAS (SG&A)</span>
+                  </div>
+                </td>
                 <td className="p-3.5 text-right font-mono text-rose-700">
                   {formatSigned(dre.totalDespesasOperacionais, '-')}
                 </td>
                 <td className="p-3.5 text-right font-mono text-slate-600">{avBruta(dre.totalDespesasOperacionais)}</td>
                 <td className="p-3.5 pr-5 text-right font-mono text-slate-600">{avLiquida(dre.totalDespesasOperacionais)}</td>
               </tr>
-              {showDetails && (
+              {expandedAreas.despesasOp && (
                 <>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(-) Pessoal Administrativo, Encargos & Pró-Labore</td>
+                    <td className="py-2.5 pl-11 pr-3">(-) Pessoal Administrativo, Encargos & Pró-Labore</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-rose-600">{formatSigned(dre.despesasPessoalAdm, '-')}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.despesasPessoalAdm)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.despesasPessoalAdm)}</td>
                   </tr>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(-) Despesas Comerciais, Marketing & Captação de Alunos</td>
+                    <td className="py-2.5 pl-11 pr-3">(-) Despesas Comerciais, Marketing & Captação de Alunos</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-rose-600">{formatSigned(dre.despesasComerciaisMarketing, '-')}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.despesasComerciaisMarketing)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.despesasComerciaisMarketing)}</td>
                   </tr>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(-) Ocupação, Instalações & Utilidades (Aluguel, Energia, Água, Internet)</td>
+                    <td className="py-2.5 pl-11 pr-3">(-) Ocupação, Instalações & Utilidades (Aluguel, Energia, Água, Internet)</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-rose-600">{formatSigned(dre.despesasInstalacoesUtilidades, '-')}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.despesasInstalacoesUtilidades)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.despesasInstalacoesUtilidades)}</td>
                   </tr>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(-) Serviços Terceirizados, Sistemas, Suprimentos & Gerais</td>
+                    <td className="py-2.5 pl-11 pr-3">(-) Serviços Terceirizados, Sistemas, Suprimentos & Gerais</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-rose-600">{formatSigned(dre.despesasGeraisServicos, '-')}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.despesasGeraisServicos)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.despesasGeraisServicos)}</td>
@@ -921,24 +981,36 @@ export function DRETab() {
               </tr>
 
               {/* 10. RESULTADO FINANCEIRO */}
-              <tr className="bg-slate-50/80 font-bold text-slate-800">
-                <td className="p-3.5 pl-5">10. (+/-) RESULTADO FINANCEIRO LÍQUIDO</td>
+              <tr
+                onClick={() => toggleArea('financeiro')}
+                className="bg-slate-50/80 hover:bg-slate-100/80 font-bold text-slate-800 cursor-pointer select-none transition"
+              >
+                <td className="p-3.5 pl-5">
+                  <div className="flex items-center gap-2">
+                    {expandedAreas.financeiro ? (
+                      <ChevronDown className="w-4 h-4 text-teal-600 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                    <span>10. (+/-) RESULTADO FINANCEIRO LÍQUIDO</span>
+                  </div>
+                </td>
                 <td className={`p-3.5 text-right font-mono ${dre.resultadoFinanceiro >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                   {formatSigned(dre.resultadoFinanceiro, 'signed')}
                 </td>
                 <td className="p-3.5 text-right font-mono text-slate-500">{avBruta(dre.resultadoFinanceiro)}</td>
                 <td className="p-3.5 pr-5 text-right font-mono text-slate-500">{avLiquida(dre.resultadoFinanceiro)}</td>
               </tr>
-              {showDetails && (
+              {expandedAreas.financeiro && (
                 <>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(+) Receitas Financeiras (Juros, Multas Recebidos & Rendimentos)</td>
+                    <td className="py-2.5 pl-11 pr-3">(+) Receitas Financeiras (Juros, Multas Recebidos & Rendimentos)</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-emerald-600">{formatSigned(dre.receitasFinanceiras, '+')}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.receitasFinanceiras)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.receitasFinanceiras)}</td>
                   </tr>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(-) Despesas Financeiras (Juros Pagos, IOF, Tarifas Bancárias & Boletos/Cartão)</td>
+                    <td className="py-2.5 pl-11 pr-3">(-) Despesas Financeiras (Juros Pagos, IOF, Tarifas Bancárias & Boletos/Cartão)</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-rose-600">{formatSigned(dre.despesasFinanceiras, '-')}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.despesasFinanceiras)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.despesasFinanceiras)}</td>
@@ -947,24 +1019,36 @@ export function DRETab() {
               )}
 
               {/* 11. RESULTADO NÃO OPERACIONAL */}
-              <tr className="bg-slate-50/80 font-bold text-slate-800">
-                <td className="p-3.5 pl-5">11. (+/-) RESULTADO NÃO OPERACIONAL (Extraordinário)</td>
+              <tr
+                onClick={() => toggleArea('naoOp')}
+                className="bg-slate-50/80 hover:bg-slate-100/80 font-bold text-slate-800 cursor-pointer select-none transition"
+              >
+                <td className="p-3.5 pl-5">
+                  <div className="flex items-center gap-2">
+                    {expandedAreas.naoOp ? (
+                      <ChevronDown className="w-4 h-4 text-slate-700 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                    <span>11. (+/-) RESULTADO NÃO OPERACIONAL (Extraordinário)</span>
+                  </div>
+                </td>
                 <td className={`p-3.5 text-right font-mono ${dre.resultadoNaoOperacional >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                   {formatSigned(dre.resultadoNaoOperacional, 'signed')}
                 </td>
                 <td className="p-3.5 text-right font-mono text-slate-500">{avBruta(dre.resultadoNaoOperacional)}</td>
                 <td className="p-3.5 pr-5 text-right font-mono text-slate-500">{avLiquida(dre.resultadoNaoOperacional)}</td>
               </tr>
-              {showDetails && (
+              {expandedAreas.naoOp && (
                 <>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(+) Receitas Não Operacionais / Ganhos de Capital na Alienação de Bens</td>
+                    <td className="py-2.5 pl-11 pr-3">(+) Receitas Não Operacionais / Ganhos de Capital na Alienação de Bens</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-emerald-600">{formatSigned(dre.receitasNaoOperacionais, '+')}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.receitasNaoOperacionais)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.receitasNaoOperacionais)}</td>
                   </tr>
                   <tr className="text-slate-600 hover:bg-slate-50/50">
-                    <td className="py-2.5 pl-9 pr-3">(-) Despesas Não Operacionais / Perdas Extraordinárias</td>
+                    <td className="py-2.5 pl-11 pr-3">(-) Despesas Não Operacionais / Perdas Extraordinárias</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-rose-600">{formatSigned(dre.despesasNaoOperacionais, '-')}</td>
                     <td className="py-2.5 px-3.5 text-right font-mono text-slate-400">{avBruta(dre.despesasNaoOperacionais)}</td>
                     <td className="py-2.5 pr-5 text-right font-mono text-slate-400">{avLiquida(dre.despesasNaoOperacionais)}</td>
