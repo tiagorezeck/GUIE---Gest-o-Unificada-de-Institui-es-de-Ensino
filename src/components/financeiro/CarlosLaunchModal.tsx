@@ -185,19 +185,26 @@ export function CarlosLaunchModal({
     setOcrLoading(true);
     const reader = new FileReader();
     reader.onload = async (event) => {
-      const base64 = (event.target?.result as string).split(',')[1];
-      const parsed = await analyzeReceiptImage(base64, file.type);
-      if (parsed) {
+      const rawResult = String(event.target?.result || '');
+      const base64 = rawResult.includes(',') ? rawResult.split(',')[1] : rawResult;
+      const result = await analyzeReceiptImage(base64, file.type);
+      if (result.ok && result.draft) {
+        const parsed = result.draft;
         setDraft((prev) => ({
           ...prev,
           ...parsed,
           description: parsed.description || prev.description,
-          amount: parsed.amount || prev.amount,
+          amount: parsed.amount ?? prev.amount,
           contact: parsed.contact || prev.contact,
           date: parsed.date || prev.date,
           paymentMethod: parsed.paymentMethod || prev.paymentMethod,
         }));
+        toast.success('Comprovante lido pela IA. Revise os dados antes de salvar.');
         setStep('review');
+      } else {
+        toast.error(
+          result.error || 'Não foi possível ler o comprovante. Preencha os dados manualmente.'
+        );
       }
       setOcrLoading(false);
     };

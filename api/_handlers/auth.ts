@@ -22,6 +22,10 @@ import {
   SESSION_SECRET_CRED_KEY,
   verifySignedSessionToken,
 } from '../_sessionUtils.js';
+import {
+  extractExtraVaultKeys,
+  isServerlessRuntime,
+} from '../_serverVault.js';
 
 type UserRole =
   | 'master'
@@ -150,8 +154,7 @@ interface AuthStoreData {
 }
 
 const LOCAL_AUTH_FILE = path.resolve(process.cwd(), 'auth-store.json');
-const TMP_AUTH_FILE = path.resolve('/tmp', '.guie_data', 'auth-store.json');
-const AUTH_FILE_CANDIDATES = [LOCAL_AUTH_FILE, TMP_AUTH_FILE];
+const AUTH_FILE_CANDIDATES = isServerlessRuntime() ? [] : [LOCAL_AUTH_FILE];
 const SESSION_COOKIE_NAME = 'learnup_session';
 const DEVICE_COOKIE_NAME = 'learnup_device';
 const MANUAL_LOGOUT_COOKIE_NAME = 'learnup_manual_logout';
@@ -724,7 +727,11 @@ function readLocalAuthFile(expectedDriveUrl?: string): AuthStoreData {
         }
         const rawCreds =
           parsed.credentials && typeof parsed.credentials === 'object' ? { ...parsed.credentials } : {};
-        delete (rawCreds as any).__passkeys_v1;
+        for (const k of Object.keys(rawCreds)) {
+          if (k.startsWith('__')) {
+            delete (rawCreds as any)[k];
+          }
+        }
         return {
           _driveUrl: storedUrl || undefined,
           userAccounts: Array.isArray(parsed.userAccounts) ? parsed.userAccounts : [],
@@ -751,6 +758,9 @@ function writeLocalAuthFile(data: AuthStoreData, driveUrl?: string) {
     ...(driveUrl !== undefined ? { _driveUrl: driveUrl } : {}),
   };
   g.__learnupAuthStore = payload;
+  if (isServerlessRuntime()) {
+    return;
+  }
   const serialized = JSON.stringify(payload, null, 2);
   for (const filePath of AUTH_FILE_CANDIDATES) {
     try {
@@ -758,7 +768,7 @@ function writeLocalAuthFile(data: AuthStoreData, driveUrl?: string) {
       fs.writeFileSync(filePath, serialized, 'utf-8');
       break;
     } catch {
-      // Serverless read-only root falls back cleanly to /tmp
+      // Read-only filesystem: keep in-memory cache + Google Drive persistence
     }
   }
 }
@@ -958,9 +968,16 @@ async function loadAuthState(options?: {
     const driveDeviceTokens: StoredDeviceToken[] = Array.isArray(rawDriveCreds.__device_tokens_v1)
       ? rawDriveCreds.__device_tokens_v1
       : [];
+    const extraVaultKeys = extractExtraVaultKeys(rawDriveCreds);
+    if (Object.keys(extraVaultKeys).length > 0) {
+      g.__learnupPreservedVaultKeys = extraVaultKeys;
+    }
     delete rawDriveCreds.__passkeys_v1;
     delete rawDriveCreds.__device_tokens_v1;
     delete rawDriveCreds[SESSION_SECRET_CRED_KEY];
+    for (const k of Object.keys(extraVaultKeys)) {
+      delete rawDriveCreds[k];
+    }
 
     const passkeyMap = new Map<string, StoredPasskey>();
     for (const pk of local.passkeys || []) {
@@ -1068,15 +1085,34 @@ async function persistAuthState(params: {
 
   try {
     const reqToken = params.apiToken || g.__learnupCurrentReqApiToken;
-    const freshDb = await fetchFullDatabaseSnapshotFromGas({
-      targetUrl: params.driveUrl,
-      apiToken: reqToken,
-      nocache: true,
-    });
+    const [freshDb, existingCredRes] = await Promise.all([
+      fetchFullDatabaseSnapshotFromGas({
+        targetUrl: params.driveUrl,
+        apiToken: reqToken,
+        nocache: true,
+      }),
+      forwardToGoogleAppsScript({
+        targetUrl: params.driveUrl,
+        apiToken: reqToken,
+        action: 'get_credentials',
+      }),
+    ]);
 
     const hasSafeBase =
       (freshDb.ok && freshDb.data && typeof freshDb.data === 'object') ||
       (params.driveDbSnapshot && typeof params.driveDbSnapshot === 'object');
+
+    const latestCloudCreds =
+      existingCredRes.status === 200 &&
+      existingCredRes.body?.credentials &&
+      typeof existingCredRes.body.credentials === 'object'
+        ? (existingCredRes.body.credentials as Record<string, any>)
+        : {};
+    const preservedVaultKeys = {
+      ...(g.__learnupPreservedVaultKeys || {}),
+      ...extractExtraVaultKeys(latestCloudCreds),
+    };
+    g.__learnupPreservedVaultKeys = preservedVaultKeys;
 
     const nowMs = Date.now();
     const activeDeviceTokens = (params.nextStore.deviceTokens || [])
@@ -1084,6 +1120,7 @@ async function persistAuthState(params: {
       .slice(0, 60);
 
     const credPayload: Record<string, any> = {
+      ...preservedVaultKeys,
       ...params.nextStore.credentials,
       __passkeys_v1: params.nextStore.passkeys || [],
       __device_tokens_v1: activeDeviceTokens,

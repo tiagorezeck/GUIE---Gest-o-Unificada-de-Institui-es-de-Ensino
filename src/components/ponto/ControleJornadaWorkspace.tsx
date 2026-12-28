@@ -84,11 +84,16 @@ import {
   subscribePontoOfflineQueue,
 } from '../../services/pontoOfflineSync';
 import {
+  fetchServerPontoTime,
+  verifyPontoQrOnServer,
+} from '../../services/pontoApiClient';
+import {
   computeMonthlyApurationForColaborador,
   consolidateMultiActivityDay,
   detectClientDeviceMetadata,
   getEffectivePontoSettings,
   isHolidayOrClosedDay,
+  parseGeneralQrPayload,
   resolveColaboradorFunctionsAndRules,
   validateAuthorizedDevice,
   validateGeneralQrInput,
@@ -160,6 +165,7 @@ interface ControleJornadaWorkspaceProps {
     startTime?: string;
     deviceFingerprint?: string;
     deviceLabel?: string;
+    ipAddress?: string;
     notes?: string;
     qrInput?: string;
     enforceQr?: boolean;
@@ -729,7 +735,7 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
   const holidayToday = useMemo(() => isHolidayOrClosedDay(todayStr, events), [todayStr, events]);
 
   // Handlers
-  const handleStartPontoGeralByFunction = (funcaoId?: string) => {
+  const handleStartPontoGeralByFunction = async (funcaoId?: string) => {
     if (!activeColab) {
       toast.error('Nenhum colaborador vinculado ao seu login.');
       return;
@@ -756,10 +762,48 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
         return;
       }
     }
-    const offlineMode = !isDeviceOnline();
+
+    let offlineMode = !isDeviceOnline();
+    let serverDate: string | undefined;
+    let serverTime: string | undefined;
+    let serverIp: string | undefined;
+    let verifiedByServer = false;
+
+    if (!offlineMode) {
+      const parsedGeneral = parseGeneralQrPayload(generalQrInput.trim());
+      if (parsedGeneral?.unitKey && parsedGeneral?.token) {
+        const srv = await verifyPontoQrOnServer({
+          roomId: parsedGeneral.unitKey,
+          token: parsedGeneral.token,
+          version: parsedGeneral.version,
+        });
+        if (!srv.ok && !srv.offlineOrUnavailable) {
+          toast.error(srv.error || 'Validação do QR Code recusada pelo servidor.');
+          return;
+        }
+        if (srv.ok) {
+          serverDate = srv.date;
+          serverTime = srv.timeHHMM;
+          serverIp = srv.ipAddress;
+          verifiedByServer = true;
+        }
+      } else {
+        const srvTime = await fetchServerPontoTime();
+        if (srvTime.ok) {
+          serverDate = srvTime.date;
+          serverTime = srvTime.timeHHMM;
+          serverIp = srvTime.ipAddress;
+          verifiedByServer = true;
+        }
+      }
+    }
+
     const res = props.onIniciarPontoGeral({
       colaboradorId: activeColab.id,
       funcaoId: targetFnId || undefined,
+      date: serverDate,
+      startTime: serverTime,
+      ipAddress: serverIp,
       deviceFingerprint: clientDevice.deviceFingerprint,
       deviceLabel: clientDevice.deviceLabel,
       qrInput: generalQrInput.trim() || undefined,
@@ -779,7 +823,9 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
         date: res.ponto.date,
         timeHHMM: res.ponto.startTime,
         origin: offlineMode ? 'offline_qr' : 'qr_code',
-        summary: `Entrada em ${res.ponto.funcaoTitle || activeColab.jobTitle}`,
+        summary: `Entrada em ${res.ponto.funcaoTitle || activeColab.jobTitle}${
+          verifiedByServer ? ' (horário oficial)' : ''
+        }`,
         initialStatus: offlineMode ? 'pendente' : 'sincronizado',
       });
     }
@@ -787,14 +833,16 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
     toast.success(
       offlineMode
         ? `Turno salvo OFFLINE às ${res.ponto?.startTime} — será enviado automaticamente quando a internet voltar.`
-        : `Turno iniciado em "${res.ponto?.funcaoTitle}" às ${res.ponto?.startTime} (Comprovante ${res.ponto?.receiptCode}).`
+        : `Turno iniciado em "${res.ponto?.funcaoTitle}" às ${res.ponto?.startTime}${
+            verifiedByServer ? ' (horário oficial de Brasília)' : ''
+          } (Comprovante ${res.ponto?.receiptCode}).`
     );
     if (res.overlapAlert) {
       toast.warning(res.overlapAlert);
     }
   };
 
-  const handleConfirmContingency = (payload: {
+  const handleConfirmContingency = async (payload: {
     reason: string;
     funcaoId?: string;
     roomId?: string;
@@ -807,6 +855,18 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
     const offlineMode = !isDeviceOnline();
     const offlineClientId = `off-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
+    let serverDate: string | undefined;
+    let serverTime: string | undefined;
+    let serverIp: string | undefined;
+    if (!offlineMode) {
+      const srvTime = await fetchServerPontoTime();
+      if (srvTime.ok) {
+        serverDate = srvTime.date;
+        serverTime = srvTime.timeHHMM;
+        serverIp = srvTime.ipAddress;
+      }
+    }
+
     if (contingencyModal.mode === 'geral') {
       const targetFnId =
         payload.funcaoId ||
@@ -816,6 +876,9 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
       const res = props.onIniciarPontoGeral({
         colaboradorId: activeColab.id,
         funcaoId: targetFnId || undefined,
+        date: serverDate,
+        startTime: serverTime,
+        ipAddress: serverIp,
         deviceFingerprint: clientDevice.deviceFingerprint,
         deviceLabel: clientDevice.deviceLabel,
         isContingency: true,
@@ -2072,6 +2135,95 @@ export const ControleJornadaWorkspace: React.FC<ControleJornadaWorkspaceProps> =
                       }
                     />
                   </label>
+
+                  {/* Dois Modelos: QR Code (sem aparelho) vs Biometria (com leitor USB/Passkey) */}
+                  <div className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <Fingerprint className="h-4 w-4 text-indigo-700" />
+                      <span className="text-xs font-black text-slate-900">
+                        Modelos de Validação: QR Code & Biometria (Opcional por Escola)
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                      <div className="space-y-1">
+                        <label className="block font-bold text-slate-700">
+                          Modelo do Ponto Eletrônico
+                        </label>
+                        <select
+                          value={settings.pontoVerificationMode || 'qr'}
+                          onChange={(e) => {
+                            const nextMode = e.target.value as 'qr' | 'biometria' | 'hibrido';
+                            props.onUpdateSchoolInfo({
+                              pontoSettings: {
+                                ...settings,
+                                pontoVerificationMode: nextMode,
+                                requireQrForGeneral: nextMode !== 'biometria',
+                              },
+                            });
+                          }}
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+                        >
+                          <option value="qr">Apenas QR Code (sem aparelho biométrico)</option>
+                          <option value="biometria">Biometria (substitui o QR Code)</option>
+                          <option value="hibrido">Híbrido (QR Code + Biometria)</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block font-bold text-slate-700">
+                          Modelo Biométrico dos Contratos (GUIE SIGN)
+                        </label>
+                        <select
+                          value={settings.contractBiometryMode || 'facial'}
+                          onChange={(e) =>
+                            props.onUpdateSchoolInfo({
+                              pontoSettings: {
+                                ...settings,
+                                contractBiometryMode: e.target.value as
+                                  | 'facial'
+                                  | 'digital_aparelho'
+                                  | 'ambos',
+                              },
+                            })
+                          }
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+                        >
+                          <option value="facial">Foto Facial + Assinatura (dedo/caneta)</option>
+                          <option value="digital_aparelho">
+                            Digital (Leitor Biométrico) + Assinatura
+                          </option>
+                          <option value="ambos">Ambos (Foto Facial + Digital + Assinatura)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1 text-xs">
+                      <label className="block font-bold text-slate-700">
+                        Endereço local do leitor biométrico USB (opcional)
+                      </label>
+                      <input
+                        type="url"
+                        placeholder="Ex.: http://localhost:8090/capture"
+                        value={settings.biometryReader?.bridgeUrl || ''}
+                        onChange={(e) =>
+                          props.onUpdateSchoolInfo({
+                            pontoSettings: {
+                              ...settings,
+                              biometryReader: {
+                                ...(settings.biometryReader || {}),
+                                enabled: Boolean(e.target.value.trim()),
+                                bridgeUrl: e.target.value,
+                              },
+                            },
+                          })
+                        }
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800"
+                      />
+                      <p className="text-[11px] text-slate-500">
+                        Escolas sem leitor biométrico continuam usando QR Code no ponto e foto facial + assinatura manuscrita nos contratos. Quando um leitor for instalado, basta informar o endereço do agente local para capturar a digital e gerar o card estilo identidade.
+                      </p>
+                    </div>
+                  </div>
                   <label className="flex items-center justify-between text-xs font-medium text-slate-700">
                     <span>Exigir dispositivo autorizado para bater ponto / abrir aula</span>
                     <input

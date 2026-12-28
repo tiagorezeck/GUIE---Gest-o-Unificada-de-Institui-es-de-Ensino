@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Megaphone,
   TrendingUp,
@@ -27,6 +27,7 @@ import { MarketingCampaign, Course, Lead, SchoolAnnouncement } from '../../types
 import { AgendaAtivaMarketingTab } from './AgendaAtivaMarketingTab';
 import { SurveysModule } from '../surveys/SurveysModule';
 import { AnnouncementsManagerTab } from './AnnouncementsManagerTab';
+import { getNotificationsChannelStatus, type ServerSendResponse } from '../../services/notificationsClient';
 
 interface Props {
   schoolName?: string;
@@ -35,7 +36,12 @@ interface Props {
   leads: Lead[];
   onAddCampaign: (campaign: Omit<MarketingCampaign, 'id'>) => void;
   onUpdateCampaign: (id: string, updates: Partial<MarketingCampaign>) => void;
-  onSendBulkBroadcast: (channel: 'WhatsApp' | 'Email', recipientGroupName: string, message: string) => void;
+  onSendBulkBroadcast: (
+    channel: 'WhatsApp' | 'Email',
+    recipientGroupName: string,
+    message: string,
+    audienceKeys: string[]
+  ) => Promise<ServerSendResponse | void> | void;
   onNavigateToExternalPortal: () => void;
   agendaAtivaEnabled?: boolean;
   onOpenAgendaAtiva?: (tab?: 'eventos' | 'qrcode' | 'dashboard') => void;
@@ -86,11 +92,77 @@ export const Marketing: React.FC<Props> = ({
   // Broadcast state
   const openLeadsCount = leads.length;
   const [broadcastChannel, setBroadcastChannel] = useState<'WhatsApp' | 'Email'>('WhatsApp');
-  const [broadcastTarget, setBroadcastTarget] = useState(`Todos os Leads Cadastrados (${openLeadsCount} contatos)`);
+  const [broadcastAll, setBroadcastAll] = useState(false);
+  const [broadcastGroups, setBroadcastGroups] = useState<string[]>(['pais']);
   const [broadcastMessage, setBroadcastMessage] = useState(
     `🚀 Oferta Especial ${schoolName}: Faça sua matrícula esta semana e ganhe 100% de isenção na taxa de inscrição + material didático do 1º semestre!`
   );
-  const [broadcastSuccess, setBroadcastSuccess] = useState(false);
+  const [broadcastSending, setBroadcastSending] = useState(false);
+  const [broadcastResult, setBroadcastResult] = useState<{
+    tone: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
+  const [channelStatus, setChannelStatus] = useState<{
+    loading: boolean;
+    smtpConfigured: boolean;
+    whatsappConfigured: boolean;
+  }>({ loading: true, smtpConfigured: false, whatsappConfigured: false });
+
+  useEffect(() => {
+    let active = true;
+    getNotificationsChannelStatus().then((st) => {
+      if (active) {
+        setChannelStatus({
+          loading: false,
+          smtpConfigured: st.smtpConfigured,
+          whatsappConfigured: st.whatsappConfigured,
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const isBroadcastChannelReady =
+    broadcastChannel === 'Email' ? channelStatus.smtpConfigured : channelStatus.whatsappConfigured;
+
+  const BROADCAST_AUDIENCE_OPTIONS = [
+    { key: 'pais', label: 'Responsáveis / Pais' },
+    { key: 'alunos', label: 'Alunos' },
+    { key: 'professores', label: 'Professores' },
+    { key: 'colaboradores', label: 'Colaboradores' },
+    { key: 'leads', label: `Leads cadastrados (${openLeadsCount})` },
+  ];
+
+  const toggleBroadcastAll = () => {
+    if (broadcastAll) {
+      setBroadcastAll(false);
+      setBroadcastGroups(['pais']);
+    } else {
+      setBroadcastAll(true);
+      setBroadcastGroups(BROADCAST_AUDIENCE_OPTIONS.map((o) => o.key));
+    }
+  };
+
+  const toggleBroadcastGroup = (key: string) => {
+    const base = broadcastAll ? BROADCAST_AUDIENCE_OPTIONS.map((o) => o.key) : broadcastGroups;
+    const next = base.includes(key) ? base.filter((k) => k !== key) : [...base, key];
+    setBroadcastAll(next.length === BROADCAST_AUDIENCE_OPTIONS.length);
+    setBroadcastGroups(next);
+  };
+
+  const broadcastTargetLabel = broadcastAll
+    ? 'Todos (Responsáveis, Alunos, Professores, Colaboradores e Leads)'
+    : BROADCAST_AUDIENCE_OPTIONS.filter((o) => broadcastGroups.includes(o.key))
+        .map((o) => o.label)
+        .join(' + ');
+
+  const broadcastIncludesStudents = broadcastAll || broadcastGroups.includes('alunos');
+  const broadcastIsBilling =
+    /\b(cobran[çc]a|boleto|mensalidade|pagamento|fatura|vencimento|atraso|inadimpl[êe]ncia|parcela|pix)\b/i.test(
+      broadcastMessage
+    );
 
   // Financial aggregates
   const totalBudgetSpent = campaigns.reduce((acc, c) => acc + c.spent, 0);
@@ -133,13 +205,48 @@ export const Marketing: React.FC<Props> = ({
     setTimeout(() => setCopiedLink(false), 2500);
   };
 
-  const handleTriggerBroadcast = (e: React.FormEvent) => {
+  const handleTriggerBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!broadcastMessage) return;
+    if (!broadcastMessage || !broadcastTargetLabel || broadcastSending) return;
+    const activeKeys = broadcastAll
+      ? BROADCAST_AUDIENCE_OPTIONS.map((o) => o.key)
+      : broadcastGroups;
 
-    onSendBulkBroadcast(broadcastChannel, broadcastTarget, broadcastMessage);
-    setBroadcastSuccess(true);
-    setTimeout(() => setBroadcastSuccess(false), 3000);
+    setBroadcastSending(true);
+    setBroadcastResult(null);
+    const res = await onSendBulkBroadcast(
+      broadcastChannel,
+      broadcastTargetLabel,
+      broadcastMessage,
+      activeKeys
+    );
+    setBroadcastSending(false);
+
+    if (res && typeof res === 'object') {
+      if (res.requiresExternalConfig) {
+        setBroadcastResult({
+          tone: 'warning',
+          text:
+            res.error ||
+            `Canal ${broadcastChannel} ainda não configurado no servidor. O registro foi salvo apenas como manual.`,
+        });
+      } else if ((res.sentCount || 0) > 0 || (res.queuedCount || 0) > 0) {
+        setBroadcastResult({
+          tone: (res.failedCount || 0) > 0 || (res.queuedCount || 0) > 0 ? 'warning' : 'success',
+          text: `Disparo concluído: ${res.sentCount || 0} enviado(s), ${res.queuedCount || 0} na fila offline, ${res.failedCount || 0} falha(s).`,
+        });
+      } else {
+        setBroadcastResult({
+          tone: 'error',
+          text: res.error || 'Nenhuma mensagem foi enviada. Verifique os contatos cadastrados.',
+        });
+      }
+    } else {
+      setBroadcastResult({
+        tone: 'warning',
+        text: 'Campanha registrada no histórico interno.',
+      });
+    }
   };
 
   return (
@@ -508,20 +615,48 @@ export const Marketing: React.FC<Props> = ({
                 <h3 className="font-bold text-sm text-slate-900">
                   Disparador de Campanhas em Massa
                 </h3>
-                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
-                  Modo Registro / Simulação
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                    channelStatus.loading
+                      ? 'bg-slate-100 text-slate-600 border-slate-200'
+                      : isBroadcastChannelReady
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                      : 'bg-amber-100 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {channelStatus.loading
+                    ? 'Verificando servidor...'
+                    : isBroadcastChannelReady
+                    ? broadcastChannel === 'Email'
+                      ? 'SMTP Ativo — Envio Real'
+                      : 'Motor WhatsApp Ativo — Envio Real'
+                    : 'Aguardando Configuração Externa'}
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-1">
-                Prepare comunicados de rematrícula, descontos e avisos de novas turmas. Esta ferramenta registra a campanha no histórico interno e não envia mensagens automáticas em massa sem integração oficial (API WhatsApp/SMTP).
+                {isBroadcastChannelReady
+                  ? 'Os destinatários reais dos grupos marcados serão processados pelo servidor (até 50 contatos únicos por disparo).'
+                  : `Para enviar automaticamente por ${broadcastChannel}, configure ${
+                      broadcastChannel === 'Email'
+                        ? 'SMTP_HOST, SMTP_USER e SMTP_PASS'
+                        : 'WHATSAPP_ENGINE_URL (ou o motor no Agenda Ativa WhatsApp)'
+                    }. Sem isso, nenhum envio externo falso é marcado como entregue.`}
               </p>
             </div>
           </div>
 
-          {broadcastSuccess && (
-            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs flex items-center space-x-2">
-              <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>Campanha registrada no histórico interno (modo simulação — nenhum disparo externo foi realizado).</span>
+          {broadcastResult && (
+            <div
+              className={`p-3 rounded-xl border text-xs flex items-center space-x-2 ${
+                broadcastResult.tone === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : broadcastResult.tone === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : 'bg-amber-50 border-amber-200 text-amber-800'
+              }`}
+            >
+              <CheckCircle className="w-4 h-4 shrink-0" />
+              <span>{broadcastResult.text}</span>
             </div>
           )}
 
@@ -559,28 +694,62 @@ export const Marketing: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Público-Alvo / Segmento
+              <div className="space-y-2">
+                <label className="block font-semibold text-slate-700">
+                  Quem vai receber este disparo? (marque um ou mais)
                 </label>
-                <select
-                  value={broadcastTarget}
-                  onChange={(e) => setBroadcastTarget(e.target.value)}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-1 focus:ring-purple-500"
-                >
-                  <option value={`Todos os Leads Cadastrados (${openLeadsCount} contatos)`}>
-                    Todos os Leads Cadastrados ({openLeadsCount} contatos)
-                  </option>
-                  <option value="Leads na Etapa de Proposta">
-                    Leads na Etapa de Proposta / Negociação
-                  </option>
-                  <option value="Ex-Alunos com Curso Concluído">
-                    Ex-Alunos para Re-matrícula em Nível Superior
-                  </option>
-                  <option value="Candidatos Interessados em Inglês Noturno">
-                    Interessados em Inglês Noturno
-                  </option>
-                </select>
+                <div className="flex flex-wrap gap-1.5">
+                  <label
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition select-none ${
+                      broadcastAll
+                        ? 'bg-slate-900 border-slate-900 text-white'
+                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={broadcastAll}
+                      onChange={toggleBroadcastAll}
+                      className="rounded border-slate-400 text-purple-600 focus:ring-purple-500"
+                    />
+                    <span>Todos</span>
+                  </label>
+                  {BROADCAST_AUDIENCE_OPTIONS.map((opt) => {
+                    const checked = broadcastAll || broadcastGroups.includes(opt.key);
+                    return (
+                      <label
+                        key={opt.key}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition select-none ${
+                          checked
+                            ? opt.key === 'pais'
+                              ? 'bg-emerald-50 border-emerald-500 text-emerald-900'
+                              : 'bg-purple-50 border-purple-500 text-purple-900'
+                            : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleBroadcastGroup(opt.key)}
+                          className="rounded border-slate-400 text-purple-600 focus:ring-purple-500"
+                        />
+                        <span>{opt.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {broadcastIsBilling && broadcastIncludesStudents && (
+                  <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1.5">
+                    Atenção: esta mensagem menciona cobrança/pagamento e também inclui alunos que não
+                    são responsáveis. Para cobrar apenas quem paga, marque só{' '}
+                    <strong>Responsáveis / Pais</strong>.
+                  </p>
+                )}
+                {!broadcastTargetLabel && (
+                  <p className="text-[11px] font-semibold text-rose-700">
+                    Selecione pelo menos um público acima para enviar.
+                  </p>
+                )}
               </div>
             </div>
 
@@ -637,10 +806,17 @@ export const Marketing: React.FC<Props> = ({
             <div className="pt-3 border-t border-slate-200 flex justify-end">
               <button
                 type="submit"
-                className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold text-xs shadow transition flex items-center space-x-2"
+                disabled={broadcastSending || !broadcastTargetLabel}
+                className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white rounded-xl font-bold text-xs shadow transition flex items-center space-x-2"
               >
                 <Send className="w-4 h-4" />
-                <span>Registrar Campanha</span>
+                <span>
+                  {broadcastSending
+                    ? 'Enviando...'
+                    : isBroadcastChannelReady
+                    ? `Disparar via ${broadcastChannel}`
+                    : 'Registrar / Testar Configuração'}
+                </span>
               </button>
             </div>
           </form>

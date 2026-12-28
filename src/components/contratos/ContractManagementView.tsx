@@ -1095,6 +1095,7 @@ export const ContractManagementView: React.FC = () => {
             }
           }}
           onUpdateEmailLogs={(cId, logs) => store.updateGuieSignEmailLogs(cId, logs)}
+          onUpdateFingerprintCard={(cId, card) => store.updateContractFingerprintCard(cId, card)}
           onOpenCreateAddendum={(ct) => setAddendumContract(ct)}
           onSignAddendum={(cId, adId, target, sig, name) =>
             store.signContractAddendum(cId, adId, target, sig, name)

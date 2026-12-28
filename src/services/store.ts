@@ -11,6 +11,7 @@ import {
   Contract,
   ContractAddendum,
   ContractAddendumReason,
+  FingerprintBiometryCard,
   AttendanceRecord,
   GradeRecord,
   LessonLog,
@@ -1201,7 +1202,10 @@ let state = {
   grades: getStored<GradeRecord[]>('grades', []),
   lessonLogs: getStored<LessonLog[]>('lessonLogs', []),
   studyMaterials: getStored<StudyMaterial[]>('studyMaterials', []),
-  announcements: getStored<SchoolAnnouncement[]>('announcements', []),
+  announcements: getStored<SchoolAnnouncement[]>(
+    'announcements',
+    JSON.parse(JSON.stringify(INITIAL_ANNOUNCEMENTS)) as SchoolAnnouncement[]
+  ),
   notifications: getStored<NotificationItem[]>('notifications', []),
   documentRequests: getStored<DocumentRequest[]>('documentRequests', []),
   notificationLogs: getStored<NotificationLog[]>('notificationLogs', []),
@@ -6265,21 +6269,49 @@ export const SchoolStore = {
     notify();
   },
 
-  sendAutomatedNotification(channel: 'WhatsApp' | 'Email', recipientName: string, message: string): NotificationLog {
+  sendAutomatedNotification(
+    channel: 'WhatsApp' | 'Email',
+    recipientName: string,
+    message: string,
+    meta?: {
+      status?: NotificationLog['status'];
+      recipientContact?: string;
+      errorMessage?: string;
+      serverMessageId?: string;
+    }
+  ): NotificationLog {
+    const resolvedStatus: NotificationLog['status'] = meta?.status || 'Registrado (Manual)';
     const log: NotificationLog = {
-      id: 'nlog-' + Date.now(),
+      id: 'nlog-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
       recipientName,
+      recipientContact: meta?.recipientContact,
       channel,
       message,
       sentAt: new Date().toISOString(),
-      status: 'Entregue',
+      status: resolvedStatus,
+      errorMessage: meta?.errorMessage,
+      serverMessageId: meta?.serverMessageId,
     };
     state.notificationLogs = [log, ...state.notificationLogs];
     setStored('notificationLogs', state.notificationLogs);
+    const notifType =
+      resolvedStatus === 'Enviado' || resolvedStatus === 'Entregue'
+        ? 'success'
+        : resolvedStatus === 'Falha'
+        ? 'error'
+        : 'warning';
+    const notifTitle =
+      resolvedStatus === 'Enviado' || resolvedStatus === 'Entregue'
+        ? `Enviado via ${channel}`
+        : resolvedStatus === 'Na fila'
+        ? `Na fila (${channel})`
+        : resolvedStatus === 'Falha'
+        ? `Falha no envio (${channel})`
+        : `Registrado manualmente (${channel})`;
     this.addNotification({
-      title: `Disparo via ${channel}`,
-      message: `Enviado para ${recipientName}: "${message.slice(0, 40)}..."`,
-      type: 'success',
+      title: notifTitle,
+      message: `${recipientName}: "${message.slice(0, 60)}${message.length > 60 ? '...' : ''}"${meta?.errorMessage ? ` — ${meta.errorMessage}` : ''}`,
+      type: notifType,
     });
     notify();
     return log;
@@ -7141,6 +7173,30 @@ export const SchoolStore = {
     };
     state.contracts = existing;
     setStored('contracts', existing);
+    notify();
+  },
+
+  updateContractFingerprintCard(
+    contractId: string,
+    fingerprintCard: FingerprintBiometryCard | undefined
+  ) {
+    const existing = [...(state.contracts || [])];
+    const idx = existing.findIndex((c) => c.id === contractId);
+    if (idx < 0) return;
+    const current = existing[idx];
+    existing[idx] = {
+      ...current,
+      fingerprintCard,
+    };
+    state.contracts = existing;
+    setStored('contracts', existing);
+
+    if (fingerprintCard && current.studentId) {
+      state.students = (state.students || []).map((st) =>
+        st.id === current.studentId ? { ...st, fingerprintCard } : st
+      );
+      setStored('students', state.students);
+    }
     notify();
   },
 
@@ -12105,8 +12161,17 @@ export function useSchoolStore() {
       SchoolStore.createDocumentRequest(studentId, studentName, docType, pickupNotes),
     updateDocumentRequestStatus: (id: string, status: DocumentRequest['status'], pickupNotes?: string) =>
       SchoolStore.updateDocumentRequestStatus(id, status, pickupNotes),
-    sendAutomatedNotification: (channel: 'WhatsApp' | 'Email', recipientName: string, message: string) =>
-      SchoolStore.sendAutomatedNotification(channel, recipientName, message),
+    sendAutomatedNotification: (
+      channel: 'WhatsApp' | 'Email',
+      recipientName: string,
+      message: string,
+      meta?: {
+        status?: NotificationLog['status'];
+        recipientContact?: string;
+        errorMessage?: string;
+        serverMessageId?: string;
+      }
+    ) => SchoolStore.sendAutomatedNotification(channel, recipientName, message, meta),
     addLead: (l: Omit<Lead, 'id' | 'createdAt' | 'interactions'>) => SchoolStore.addLead(l),
     updateLead: (id: string, u: Partial<Lead>) => SchoolStore.updateLead(id, u),
     updateLeadStage: (id: string, s: LeadStage) => SchoolStore.updateLeadStage(id, s),
@@ -12167,6 +12232,10 @@ export function useSchoolStore() {
       selectedWitnessIds: string[],
       witnessSnapshots: Contract['witnessSnapshots']
     ) => SchoolStore.updateContractWitnesses(contractId, selectedWitnessIds, witnessSnapshots),
+    updateContractFingerprintCard: (
+      contractId: string,
+      fingerprintCard: FingerprintBiometryCard | undefined
+    ) => SchoolStore.updateContractFingerprintCard(contractId, fingerprintCard),
     createNewContractVersion: (contractId: string, createdBy?: string) =>
       SchoolStore.createNewContractVersion(contractId, createdBy),
     completeGuieSignContract: (

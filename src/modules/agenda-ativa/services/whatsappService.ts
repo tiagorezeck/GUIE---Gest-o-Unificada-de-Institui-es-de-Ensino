@@ -1,5 +1,6 @@
 import type { AgendamentoEntity, EventoEntity, LeadEntity } from '../types/database';
 import { buildPublicEventPath } from './driveSyncService';
+import { buildAuthHeaders } from '../../../services/sessionToken';
 
 export interface WhatsAppConfig {
   engineUrl: string;
@@ -273,8 +274,10 @@ function parseSaoPauloDateTimeIso(dataYmd: string, horaHm: string): number | nul
 async function apiJson<T = any>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/whatsapp${path}`, {
     ...init,
+    credentials: 'include',
     headers: {
       Accept: 'application/json',
+      ...buildAuthHeaders(),
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
       ...(init?.headers || {})
     }

@@ -15,14 +15,27 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { SchoolAnnouncement } from '../../types';
 import {
+  AnnouncementDisplayType,
+  AnnouncementSlideTemplate,
+  AnnouncementTargetGroup,
+  SchoolAnnouncement,
+} from '../../types';
+import {
+  ALL_ANNOUNCEMENT_TARGET_GROUPS,
+  ANNOUNCEMENT_TARGET_GROUP_LABELS,
   clearPopupDismissedForAnnouncement,
   compressImageFileToDataUrl,
   formatShortBrDate,
   getAnnouncementCategoryMeta,
+  getAnnouncementDisplayType,
+  getAnnouncementTargetLabel,
   isAnnouncementExpired,
+  isAnnouncementWithinSchedule,
   isPopupAnnouncement,
+  looksLikeBillingMessage,
+  parseAnnouncementTargetGroups,
+  serializeAnnouncementTargets,
 } from '../../utils/announcementHelpers';
 import { AnnouncementsSlider } from '../portais/AnnouncementsSlider';
 import { ImportantAnnouncementPopup } from '../portais/ImportantAnnouncementPopup';
@@ -36,20 +49,25 @@ interface AnnouncementsManagerTabProps {
 }
 
 type CategoryType = NonNullable<SchoolAnnouncement['category']>;
-type TargetType = SchoolAnnouncement['target'];
 type PriorityType = SchoolAnnouncement['priority'];
 type PopupModeType = NonNullable<SchoolAnnouncement['popupMode']>;
+type SlideTemplateOption = '' | AnnouncementSlideTemplate;
 
 const EMPTY_FORM = {
   title: '',
   content: '',
   author: '',
   category: 'aviso' as CategoryType,
-  target: 'todos' as TargetType,
+  displayType: 'slide' as AnnouncementDisplayType,
+  slideTemplate: '' as SlideTemplateOption,
+  targetAll: true,
+  selectedTargets: [...ALL_ANNOUNCEMENT_TARGET_GROUPS] as AnnouncementTargetGroup[],
   priority: 'normal' as PriorityType,
   showAsPopup: false,
   popupMode: 'auto' as PopupModeType,
+  reShowInSession: false,
   imageUrl: '',
+  startsAt: '',
   eventDate: '',
   expiresAt: '',
   ctaLabel: '',
@@ -82,7 +100,7 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
   }, [announcements, filterCategory]);
 
   const stats = useMemo(() => {
-    const activeList = announcements.filter((a) => a.active !== false && !isAnnouncementExpired(a));
+    const activeList = announcements.filter((a) => a.active !== false && isAnnouncementWithinSchedule(a));
     return {
       activeSlides: activeList.length,
       importantPopups: activeList.filter((a) => isPopupAnnouncement(a)).length,
@@ -98,17 +116,25 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
   };
 
   const openEdit = (ann: SchoolAnnouncement) => {
+    const resolvedDisplayType = getAnnouncementDisplayType(ann);
+    const parsedTargets = parseAnnouncementTargetGroups(ann.target, ann.targets);
+    const isAll = parsedTargets === 'todos';
     setEditingId(ann.id);
     setForm({
       title: ann.title || '',
       content: ann.content || '',
       author: ann.author || defaultAuthor,
       category: ann.category || 'aviso',
-      target: ann.target || 'todos',
+      displayType: resolvedDisplayType,
+      slideTemplate: ann.slideTemplate || '',
+      targetAll: isAll,
+      selectedTargets: isAll ? [...ALL_ANNOUNCEMENT_TARGET_GROUPS] : parsedTargets,
       priority: ann.priority || 'normal',
-      showAsPopup: ann.priority === 'importante' ? ann.showAsPopup !== false : Boolean(ann.showAsPopup),
+      showAsPopup: resolvedDisplayType === 'popup',
       popupMode: ann.popupMode || 'auto',
+      reShowInSession: Boolean(ann.reShowInSession),
       imageUrl: ann.imageUrl || '',
+      startsAt: ann.startsAt || '',
       eventDate: ann.eventDate || '',
       expiresAt: ann.expiresAt || '',
       ctaLabel: ann.ctaLabel || '',
@@ -116,6 +142,33 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
       active: ann.active !== false,
     });
     setIsModalOpen(true);
+  };
+
+  const toggleAllTargets = () => {
+    setForm((prev) => {
+      if (prev.targetAll) {
+        return { ...prev, targetAll: false, selectedTargets: ['pais'] };
+      }
+      return {
+        ...prev,
+        targetAll: true,
+        selectedTargets: [...ALL_ANNOUNCEMENT_TARGET_GROUPS],
+      };
+    });
+  };
+
+  const toggleSingleTarget = (group: AnnouncementTargetGroup) => {
+    setForm((prev) => {
+      const base = prev.targetAll ? [...ALL_ANNOUNCEMENT_TARGET_GROUPS] : prev.selectedTargets;
+      const exists = base.includes(group);
+      const next = exists ? base.filter((g) => g !== group) : [...base, group];
+      const isAll = next.length === ALL_ANNOUNCEMENT_TARGET_GROUPS.length;
+      return {
+        ...prev,
+        targetAll: isAll,
+        selectedTargets: next,
+      };
+    });
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -153,16 +206,30 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
       return;
     }
 
+    if (!form.targetAll && form.selectedTargets.length === 0) {
+      toast.error('Marque pelo menos um público para enviar este aviso.');
+      return;
+    }
+
+    const isPopupMode = form.displayType === 'popup';
+    const serializedTarget = serializeAnnouncementTargets(
+      form.targetAll ? 'todos' : form.selectedTargets
+    );
     const payload: Omit<SchoolAnnouncement, 'id' | 'date'> = {
       title: form.title.trim(),
       content: form.content.trim(),
       author: form.author.trim() || defaultAuthor,
       category: form.category,
-      target: form.target,
+      displayType: form.displayType,
+      slideTemplate: !isPopupMode ? form.slideTemplate || undefined : undefined,
+      target: serializedTarget,
+      targets: form.targetAll ? undefined : [...form.selectedTargets],
       priority: form.priority,
-      showAsPopup: form.priority === 'importante' ? form.showAsPopup : false,
+      showAsPopup: isPopupMode,
       popupMode: form.popupMode,
+      reShowInSession: form.reShowInSession || undefined,
       imageUrl: form.imageUrl.trim() || undefined,
+      startsAt: form.startsAt || undefined,
       eventDate: form.category === 'evento' && form.eventDate ? form.eventDate : undefined,
       expiresAt: form.expiresAt || undefined,
       ctaLabel: form.ctaLabel.trim() || undefined,
@@ -172,32 +239,51 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
 
     if (editingId) {
       onUpdateAnnouncement(editingId, payload);
-      if (payload.priority === 'importante' && payload.showAsPopup) {
+      if (isPopupMode) {
         clearPopupDismissedForAnnouncement(editingId);
       }
       toast.success('Aviso/slide atualizado com sucesso!');
     } else {
       onAddAnnouncement(payload);
-      toast.success('Aviso/slide publicado no Portal do Aluno!');
+      toast.success(
+        isPopupMode
+          ? 'Popup publicado com sucesso!'
+          : 'Slide publicado na apresentação dos portais!'
+      );
     }
 
     setIsModalOpen(false);
   };
+
+  const previewTargetStr = serializeAnnouncementTargets(
+    form.targetAll ? 'todos' : form.selectedTargets
+  );
+  const includesStudents = form.targetAll || form.selectedTargets.includes('alunos');
+  const onlyParentsSelected =
+    !form.targetAll &&
+    form.selectedTargets.length === 1 &&
+    form.selectedTargets[0] === 'pais';
+  const isBillingContent = looksLikeBillingMessage(`${form.title} ${form.content}`);
 
   const livePreviewItem: SchoolAnnouncement = {
     id: 'preview-slide',
     title: form.title.trim() || 'Título do seu aviso, propaganda ou evento',
     content:
       form.content.trim() ||
-      'Escreva aqui a mensagem principal que os alunos verão no carrossel da página inicial e no popup.',
+      'Escreva aqui a mensagem principal que os usuários verão na apresentação ou no popup.',
     date: new Date().toISOString().split('T')[0],
     author: form.author.trim() || defaultAuthor,
     category: form.category,
-    target: form.target,
+    displayType: form.displayType,
+    slideTemplate: form.slideTemplate || undefined,
+    target: previewTargetStr,
+    targets: form.targetAll ? undefined : [...form.selectedTargets],
     priority: form.priority,
-    showAsPopup: form.priority === 'importante' ? form.showAsPopup : false,
+    showAsPopup: form.displayType === 'popup',
     popupMode: form.popupMode,
+    reShowInSession: form.reShowInSession || undefined,
     imageUrl: form.imageUrl.trim() || undefined,
+    startsAt: form.startsAt || undefined,
     eventDate: form.category === 'evento' && form.eventDate ? form.eventDate : undefined,
     ctaLabel: form.ctaLabel.trim() || undefined,
     ctaUrl: form.ctaUrl.trim() || undefined,
@@ -330,10 +416,14 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
                         <CategoryIcon className="w-3 h-3" />
                         {meta.label}
                       </span>
-                      {hasPopup && (
+                      {hasPopup ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400 text-slate-950 shadow-xs">
                           <AlertTriangle className="w-3 h-3" />
-                          Popup
+                          Popup (1)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-600 text-white shadow-xs">
+                          Slide
                         </span>
                       )}
                     </div>
@@ -363,11 +453,7 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
                       <span>
                         Público:{' '}
                         <strong className="text-slate-700">
-                          {ann.target === 'todos'
-                            ? 'Todos'
-                            : ann.target === 'alunos'
-                            ? 'Alunos'
-                            : 'Responsáveis'}
+                          {getAnnouncementTargetLabel(ann.target, ann.targets)}
                         </strong>
                       </span>
                       {ann.eventDate && (
@@ -486,9 +572,11 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                    Prévia do Slide no Portal do Aluno
+                    {form.displayType === 'popup'
+                      ? 'Prévia do Popup (Apenas 1)'
+                      : 'Prévia do Slide (Apresentação)'}
                   </span>
-                  {form.priority === 'importante' && form.showAsPopup && (
+                  {form.displayType === 'popup' && (
                     <button
                       type="button"
                       onClick={() => setPreviewPopupAnn(livePreviewItem)}
@@ -500,6 +588,68 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
                   )}
                 </div>
                 <AnnouncementsSlider announcements={[livePreviewItem]} autoPlayMs={60000} />
+              </div>
+
+              {/* Formato de Exibição: Slide vs Popup */}
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-slate-700">
+                  Formato de exibição ao entrar no portal *
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((p) => ({
+                        ...p,
+                        displayType: 'slide',
+                        showAsPopup: false,
+                      }))
+                    }
+                    className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                      form.displayType === 'slide'
+                        ? 'border-blue-600 bg-blue-50 ring-1 ring-blue-600'
+                        : 'border-slate-200 bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    <p
+                      className={`text-xs font-bold ${
+                        form.displayType === 'slide' ? 'text-blue-900' : 'text-slate-800'
+                      }`}
+                    >
+                      Slide — vários passando
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Entra na apresentação automática (5s por slide, até 5 slides).
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((p) => ({
+                        ...p,
+                        displayType: 'popup',
+                        showAsPopup: true,
+                      }))
+                    }
+                    className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                      form.displayType === 'popup'
+                        ? 'border-amber-500 bg-amber-50 ring-1 ring-amber-500'
+                        : 'border-slate-200 bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    <p
+                      className={`text-xs font-bold ${
+                        form.displayType === 'popup' ? 'text-amber-950' : 'text-slate-800'
+                      }`}
+                    >
+                      Popup — apenas 1
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Abre sozinho em destaque com botão X imediato.
+                    </p>
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
@@ -530,37 +680,94 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
                   </select>
                 </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Público-alvo</label>
-                  <select
-                    value={form.target}
-                    onChange={(e) =>
-                      setForm((p) => ({ ...p, target: e.target.value as TargetType }))
-                    }
-                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500"
-                  >
-                    <option value="todos">Todos (Alunos e Responsáveis)</option>
-                    <option value="alunos">Somente Alunos</option>
-                    <option value="pais">Somente Responsáveis</option>
-                  </select>
+                <div className="sm:col-span-2 lg:col-span-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="font-semibold text-slate-800">
+                      Quem vai receber este aviso? *
+                    </label>
+                    <span className="text-[11px] font-medium text-slate-500">
+                      Marque um ou mais públicos
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <label
+                      className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer transition select-none ${
+                        form.targetAll
+                          ? 'bg-slate-900 border-slate-900 text-white shadow-xs'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={form.targetAll}
+                        onChange={toggleAllTargets}
+                        className="rounded border-slate-400 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>Todos</span>
+                    </label>
+
+                    {ALL_ANNOUNCEMENT_TARGET_GROUPS.map((group) => {
+                      const checked = form.targetAll || form.selectedTargets.includes(group);
+                      return (
+                        <label
+                          key={group}
+                          className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer transition select-none ${
+                            checked
+                              ? group === 'pais'
+                                ? 'bg-emerald-50 border-emerald-500 text-emerald-900'
+                                : 'bg-blue-50 border-blue-500 text-blue-900'
+                              : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSingleTarget(group)}
+                            className="rounded border-slate-400 text-blue-600 focus:ring-blue-500"
+                          />
+                          <span>{ANNOUNCEMENT_TARGET_GROUP_LABELS[group]}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  {isBillingContent && includesStudents && (
+                    <div className="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-300 px-3 py-2 text-[11px] text-amber-950 font-medium">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        Atenção: este aviso menciona cobrança/pagamento e será exibido também para{' '}
+                        <strong>alunos que não são responsáveis</strong>. Para enviar apenas a quem paga,
+                        marque somente <strong>Responsáveis / Pais</strong>.
+                      </span>
+                    </div>
+                  )}
+
+                  {onlyParentsSelected && (
+                    <p className="text-[11px] font-medium text-emerald-700">
+                      Proteção ativa: alunos dependentes que não são responsáveis financeiros não verão
+                      este aviso. Apenas responsáveis (e alunos que pagam a própria matrícula).
+                    </p>
+                  )}
+
+                  {!form.targetAll && form.selectedTargets.length === 0 && (
+                    <p className="text-[11px] font-semibold text-rose-700">
+                      Selecione pelo menos um público acima para salvar.
+                    </p>
+                  )}
                 </div>
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Prioridade</label>
                   <select
                     value={form.priority}
-                    onChange={(e) => {
-                      const next = e.target.value as PriorityType;
-                      setForm((p) => ({
-                        ...p,
-                        priority: next,
-                        showAsPopup: next === 'importante' ? true : false,
-                      }));
-                    }}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, priority: e.target.value as PriorityType }))
+                    }
                     className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500"
                   >
-                    <option value="normal">Normal (somente slide e mural)</option>
-                    <option value="importante">Importante (destaque e popup)</option>
+                    <option value="normal">Normal</option>
+                    <option value="importante">Importante (aparece primeiro)</option>
                   </select>
                 </div>
 
@@ -574,38 +781,45 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
                     className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500"
                   />
                 </div>
-              </div>
 
-              {/* Popup Configuration */}
-              {form.priority === 'importante' && (
-                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <label className="inline-flex items-center gap-2 font-semibold text-amber-950 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={form.showAsPopup}
+                {form.displayType === 'slide' ? (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Modelo do Slide</label>
+                    <select
+                      value={form.slideTemplate}
                       onChange={(e) =>
-                        setForm((p) => ({ ...p, showAsPopup: e.target.checked }))
+                        setForm((p) => ({
+                          ...p,
+                          slideTemplate: e.target.value as SlideTemplateOption,
+                        }))
                       }
-                      className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
-                    />
-                    <span>Abrir como popup automático assim que o aluno entrar no portal</span>
-                  </label>
-
-                  {form.showAsPopup && (
+                      className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    >
+                      <option value="">Automático (conforme o tipo)</option>
+                      <option value="classico">1. Clássico com imagem</option>
+                      <option value="destaques">2. Destaques e ícones</option>
+                      <option value="alerta">3. Alerta urgente</option>
+                      <option value="informativo">4. Informativo</option>
+                      <option value="cta">5. Chamada para ação (CTA)</option>
+                    </select>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Modo do Popup</label>
                     <select
                       value={form.popupMode}
                       onChange={(e) =>
                         setForm((p) => ({ ...p, popupMode: e.target.value as PopupModeType }))
                       }
-                      className="p-2 bg-white border border-amber-300 rounded-lg text-xs font-semibold text-amber-950"
+                      className="w-full p-2.5 bg-amber-50 border border-amber-300 rounded-xl text-xs font-semibold text-amber-950"
                     >
                       <option value="auto">Arte + Mensagem</option>
                       <option value="arte">Somente Arte (imagem cheia)</option>
                       <option value="mensagem">Somente Mensagem (texto)</option>
                     </select>
-                  )}
-                </div>
-              )}
+                  </div>
+                )}
+              </div>
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
@@ -683,6 +897,15 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
                   </div>
                 )}
                 <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Publicar a partir de</label>
+                  <input
+                    type="date"
+                    value={form.startsAt}
+                    onChange={(e) => setForm((p) => ({ ...p, startsAt: e.target.value }))}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl"
+                  />
+                </div>
+                <div>
                   <label className="block font-semibold text-slate-700 mb-1">Exibir até (opcional)</label>
                   <input
                     type="date"
@@ -701,7 +924,7 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
                     className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl"
                   />
                 </div>
-                <div className={form.category === 'evento' ? '' : 'sm:col-span-2 lg:col-span-2'}>
+                <div>
                   <label className="block font-semibold text-slate-700 mb-1">Link do botão (CTA)</label>
                   <input
                     type="url"
@@ -714,15 +937,28 @@ export const AnnouncementsManagerTab: React.FC<AnnouncementsManagerTabProps> = (
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
-                <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={form.active}
-                    onChange={(e) => setForm((p) => ({ ...p, active: e.target.checked }))}
-                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                  />
-                  <span>Ativo (visível no Portal do Aluno)</span>
-                </label>
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.active}
+                      onChange={(e) => setForm((p) => ({ ...p, active: e.target.checked }))}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Ativo (visível nos portais)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.reShowInSession}
+                      onChange={(e) =>
+                        setForm((p) => ({ ...p, reShowInSession: e.target.checked }))
+                      }
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>Reapresentar na mesma sessão</span>
+                  </label>
+                </div>
 
                 <div className="flex items-center gap-2">
                   <button

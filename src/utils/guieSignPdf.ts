@@ -331,6 +331,77 @@ export async function generateContractPdf(
   }
   y += 29;
 
+  // Card de Biometria (Impressão Digital estilo carteira de identidade) quando cadastrado
+  const fpCard = contract.fingerprintCard || options?.guieSignOverride?.fingerprintCard || contract.guieSign?.fingerprintCard;
+  if (fpCard && (fpCard.imageDataUrl || fpCard.templateHashSha256)) {
+    ensureSpace(44);
+    const fpImg = await normalizeImageForPdf(fpCard.imageDataUrl);
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(148, 163, 184);
+    doc.rect(margin, y, maxWidth, 38, 'FD');
+
+    // Quadro da digital (padrão carteira de identidade)
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(100, 116, 139);
+    doc.rect(margin + 3, y + 3, 25, 32, 'FD');
+    if (fpImg) {
+      try {
+        doc.addImage(fpImg, 'PNG', margin + 4, y + 4, 23, 30);
+      } catch {
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(6.5);
+        doc.setTextColor(148, 163, 184);
+        doc.text('Imagem', margin + 15.5, y + 18, { align: 'center' });
+        doc.text('indisponível', margin + 15.5, y + 21.5, { align: 'center' });
+      }
+    } else {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(6.5);
+      doc.setTextColor(148, 163, 184);
+      doc.text('Digital', margin + 15.5, y + 18, { align: 'center' });
+      doc.text('registrada', margin + 15.5, y + 21.5, { align: 'center' });
+    }
+
+    const tx = margin + 32;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text('IDENTIFICAÇÃO BIOMÉTRICA — IMPRESSÃO DIGITAL (LGPD)', tx, y + 8);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.4);
+    doc.setTextColor(51, 65, 85);
+    doc.text(`Dedo registrado: ${fpCard.fingerLabel}`, tx, y + 13.5);
+    doc.text(
+      `Origem: ${
+        fpCard.captureSource === 'leitor_usb'
+          ? `Leitor Biométrico USB${fpCard.readerModel ? ` (${fpCard.readerModel})` : ''}`
+          : fpCard.captureSource === 'passkey_dispositivo'
+          ? 'Passkey do Dispositivo'
+          : 'Imagem Importada'
+      }`,
+      tx,
+      y + 18.2
+    );
+    doc.text(
+      `Capturado em: ${new Date(fpCard.capturedAt).toLocaleString('pt-BR')}   |   Consentimento LGPD Art. 11: Confirmado`,
+      tx,
+      y + 22.9
+    );
+    doc.setFont('courier', 'normal');
+    doc.setFontSize(6.6);
+    doc.setTextColor(49, 46, 129);
+    doc.text(`SHA-256 Digital: ${fpCard.templateHashSha256}`, tx, y + 28.2);
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(6.3);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      'Registro biométrico vinculado ao contrato em conjunto com a assinatura manuscrita digital do titular/responsável.',
+      tx,
+      y + 33
+    );
+    y += 42;
+  }
+
   // Registro GUIE SIGN embutido no PDF do contrato quando concluído
   const gs = options?.guieSignOverride || contract.guieSign;
   if (gs && (gs.verificationCode || gs.operationId)) {
@@ -559,6 +630,13 @@ export async function generateGuieSignCertificatePdf(
   drawRow('Assinatura Manuscrita:', `Capturada em ${new Date(guieSign.signatureCapturedAt).toLocaleString('pt-BR')}`);
   drawRow('IP / Dispositivo:', `${guieSign.signerIp} — ${guieSign.signerDevice}`);
   drawRow('Conclusão da Operação:', new Date(guieSign.completedAt).toLocaleString('pt-BR'));
+  const certFpCard = contract.fingerprintCard || guieSign.fingerprintCard;
+  if (certFpCard?.templateHashSha256) {
+    drawRow(
+      'Biometria (Digital):',
+      `${certFpCard.fingerLabel} — SHA-256: ${certFpCard.templateHashSha256.slice(0, 28)}...`
+    );
+  }
   y += 3;
 
   // Hash & Assinatura + QR Code lado a lado

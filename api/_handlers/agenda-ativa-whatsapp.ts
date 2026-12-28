@@ -2,6 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import {
+  ensurePersistentSessionSigningKey,
+  verifyRequestSession,
+} from '../_sessionUtils.js';
+import {
+  isServerlessRuntime,
+  readServerVaultKey,
+  VAULT_KEY_WHATSAPP_CONFIG,
+  VAULT_KEY_WHATSAPP_PENDING,
+  writeServerVaultKey,
+  type StorageMode,
+} from '../_serverVault.js';
 
 export interface WhatsAppRuntimeConfig {
   engineUrl: string;
@@ -63,32 +75,64 @@ export const DEFAULT_WHATSAPP_CONFIG: WhatsAppRuntimeConfig = {
   aiTone: 'amigavel'
 };
 
-const DATA_ROOT = process.env.VERCEL ? '/tmp' : process.cwd();
+const IS_SERVERLESS = isServerlessRuntime();
+const DATA_ROOT = process.cwd();
 const CONFIG_FILE = path.join(DATA_ROOT, 'whatsapp-config.json');
 const PENDING_FILE = path.join(DATA_ROOT, 'whatsapp-pending-queue.json');
+const CLOUD_HYDRATE_TTL_MS = 30_000;
 
 let memoryConfig: WhatsAppRuntimeConfig | null = null;
 let memoryPending: PendingWhatsAppMessage[] | null = null;
+let lastCloudHydrateMs = 0;
+let lastStorageMode: StorageMode = IS_SERVERLESS ? 'memory_only' : 'local_disk';
 
 function readJsonFile<T>(filePath: string, fallback: T): T {
+  if (IS_SERVERLESS) return fallback;
   try {
     if (fs.existsSync(filePath)) {
       const raw = fs.readFileSync(filePath, 'utf-8');
       if (raw.trim()) return JSON.parse(raw) as T;
     }
   } catch {
-    // fallback silencioso em ambientes serverless somente-leitura
+    // ignore read error
   }
   return fallback;
 }
 
-function writeJsonFileSafe(filePath: string, data: unknown): void {
+function writeJsonFileSafe(filePath: string, data: unknown): boolean {
+  if (IS_SERVERLESS) return false;
   try {
     const tmp = `${filePath}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8');
     fs.renameSync(tmp, filePath);
+    return true;
   } catch {
-    // Em serverless somente leitura, mantém estado em memória
+    return false;
+  }
+}
+
+async function hydrateWhatsAppStateFromCloud(force = false): Promise<void> {
+  const now = Date.now();
+  if (!force && now - lastCloudHydrateMs < CLOUD_HYDRATE_TTL_MS && memoryConfig && memoryPending) {
+    return;
+  }
+  lastCloudHydrateMs = now;
+  try {
+    const [cfgRes, pendRes] = await Promise.all([
+      readServerVaultKey<Partial<WhatsAppRuntimeConfig>>(VAULT_KEY_WHATSAPP_CONFIG),
+      readServerVaultKey<PendingWhatsAppMessage[]>(VAULT_KEY_WHATSAPP_PENDING),
+    ]);
+    if (cfgRes.ok) {
+      lastStorageMode = 'cloud';
+      if (cfgRes.found && cfgRes.value && typeof cfgRes.value === 'object') {
+        memoryConfig = { ...DEFAULT_WHATSAPP_CONFIG, ...cfgRes.value };
+      }
+    }
+    if (pendRes.ok && pendRes.found && Array.isArray(pendRes.value)) {
+      memoryPending = pendRes.value.slice(-200);
+    }
+  } catch {
+    // Fallback para cache em memória/disco local
   }
 }
 
@@ -103,15 +147,29 @@ function loadConfig(): WhatsAppRuntimeConfig {
   return memoryConfig;
 }
 
-function saveConfig(patch: Partial<WhatsAppRuntimeConfig>): WhatsAppRuntimeConfig {
+async function saveConfig(
+  patch: Partial<WhatsAppRuntimeConfig>
+): Promise<{ config: WhatsAppRuntimeConfig; persistedToCloud: boolean; storageMode: StorageMode; cloudError?: string }> {
   const current = loadConfig();
   const next: WhatsAppRuntimeConfig = {
     ...current,
     ...patch
   };
   memoryConfig = next;
-  writeJsonFileSafe(CONFIG_FILE, next);
-  return next;
+  const savedLocal = writeJsonFileSafe(CONFIG_FILE, next);
+  const cloudRes = await writeServerVaultKey(VAULT_KEY_WHATSAPP_CONFIG, next);
+  const storageMode: StorageMode = cloudRes.persistedToCloud
+    ? 'cloud'
+    : savedLocal
+    ? 'local_disk'
+    : 'memory_only';
+  lastStorageMode = storageMode;
+  return {
+    config: next,
+    persistedToCloud: cloudRes.persistedToCloud,
+    storageMode,
+    ...(cloudRes.error ? { cloudError: cloudRes.error } : {}),
+  };
 }
 
 function loadPendingQueue(): PendingWhatsAppMessage[] {
@@ -121,9 +179,19 @@ function loadPendingQueue(): PendingWhatsAppMessage[] {
   return memoryPending;
 }
 
-function savePendingQueue(list: PendingWhatsAppMessage[]): void {
+async function savePendingQueue(
+  list: PendingWhatsAppMessage[]
+): Promise<{ persistedToCloud: boolean; storageMode: StorageMode }> {
   memoryPending = list.slice(-200);
-  writeJsonFileSafe(PENDING_FILE, memoryPending);
+  const savedLocal = writeJsonFileSafe(PENDING_FILE, memoryPending);
+  const cloudRes = await writeServerVaultKey(VAULT_KEY_WHATSAPP_PENDING, memoryPending);
+  const storageMode: StorageMode = cloudRes.persistedToCloud
+    ? 'cloud'
+    : savedLocal
+    ? 'local_disk'
+    : 'memory_only';
+  lastStorageMode = storageMode;
+  return { persistedToCloud: cloudRes.persistedToCloud, storageMode };
 }
 
 function getEffectiveEngineSecret(): string {
@@ -312,7 +380,7 @@ function normalizePhoneSimple(raw: string): string {
   return digits;
 }
 
-function enqueueOfflineMessage(item: Omit<PendingWhatsAppMessage, 'id' | 'createdAt' | 'attempts'>) {
+async function enqueueOfflineMessage(item: Omit<PendingWhatsAppMessage, 'id' | 'createdAt' | 'attempts'>) {
   const queue = loadPendingQueue();
   if (item.idempotencyKey && queue.some((q) => q.idempotencyKey === item.idempotencyKey)) {
     return queue.find((q) => q.idempotencyKey === item.idempotencyKey)!;
@@ -324,7 +392,7 @@ function enqueueOfflineMessage(item: Omit<PendingWhatsAppMessage, 'id' | 'create
     attempts: 0
   };
   queue.push(rec);
-  savePendingQueue(queue);
+  await savePendingQueue(queue);
   return rec;
 }
 
@@ -362,7 +430,7 @@ async function flushPendingQueue(): Promise<{ sent: number; failed: number; rema
     }
   }
 
-  savePendingQueue(remaining);
+  await savePendingQueue(remaining);
   return { sent, failed, remaining: remaining.length };
 }
 
@@ -389,6 +457,20 @@ export async function handleWhatsAppRequest(
   const subPath = `/${String(subPathRaw || '').replace(/^\/+/, '').replace(/\/+$/, '')}`;
   const body = req.body && typeof req.body === 'object' ? req.body : {};
 
+  if (subPath !== '/webhook') {
+    await ensurePersistentSessionSigningKey();
+    const session = verifyRequestSession(req);
+    if (!session) {
+      return res.status(401).json({
+        ok: false,
+        code: 'SESSION_EXPIRED',
+        error: 'Autenticação necessária para acessar o módulo WhatsApp.',
+      });
+    }
+  }
+
+  await hydrateWhatsAppStateFromCloud();
+
   // GET /api/whatsapp/status
   if (method === 'GET' && subPath === '/status') {
     const resolved = getEffectiveEngineUrl();
@@ -401,6 +483,7 @@ export async function handleWhatsAppRequest(
         connected: false,
         status: 'unconfigured',
         engineSource: resolved.source,
+        storageMode: lastStorageMode,
         pendingQueueCount: pendingCount,
         geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
         secretConfigured: Boolean(getEffectiveEngineSecret()),
@@ -474,7 +557,7 @@ export async function handleWhatsAppRequest(
     }
 
     if (r.offline && queueIfOffline) {
-      const queued = enqueueOfflineMessage({
+      const queued = await enqueueOfflineMessage({
         phone,
         leadName,
         text,
@@ -505,8 +588,8 @@ export async function handleWhatsAppRequest(
   if (method === 'DELETE' && subPath.startsWith('/pending/')) {
     const id = decodeURIComponent(subPath.slice('/pending/'.length));
     const next = loadPendingQueue().filter((p) => p.id !== id);
-    savePendingQueue(next);
-    return res.status(200).json({ ok: true, pending: next });
+    const persistRes = await savePendingQueue(next);
+    return res.status(200).json({ ok: true, pending: next, ...persistRes });
   }
 
   // GET /api/whatsapp/chats
@@ -581,6 +664,7 @@ export async function handleWhatsAppRequest(
         engineUrl: resolved.source === 'env' ? resolved.url : cfg.engineUrl
       },
       engineUrlLockedByEnv: resolved.source === 'env',
+      storageMode: lastStorageMode,
       secretConfigured: Boolean(getEffectiveEngineSecret()),
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY)
     });
@@ -654,7 +738,8 @@ export async function handleWhatsAppRequest(
       patch.aiTone = body.aiTone;
     }
 
-    const saved = saveConfig(patch);
+    const savedResult = await saveConfig(patch);
+    const saved = savedResult.config;
 
     // Sincroniza parâmetros operacionais com o microserviço se estiver online
     const syncRes = await callEngine('/config', {
@@ -670,6 +755,9 @@ export async function handleWhatsAppRequest(
     return res.status(200).json({
       ok: true,
       config: saved,
+      persistedToCloud: savedResult.persistedToCloud,
+      storageMode: savedResult.storageMode,
+      ...(savedResult.cloudError ? { cloudWarning: savedResult.cloudError } : {}),
       syncedWithEngine: syncRes.ok
     });
   }

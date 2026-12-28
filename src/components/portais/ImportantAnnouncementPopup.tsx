@@ -16,6 +16,7 @@ import {
   isPopupAnnouncement,
   markAnnouncementsSeen,
   markPopupDismissed,
+  recordAnnouncementViewHistory,
 } from '../../utils/announcementHelpers';
 
 interface ImportantAnnouncementPopupProps {
@@ -23,6 +24,7 @@ interface ImportantAnnouncementPopupProps {
   userKey: string;
   forceOpenAnnouncement?: SchoolAnnouncement | null;
   onCloseForceOpen?: () => void;
+  suppressAutoPopup?: boolean;
 }
 
 export const ImportantAnnouncementPopup: React.FC<ImportantAnnouncementPopupProps> = ({
@@ -30,6 +32,7 @@ export const ImportantAnnouncementPopup: React.FC<ImportantAnnouncementPopupProp
   userKey,
   forceOpenAnnouncement = null,
   onCloseForceOpen,
+  suppressAutoPopup = false,
 }) => {
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => getDismissedPopupIds(userKey));
   const [isOpen, setIsOpen] = useState(true);
@@ -44,10 +47,15 @@ export const ImportantAnnouncementPopup: React.FC<ImportantAnnouncementPopupProp
 
   const queue = useMemo(() => {
     if (forceOpenAnnouncement) return [forceOpenAnnouncement];
-    return announcements.filter((a) => isPopupAnnouncement(a) && !dismissedIds.has(a.id));
-  }, [announcements, dismissedIds, forceOpenAnnouncement]);
+    if (suppressAutoPopup) return [];
+    const candidates = announcements.filter(
+      (a) => isPopupAnnouncement(a) && !dismissedIds.has(a.id)
+    );
+    // Popup exibe apenas 1 aviso por vez (mais prioritário/recente)
+    return candidates.slice(0, 1);
+  }, [announcements, dismissedIds, forceOpenAnnouncement, suppressAutoPopup]);
 
-  const active = forceOpenAnnouncement || (isOpen ? queue[currentIdx] : null);
+  const active = forceOpenAnnouncement || (isOpen && !suppressAutoPopup ? queue[0] : null);
 
   useEffect(() => {
     if (!active) return;
@@ -81,6 +89,7 @@ export const ImportantAnnouncementPopup: React.FC<ImportantAnnouncementPopupProp
 
   const handleClose = (persistDismiss: boolean) => {
     markAnnouncementsSeen(userKey, [active.id]);
+    recordAnnouncementViewHistory(userKey, [{ id: active.id, title: active.title }], 'popup');
     if (isForced) {
       onCloseForceOpen?.();
       return;
@@ -103,21 +112,21 @@ export const ImportantAnnouncementPopup: React.FC<ImportantAnnouncementPopupProp
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-4 animate-in fade-in duration-200"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4 animate-in fade-in duration-200"
       onClick={() => handleClose(dontShowAgain)}
     >
       <div
-        className="relative bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full max-h-[92vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"
+        className="relative bg-white rounded-3xl shadow-2xl border border-slate-200/90 max-w-lg w-full max-h-[92vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top floating close button for artwork-only mode */}
+        {/* Top floating close button for artwork-only mode — disponível imediatamente */}
         {effectiveMode === 'arte' ? (
           <>
             <button
               type="button"
               onClick={() => handleClose(dontShowAgain)}
               aria-label="Fechar aviso importante"
-              className="absolute top-3 right-3 z-20 w-9 h-9 rounded-full bg-slate-950/80 hover:bg-slate-950 text-white flex items-center justify-center shadow-lg transition cursor-pointer"
+              className="absolute top-3 right-3 z-20 w-9 h-9 rounded-full bg-white/95 hover:bg-slate-900 hover:text-white text-slate-900 flex items-center justify-center shadow-lg border border-slate-200 transition cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -169,18 +178,18 @@ export const ImportantAnnouncementPopup: React.FC<ImportantAnnouncementPopupProp
           </>
         ) : (
           <>
-            {/* Header bar */}
-            <div className="px-4 sm:px-5 py-3 bg-gradient-to-r from-amber-500 to-rose-500 text-white flex items-center justify-between gap-3 shrink-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="w-7 h-7 rounded-lg bg-white/20 flex items-center justify-center shrink-0">
+            {/* Header bar GUIE — botão X disponível desde o primeiro momento */}
+            <div className="px-5 py-3.5 bg-white border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-xl bg-red-50 border border-red-200 text-red-600 flex items-center justify-center shrink-0">
                   <AlertTriangle className="w-4 h-4" />
                 </span>
                 <div className="min-w-0">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-white/90 leading-none">
-                    Aviso Importante • {meta.label}
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-red-700 leading-none">
+                    Popup de Aviso • {meta.label}
                   </p>
                   {queue.length > 1 && !isForced && (
-                    <p className="text-[11px] font-semibold text-white/95 font-mono tabular-nums mt-0.5">
+                    <p className="text-[11px] font-semibold text-slate-500 font-mono tabular-nums mt-0.5">
                       {currentIdx + 1} de {queue.length}
                     </p>
                   )}
@@ -190,7 +199,7 @@ export const ImportantAnnouncementPopup: React.FC<ImportantAnnouncementPopupProp
                 type="button"
                 onClick={() => handleClose(dontShowAgain)}
                 aria-label="Fechar aviso"
-                className="w-8 h-8 rounded-lg hover:bg-white/20 text-white flex items-center justify-center transition cursor-pointer shrink-0"
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>

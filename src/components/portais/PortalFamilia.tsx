@@ -15,6 +15,13 @@ import {
   LessonLog,
 } from '../../types';
 import { StudentPendingAlertsBanner } from './StudentPendingAlertsBanner';
+import { ImportantAnnouncementPopup } from './ImportantAnnouncementPopup';
+import {
+  filterVisibleAnnouncements,
+  formatShortBrDate,
+  getAnnouncementCategoryMeta,
+  getSafeExternalUrl,
+} from '../../utils/announcementHelpers';
 import {
   Users,
   GraduationCap,
@@ -36,6 +43,10 @@ import {
   PenTool,
   Clock,
   CheckCircle2,
+  Megaphone,
+  AlertTriangle,
+  ExternalLink,
+  Eye,
 } from 'lucide-react';
 import { getGradeAssessmentEntries } from '../../utils/gradingConfig';
 
@@ -60,6 +71,7 @@ interface Props {
   onGenerateDeclaration: (student: Student) => void;
   onRequestDoc?: (studentId: string, studentName: string, docType: string, notes?: string) => void;
   onOpenContract?: (contract: Contract) => void;
+  suppressAutoPopup?: boolean;
 }
 
 export const PortalFamilia: React.FC<Props> = ({
@@ -83,6 +95,7 @@ export const PortalFamilia: React.FC<Props> = ({
   onGenerateDeclaration,
   onRequestDoc,
   onOpenContract,
+  suppressAutoPopup = false,
 }) => {
   // Strictly resolve linked students (never expose unrelated students to family accounts)
   const explicitLinkedIds = Array.isArray(parentUser.linkedStudentIds)
@@ -114,6 +127,13 @@ export const PortalFamilia: React.FC<Props> = ({
   const [docType, setDocType] = useState('Declaração de Matrícula & Frequência');
   const [docNotes, setDocNotes] = useState('');
   const [previewDoc, setPreviewDoc] = useState<DocumentRequest | null>(null);
+  const [reopenPopupAnn, setReopenPopupAnn] = useState<SchoolAnnouncement | null>(null);
+
+  const visibleAnnouncements = React.useMemo(
+    () => filterVisibleAnnouncements(announcements, 'pais'),
+    [announcements]
+  );
+  const popupUserKey = `parent:${parentUser.id}`;
 
   if (children.length === 0) {
     return (
@@ -1007,23 +1027,129 @@ export const PortalFamilia: React.FC<Props> = ({
             </div>
 
             {/* Avisos Gerais da Escola */}
-            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-6 space-y-4">
-              <h3 className="font-bold text-sm text-slate-900">Mural de Avisos da Direção</h3>
-              <div className="space-y-3 text-xs">
-                {announcements.map((ann) => (
-                  <div key={ann.id} className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
-                    <div className="flex items-center justify-between">
-                      <h4 className="font-bold text-slate-900 text-sm">{ann.title}</h4>
-                      <span className="text-[11px] text-slate-500 font-mono">{ann.date} • {ann.author}</span>
-                    </div>
-                    <p className="text-slate-600 leading-relaxed">{ann.content}</p>
-                  </div>
-                ))}
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-5 sm:p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-bold text-sm text-slate-900">Mural de Avisos da Direção</h3>
+                <span className="text-[11px] font-semibold text-slate-500">
+                  {visibleAnnouncements.length} ativo(s)
+                </span>
               </div>
+              {visibleAnnouncements.length === 0 ? (
+                <div className="p-6 text-center rounded-xl border border-dashed border-slate-200 text-xs text-slate-500">
+                  Nenhum aviso, evento ou comunicado publicado para responsáveis no momento.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                  {visibleAnnouncements.map((ann) => {
+                    const meta = getAnnouncementCategoryMeta(ann.category);
+                    const safeCtaUrl = getSafeExternalUrl(ann.ctaUrl);
+                    const isImportant = String(ann.priority || '').toLowerCase() === 'importante';
+                    const CategoryIcon =
+                      ann.category === 'propaganda'
+                        ? Megaphone
+                        : ann.category === 'evento'
+                          ? Calendar
+                          : Bell;
+                    return (
+                      <div
+                        key={ann.id}
+                        className={`rounded-2xl border overflow-hidden flex flex-col justify-between transition hover:shadow-sm ${
+                          isImportant
+                            ? 'border-amber-300 bg-amber-50/40'
+                            : 'border-slate-200 bg-slate-50/70'
+                        }`}
+                      >
+                        <div>
+                          {ann.imageUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setReopenPopupAnn(ann)}
+                              className="w-full h-40 bg-slate-900 overflow-hidden block cursor-pointer group"
+                            >
+                              <img
+                                src={ann.imageUrl}
+                                alt={ann.title}
+                                className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                              />
+                            </button>
+                          )}
+                          <div className="p-4 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.badgeClass}`}
+                                >
+                                  <CategoryIcon className="w-3 h-3" />
+                                  {meta.label}
+                                </span>
+                                {isImportant && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                                    <AlertTriangle className="w-3 h-3" />
+                                    Importante
+                                  </span>
+                                )}
+                                {ann.eventDate && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono tabular-nums">
+                                    <Calendar className="w-3 h-3" />
+                                    {formatShortBrDate(ann.eventDate)}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[10px] text-slate-500 font-mono tabular-nums">
+                                {formatShortBrDate(ann.date)}
+                              </span>
+                            </div>
+                            <h4 className="font-bold text-slate-900 text-sm leading-snug">
+                              {ann.title}
+                            </h4>
+                            <p className="text-slate-600 leading-relaxed whitespace-pre-line">
+                              {ann.content}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="px-4 py-2.5 border-t border-slate-200/80 bg-white/70 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[10px] text-slate-500">{ann.author}</span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setReopenPopupAnn(ann)}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Visualizar
+                            </button>
+                            {safeCtaUrl && (
+                              <a
+                                href={safeCtaUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold transition"
+                              >
+                                <span>{ann.ctaLabel?.trim() || 'Acessar'}</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}
       </div>
+
+      {/* Popup automático para avisos importantes (ou visualização manual) */}
+      <ImportantAnnouncementPopup
+        announcements={visibleAnnouncements}
+        userKey={popupUserKey}
+        forceOpenAnnouncement={reopenPopupAnn}
+        onCloseForceOpen={() => setReopenPopupAnn(null)}
+        suppressAutoPopup={suppressAutoPopup}
+      />
 
       {/* New Request Modal */}
       {showDocModal && (

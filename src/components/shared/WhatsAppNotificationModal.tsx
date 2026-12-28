@@ -1,6 +1,21 @@
-import React, { useState } from 'react';
-import { X, Send, MessageCircle, Mail, CheckCircle, ExternalLink, Info } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  Send,
+  MessageCircle,
+  Mail,
+  CheckCircle,
+  AlertTriangle,
+  ExternalLink,
+  Info,
+  Loader2,
+} from 'lucide-react';
 import { buildWhatsAppUrl, openExternalUrl } from '../../utils/externalLink';
+import {
+  getNotificationsChannelStatus,
+  sendNotificationViaServer,
+} from '../../services/notificationsClient';
+import { NotificationLog } from '../../types';
 
 interface Props {
   schoolName?: string;
@@ -9,7 +24,17 @@ interface Props {
   defaultEmail?: string;
   presetMessage?: string;
   onClose: () => void;
-  onSend: (channel: 'WhatsApp' | 'Email', recipient: string, message: string) => void;
+  onSend: (
+    channel: 'WhatsApp' | 'Email',
+    recipient: string,
+    message: string,
+    meta?: {
+      status?: NotificationLog['status'];
+      recipientContact?: string;
+      errorMessage?: string;
+      serverMessageId?: string;
+    }
+  ) => void;
 }
 
 export const WhatsAppNotificationModal: React.FC<Props> = ({
@@ -28,8 +53,36 @@ export const WhatsAppNotificationModal: React.FC<Props> = ({
     presetMessage ||
       `Olá ${defaultRecipient || 'aluno(a)'}, lembramos que sua mensalidade escolar em ${schoolName} vence em breve. Evite juros e consulte as opções de pagamento no Portal do Aluno!`
   );
-  const [sentSuccess, setSentSuccess] = useState(false);
-  const [openedExternal, setOpenedExternal] = useState(false);
+  const [channelStatus, setChannelStatus] = useState<{
+    loading: boolean;
+    smtpConfigured: boolean;
+    whatsappConfigured: boolean;
+  }>({ loading: true, smtpConfigured: false, whatsappConfigured: false });
+  const [sending, setSending] = useState(false);
+  const [resultState, setResultState] = useState<{
+    status: NotificationLog['status'];
+    title: string;
+    detail: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    getNotificationsChannelStatus().then((st) => {
+      if (active) {
+        setChannelStatus({
+          loading: false,
+          smtpConfigured: st.smtpConfigured,
+          whatsappConfigured: st.whatsappConfigured,
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const isServerReady =
+    channel === 'Email' ? channelStatus.smtpConfigured : channelStatus.whatsappConfigured;
 
   const applyTemplate = (tmpl: string) => {
     setMessage(tmpl.replace(/\{NOME\}/g, recipient || 'aluno(a)').replace(/\{ESCOLA\}/g, schoolName));
@@ -43,28 +96,97 @@ export const WhatsAppNotificationModal: React.FC<Props> = ({
     return `mailto:${cleanEmail}?subject=${subject}&body=${body}`;
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    let didOpen = false;
-    if (channel === 'WhatsApp') {
-      const waUrl = buildWhatsAppUrl(contactInfo, message);
-      if (waUrl) {
-        didOpen = openExternalUrl(waUrl);
-      }
-    }
-    setOpenedExternal(didOpen);
-    onSend(channel, recipient, message);
-    setSentSuccess(true);
-    setTimeout(() => {
-      setSentSuccess(false);
-      onClose();
-    }, 1800);
+  const handleOpenWhatsAppLink = () => {
+    const waUrl = buildWhatsAppUrl(contactInfo, message);
+    const didOpen = waUrl ? openExternalUrl(waUrl) : false;
+    onSend('WhatsApp', recipient, message, {
+      status: 'Registrado (Manual)',
+      recipientContact: contactInfo,
+      errorMessage: didOpen ? undefined : 'Telefone sem DDD válido para abrir o link.',
+    });
+    setResultState({
+      status: 'Registrado (Manual)',
+      title: didOpen ? 'WhatsApp aberto e registrado no histórico!' : 'Registro salvo (manual)',
+      detail: didOpen
+        ? `A conversa com ${recipient} (${contactInfo}) foi aberta no WhatsApp Web/App.`
+        : `Verifique se o número ${contactInfo} possui DDD válido.`,
+    });
+    setTimeout(onClose, 2000);
   };
 
   const handleOpenEmailClient = () => {
     const mailto = buildMailtoUrl();
     if (mailto) {
       openExternalUrl(mailto);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (sending) return;
+
+    if (!isServerReady) {
+      if (channel === 'WhatsApp') {
+        handleOpenWhatsAppLink();
+        return;
+      }
+      onSend('Email', recipient, message, {
+        status: 'Registrado (Manual)',
+        recipientContact: contactInfo,
+      });
+      setResultState({
+        status: 'Registrado (Manual)',
+        title: 'Contato registrado no histórico (manual)',
+        detail: `Servidor SMTP não configurado. Nenhum e-mail automático foi disparado para ${contactInfo}.`,
+      });
+      setTimeout(onClose, 2000);
+      return;
+    }
+
+    setSending(true);
+    const res = await sendNotificationViaServer({
+      channel,
+      schoolName,
+      subject: `Comunicado - ${schoolName}`,
+      recipientName: recipient,
+      recipientContact: contactInfo,
+      message,
+      queueIfOffline: true,
+    });
+    setSending(false);
+
+    const item = res.results?.[0];
+    const realStatus: NotificationLog['status'] = item?.status || (res.ok ? 'Enviado' : 'Falha');
+    onSend(channel, recipient, message, {
+      status: realStatus,
+      recipientContact: contactInfo,
+      errorMessage: item?.error || res.error,
+      serverMessageId: item?.messageId,
+    });
+
+    if (realStatus === 'Enviado') {
+      setResultState({
+        status: 'Enviado',
+        title:
+          channel === 'Email'
+            ? 'E-mail aceito pelo servidor SMTP!'
+            : 'Mensagem enviada pelo motor WhatsApp!',
+        detail: `Disparo real confirmado para ${recipient} (${contactInfo}).`,
+      });
+      setTimeout(onClose, 2000);
+    } else if (realStatus === 'Na fila') {
+      setResultState({
+        status: 'Na fila',
+        title: 'Motor WhatsApp offline — salva na fila',
+        detail: `A mensagem para ${recipient} foi salva na fila na nuvem e será reenviada quando o motor voltar.`,
+      });
+      setTimeout(onClose, 2400);
+    } else {
+      setResultState({
+        status: 'Falha',
+        title: 'Falha no envio',
+        detail: item?.error || res.error || 'Não foi possível concluir o disparo pelo servidor.',
+      });
     }
   };
 
@@ -83,21 +205,38 @@ export const WhatsAppNotificationModal: React.FC<Props> = ({
           </button>
         </div>
 
-        {sentSuccess ? (
+        {resultState ? (
           <div className="p-8 text-center space-y-3">
-            <CheckCircle className="w-12 h-12 text-emerald-600 mx-auto" />
-            <h4 className="font-bold text-slate-900 text-base">
-              {channel === 'WhatsApp' && openedExternal
-                ? 'WhatsApp aberto e contato registrado no histórico!'
-                : 'Contato registrado no histórico!'}
-            </h4>
-            <p className="text-xs text-slate-500">
-              {channel === 'WhatsApp'
-                ? openedExternal
-                  ? `A conversa com ${recipient} (${contactInfo}) foi aberta no WhatsApp e salva no log do sistema.`
-                  : `Registro salvo para ${recipient}. Verifique se o número possui DDD válido para abrir o WhatsApp.`
-                : `A mensagem para ${recipient} (${contactInfo}) foi registrada no histórico interno (sem disparo SMTP automático).`}
-            </p>
+            {resultState.status === 'Enviado' ? (
+              <CheckCircle className="w-12 h-12 text-emerald-600 mx-auto" />
+            ) : resultState.status === 'Falha' ? (
+              <AlertTriangle className="w-12 h-12 text-rose-600 mx-auto" />
+            ) : (
+              <Info className="w-12 h-12 text-amber-500 mx-auto" />
+            )}
+            <h4 className="font-bold text-slate-900 text-base">{resultState.title}</h4>
+            <p className="text-xs text-slate-500">{resultState.detail}</p>
+            {resultState.status === 'Falha' && (
+              <div className="flex justify-center gap-2 pt-2">
+                {channel === 'WhatsApp' && (
+                  <button
+                    type="button"
+                    onClick={handleOpenWhatsAppLink}
+                    className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Abrir no WhatsApp Web</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setResultState(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-semibold text-slate-700"
+                >
+                  Voltar
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="p-6 space-y-4 text-xs">
@@ -115,7 +254,7 @@ export const WhatsAppNotificationModal: React.FC<Props> = ({
                 }`}
               >
                 <MessageCircle className="w-4 h-4" />
-                <span>WhatsApp (Link Direto)</span>
+                <span>WhatsApp</span>
               </button>
               <button
                 type="button"
@@ -130,16 +269,28 @@ export const WhatsAppNotificationModal: React.FC<Props> = ({
                 }`}
               >
                 <Mail className="w-4 h-4" />
-                <span>E-mail (Registro / App)</span>
+                <span>E-mail</span>
               </button>
             </div>
 
-            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-start gap-2">
-              <Info className="w-3.5 h-3.5 text-indigo-500 shrink-0 mt-0.5" />
+            <div
+              className={`p-2.5 rounded-xl border text-[11px] flex items-start gap-2 ${
+                isServerReady
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-slate-50 border-slate-200 text-slate-600'
+              }`}
+            >
+              <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span>
-                {channel === 'WhatsApp'
-                  ? 'Ao confirmar, o sistema abre o WhatsApp Web/App com a mensagem preenchida e registra o contato no histórico.'
-                  : 'Não há servidor SMTP em massa ativo. O botão abaixo registra o aviso no histórico; use "Abrir no app de e-mail" para enviar pelo seu cliente.'}
+                {channelStatus.loading
+                  ? 'Verificando canais de envio reais no servidor...'
+                  : channel === 'WhatsApp'
+                  ? channelStatus.whatsappConfigured
+                    ? 'Motor WhatsApp conectado ao servidor. O envio será disparado automaticamente (ou salvo na fila se o motor estiver offline).'
+                    : 'Motor WhatsApp ainda não configurado no servidor. Ao confirmar, o WhatsApp Web/App será aberto e o contato ficará registrado como manual.'
+                  : channelStatus.smtpConfigured
+                  ? 'Servidor SMTP ativo! O e-mail será enviado diretamente pelo servidor ao confirmar.'
+                  : 'Servidor SMTP ainda não configurado (SMTP_HOST, SMTP_USER, SMTP_PASS). Você pode registrar manualmente ou abrir no seu app de e-mail.'}
               </span>
             </div>
 
@@ -232,7 +383,7 @@ export const WhatsAppNotificationModal: React.FC<Props> = ({
               >
                 Cancelar
               </button>
-              {channel === 'Email' && (
+              {channel === 'Email' && !isServerReady && (
                 <button
                   type="button"
                   onClick={handleOpenEmailClient}
@@ -243,15 +394,36 @@ export const WhatsAppNotificationModal: React.FC<Props> = ({
                   <span>Abrir no app de e-mail</span>
                 </button>
               )}
+              {channel === 'WhatsApp' && isServerReady && (
+                <button
+                  type="button"
+                  onClick={handleOpenWhatsAppLink}
+                  className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-semibold flex items-center space-x-1.5 transition"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Link Direto</span>
+                </button>
+              )}
               <button
                 type="submit"
-                className={`px-5 py-2.5 text-white rounded-xl font-bold flex items-center space-x-2 shadow-sm transition ${
+                disabled={sending || channelStatus.loading}
+                className={`px-5 py-2.5 text-white rounded-xl font-bold flex items-center space-x-2 shadow-sm transition disabled:opacity-60 ${
                   channel === 'WhatsApp'
                     ? 'bg-emerald-600 hover:bg-emerald-700'
                     : 'bg-indigo-600 hover:bg-indigo-700'
                 }`}
               >
-                {channel === 'WhatsApp' ? (
+                {sending ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Enviando...</span>
+                  </>
+                ) : isServerReady ? (
+                  <>
+                    <Send className="w-4 h-4" />
+                    <span>{channel === 'Email' ? 'Enviar E-mail Real' : 'Enviar via Motor'}</span>
+                  </>
+                ) : channel === 'WhatsApp' ? (
                   <>
                     <ExternalLink className="w-4 h-4" />
                     <span>Abrir WhatsApp e Registrar</span>

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Contract,
   DefaultWitness,
+  FingerprintBiometryCard,
   GuieSignAuditEntry,
   GuieSignEmailLog,
   SchoolInfo,
@@ -9,6 +10,7 @@ import {
   UserProfile,
 } from '../../types';
 import { DigitalSignaturePad } from '../shared/DigitalSignaturePad';
+import { BiometryFingerprintCard } from '../shared/BiometryFingerprintCard';
 import {
   generateContractPdf,
   generateGuieSignCertificatePdf,
@@ -58,6 +60,10 @@ interface Props {
   onOpenGuieSign?: (contract: Contract) => void;
   onCreateNewVersion?: (contractId: string) => void;
   onUpdateEmailLogs?: (contractId: string, logs: GuieSignEmailLog[]) => void;
+  onUpdateFingerprintCard?: (
+    contractId: string,
+    card: FingerprintBiometryCard | undefined
+  ) => void;
   onOpenCreateAddendum?: (contract: Contract) => void;
   onSignAddendum?: (
     contractId: string,
@@ -92,6 +98,7 @@ export const ContractViewModal: React.FC<Props> = ({
   onOpenGuieSign,
   onCreateNewVersion,
   onUpdateEmailLogs,
+  onUpdateFingerprintCard,
   onOpenCreateAddendum,
   onSignAddendum,
 }) => {
@@ -1141,6 +1148,26 @@ export const ContractViewModal: React.FC<Props> = ({
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* Card de Biometria (Impressão Digital estilo carteira de identidade) */}
+            {(contract.fingerprintCard ||
+              contract.guieSign?.fingerprintCard ||
+              schoolInfo.pontoSettings?.contractBiometryMode === 'digital_aparelho' ||
+              schoolInfo.pontoSettings?.contractBiometryMode === 'ambos' ||
+              Boolean(onUpdateFingerprintCard)) && (
+              <div className="pt-4">
+                <BiometryFingerprintCard
+                  card={contract.fingerprintCard || contract.guieSign?.fingerprintCard}
+                  signerName={
+                    contract.signedByName || contract.responsibleName || contract.studentName
+                  }
+                  readerBridgeUrl={schoolInfo.pontoSettings?.biometryReader?.bridgeUrl}
+                  editable={Boolean(onUpdateFingerprintCard) && !contract.isLockedSigned}
+                  capturedBy={currentUserRole}
+                  onSaveCard={(nextCard) => onUpdateFingerprintCard?.(contract.id, nextCard)}
+                />
               </div>
             )}
 

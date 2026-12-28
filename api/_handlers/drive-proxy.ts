@@ -84,11 +84,16 @@ function wipeLocalServerStores(wipeUsers: boolean): {
     g.__learnupAuthStore = emptyAuth;
     for (const authFile of LOCAL_AUTH_FILE_CANDIDATES) {
       try {
-        fs.mkdirSync(path.dirname(authFile), { recursive: true });
-        fs.writeFileSync(authFile, JSON.stringify(emptyAuth, null, 2), 'utf-8');
-        usersCleared = true;
+        if (authFile === LOCAL_AUTH_FILE) {
+          fs.mkdirSync(path.dirname(authFile), { recursive: true });
+          fs.writeFileSync(authFile, JSON.stringify(emptyAuth, null, 2), 'utf-8');
+          usersCleared = true;
+        } else if (fs.existsSync(authFile)) {
+          fs.unlinkSync(authFile);
+          usersCleared = true;
+        }
       } catch {
-        // Serverless read-only filesystem: try next candidate
+        // Serverless read-only filesystem: ignore
       }
     }
   }

@@ -128,57 +128,56 @@ export function parseFinancialTextLocally(
   };
 }
 
+export interface ReceiptOcrResult {
+  ok: boolean;
+  draft?: Partial<FinancialDraftExt>;
+  error?: string;
+}
+
 /**
- * Leitor Inteligente de Comprovantes por IA (OCR Visão Computacional)
+ * Leitor Inteligente de Comprovantes por IA (OCR real no servidor via /api/ai-agent).
+ * Sem fallback simulado: se falhar ou não houver chave no servidor, retorna ok=false com erro real.
  */
 export async function analyzeReceiptImage(
   base64Image: string,
-  mimeType: string = 'image/jpeg',
-  apiKey?: string
-): Promise<Partial<FinancialDraftExt> | null> {
-  const today = new Date().toISOString().split('T')[0];
-
-  // Extração simulada inteligente para fallback ou envio se houver API key
-  if (!apiKey) {
-    // Extrai dados padrão enriquecidos para o fluxo
-    return {
-      amount: 150.00,
-      date: today,
-      description: 'Pagamento de Comprovante Bancário / PIX',
-      contact: 'SAAE / Fornecedor Homologado',
-      type: 'saida',
-      paymentMethod: 'Pix',
-      status: 'confirmado'
-    };
+  mimeType: string = 'image/jpeg'
+): Promise<ReceiptOcrResult> {
+  if (!base64Image) {
+    return { ok: false, error: 'Nenhum arquivo de imagem selecionado.' };
   }
 
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{
-            parts: [
-              { text: "Analise este comprovante/recibo financeiro escolar e retorne estritamente um JSON com: amount (number), date (YYYY-MM-DD), description (string), contact (string), type ('saida' ou 'entrada'), paymentMethod ('Pix', 'Boleto', 'Cartão' ou 'Dinheiro')." },
-              { inline_data: { mime_type: mimeType, data: base64Image } }
-            ]
-          }]
-        })
-      }
-    );
+    const response = await fetch('/api/ai-agent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        action: 'ocr_receipt',
+        imageBase64: base64Image,
+        mimeType: mimeType || 'image/jpeg',
+      }),
+    });
 
-    const data = await response.json();
-    const textResult = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (textResult) {
-      const cleanJson = textResult.replace(/```json|```/g, '').trim();
-      return JSON.parse(cleanJson);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data?.ok || !data?.draft) {
+      return {
+        ok: false,
+        error:
+          data?.error ||
+          'Não foi possível ler o comprovante no servidor. Verifique a conexão e tente novamente.',
+      };
     }
-  } catch (err) {
-    console.error("Erro na leitura OCR de comprovante:", err);
+
+    return {
+      ok: true,
+      draft: data.draft as Partial<FinancialDraftExt>,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Erro de rede ao analisar o comprovante.',
+    };
   }
-  return null;
 }
 
 /**

@@ -11,6 +11,12 @@ import { Administration } from './components/adm/Administration';
 import { ExternalEnroll } from './components/estudante/ExternalEnroll';
 import { PortalAluno } from './components/portais/PortalAluno';
 import { PortalFamilia } from './components/portais/PortalFamilia';
+import { LoginAnnouncementsSlideModal } from './components/portais/LoginAnnouncementsSlideModal';
+import {
+  filterPresentationAnnouncements,
+  getAnnouncementAudienceForRole,
+} from './utils/announcementHelpers';
+import { getEffectiveContratanteFromStudent } from './utils/staffHelpers';
 import { BilletModal } from './components/shared/BilletModal';
 import { ContractModal } from './components/shared/ContractModal';
 import { ContractViewModal } from './components/contratos/ContractViewModal';
@@ -78,6 +84,7 @@ import {
   subscribeDriveConfig,
 } from './services/driveDatabase';
 import { getOfflineStorageStatus } from './services/offlineStorage';
+import { sendNotificationViaServer } from './services/notificationsClient';
 import {
   subscribeSessionExpired,
   tryRenewSessionTokenDetailed,
@@ -194,11 +201,13 @@ export default function App() {
   const [authStatus, setAuthStatus] = useState<AuthBootstrapStatus | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [sessionExpiredBanner, setSessionExpiredBanner] = useState<string | null>(null);
+  const [loginAnnouncementsOpen, setLoginAnnouncementsOpen] = useState(false);
 
   useEffect(() => {
     return subscribeSessionExpired((reason) => {
       store.resetBootstrapLock();
       setOnboardingOpen(false);
+      setLoginAnnouncementsOpen(false);
       setSessionExpiredBanner(
         reason || 'Sua sessão expirou. Faça login novamente para continuar.'
       );
@@ -206,6 +215,14 @@ export default function App() {
       void refreshAuthStatus();
     });
   }, []);
+
+  // Abre automaticamente a apresentação de slides ao entrar no Portal do Aluno ou Responsável
+  useEffect(() => {
+    if (!sessionUser) return;
+    if (currentRoute === '/aluno' || currentRoute === '/familia') {
+      setLoginAnnouncementsOpen(true);
+    }
+  }, [currentRoute, sessionUser?.id]);
 
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [secretariaInitialTab, setSecretariaInitialTab] = useState(0);
@@ -891,6 +908,7 @@ export default function App() {
     setOnboardingOpen(false);
     const demoUser = store.enterDemoSandbox('diretor');
     setSessionUser(demoUser);
+    setLoginAnnouncementsOpen(true);
     const portalMeta = getPortalAppMeta(activePortalApp);
     if (activePortalApp !== 'sistema' && ALL_SCHOOL_ROUTES.includes(portalMeta.route)) {
       navigate(portalMeta.route);
@@ -900,6 +918,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    setLoginAnnouncementsOpen(false);
     if (store.isDemoMode) {
       store.exitDemoSandbox();
       setOnboardingOpen(false);
@@ -1024,6 +1043,7 @@ export default function App() {
             setSessionExpiredBanner(null);
             setSessionUser(user);
             store.setCurrentUser(user);
+            setLoginAnnouncementsOpen(true);
             if (userAccounts || inviteLinks) {
               store.setAuthCollections({ userAccounts, inviteLinks }, true);
             }
@@ -1103,6 +1123,30 @@ export default function App() {
       : isAdminPreview
       ? store.students[0] || null
       : null;
+
+  const presentationAudience =
+    currentRoute === '/aluno'
+      ? currentStudent && getEffectiveContratanteFromStudent(currentStudent).isSelfResponsible
+        ? 'aluno_responsavel'
+        : 'aluno'
+      : currentRoute === '/familia'
+      ? 'pais'
+      : getAnnouncementAudienceForRole(store.currentUser.role);
+
+  const presentationUserKey =
+    currentRoute === '/aluno' && currentStudent
+      ? `student:${currentStudent.id}`
+      : currentRoute === '/familia'
+      ? `parent:${store.currentUser.id}`
+      : `login:${sessionUser.id || store.currentUser.id}`;
+
+  const presentationSlides = filterPresentationAnnouncements(
+    store.announcements,
+    presentationAudience,
+    presentationUserKey
+  );
+  const isSlidePresentationVisible =
+    loginAnnouncementsOpen && Boolean(sessionUser) && presentationSlides.length > 0;
 
   if (currentRoute === '/agenda-ativa' && agendaAtivaEnabled && canAccessAgendaAtiva) {
     return (
@@ -1450,6 +1494,7 @@ export default function App() {
             schoolInfo={store.schoolInfo}
             pendingUsersCount={pendingUsersCount}
             diagnostics={diagnostics}
+            announcements={store.announcements}
             onNavigate={navigate}
             onDeepNavigate={handleDeepNavigate}
             onOpenAiAgent={handleOpenAiAgent}
@@ -1475,6 +1520,7 @@ export default function App() {
             assignments={store.assignments}
             submissions={store.submissions}
             contracts={store.contracts}
+            suppressAutoPopup={isSlidePresentationVisible}
             onOpenBillet={(b) => setActiveBillet(b)}
             onGenerateDeclaration={(st) => setSelectedStudentForDeclaration(st)}
             onRequestDoc={(stId, stName, docType, notes) =>
@@ -1532,6 +1578,7 @@ export default function App() {
             assignments={store.assignments}
             submissions={store.submissions}
             contracts={store.contracts}
+            suppressAutoPopup={isSlidePresentationVisible}
             onOpenBillet={(b) => setActiveBillet(b)}
             onGenerateDeclaration={(st) => setSelectedStudentForDeclaration(st)}
             onRequestDoc={(stId, stName, docType, notes) =>
@@ -1667,8 +1714,86 @@ export default function App() {
             leads={store.leads}
             onAddCampaign={(c) => store.addCampaign(c)}
             onUpdateCampaign={(id, u) => store.updateCampaign(id, u)}
-            onSendBulkBroadcast={(channel, targetGroup, msg) => {
-              store.sendAutomatedNotification(channel, targetGroup, msg);
+            onSendBulkBroadcast={async (channel, targetGroup, msg, audienceKeys) => {
+              const recipients: Array<{ name: string; contact: string }> = [];
+              const pickContact = (phone?: string, email?: string) =>
+                (channel === 'Email' ? email : phone)?.trim() || '';
+
+              for (const key of audienceKeys) {
+                if (key === 'pais') {
+                  for (const st of store.students) {
+                    const isSelf = Boolean(st.parent?.isSelfResponsible);
+                    const contact = isSelf
+                      ? pickContact(st.parent?.phone || st.phone, st.parent?.email || st.email)
+                      : pickContact(st.parent?.phone, st.parent?.email);
+                    if (contact) {
+                      recipients.push({
+                        name: st.parent?.name || `Responsável de ${st.name}`,
+                        contact,
+                      });
+                    }
+                  }
+                } else if (key === 'alunos') {
+                  for (const st of store.students) {
+                    const contact = pickContact(st.phone, st.email);
+                    if (contact) recipients.push({ name: st.name, contact });
+                  }
+                } else if (key === 'professores') {
+                  for (const t of store.teachers) {
+                    const contact = pickContact(t.phone, t.email);
+                    if (contact) recipients.push({ name: t.name, contact });
+                  }
+                } else if (key === 'colaboradores') {
+                  for (const c of store.colaboradores) {
+                    const contact = pickContact(c.phone, c.email);
+                    if (contact) recipients.push({ name: c.name, contact });
+                  }
+                } else if (key === 'leads') {
+                  for (const l of store.leads) {
+                    if (l.statusLead === 'excluido') continue;
+                    const contact = pickContact(l.phone, l.email);
+                    if (contact) recipients.push({ name: l.name, contact });
+                  }
+                }
+              }
+
+              if (recipients.length === 0) {
+                store.sendAutomatedNotification(channel, targetGroup, msg, {
+                  status: 'Falha',
+                  errorMessage: 'Nenhum contato válido encontrado para o público selecionado.',
+                });
+                return {
+                  ok: false,
+                  sentCount: 0,
+                  queuedCount: 0,
+                  failedCount: 0,
+                  error: 'Nenhum contato válido encontrado para o público selecionado.',
+                };
+              }
+
+              const res = await sendNotificationViaServer({
+                channel,
+                schoolName: store.schoolInfo.name,
+                subject: `Comunicado - ${store.schoolInfo.name}`,
+                message: msg,
+                recipients,
+                queueIfOffline: true,
+              });
+
+              const status = res.requiresExternalConfig
+                ? 'Registrado (Manual)'
+                : (res.sentCount || 0) > 0
+                ? 'Enviado'
+                : (res.queuedCount || 0) > 0
+                ? 'Na fila'
+                : 'Falha';
+
+              store.sendAutomatedNotification(channel, targetGroup, msg, {
+                status,
+                errorMessage: res.error,
+              });
+
+              return res;
             }}
             onNavigateToExternalPortal={() => navigate('/estudante/matricula')}
             agendaAtivaEnabled={agendaAtivaEnabled}
@@ -1700,6 +1825,7 @@ export default function App() {
             pontos={store.pontos}
             schoolInfo={store.schoolInfo}
             teacherDiaryClosings={store.teacherDiaryClosings}
+            announcements={store.announcements}
             onSaveAttendance={(record) => store.saveAttendance(record)}
             onSaveGrade={(g) => store.saveGrade(g)}
             onDeleteGrade={(id) => store.deleteGrade(id)}
@@ -1939,6 +2065,7 @@ export default function App() {
             if (next) setActiveContract(next);
           }}
           onUpdateEmailLogs={(id, logs) => store.updateGuieSignEmailLogs(id, logs)}
+          onUpdateFingerprintCard={(id, card) => store.updateContractFingerprintCard(id, card)}
           onSignClient={(id, sig, name) => {
             store.signContractClient(id, sig, name);
             setActiveContract((prev) =>
@@ -2137,8 +2264,8 @@ export default function App() {
           defaultEmail={whatsAppData.email}
           presetMessage={whatsAppData.message}
           onClose={() => setWhatsAppData(null)}
-          onSend={(channel, recipient, message) => {
-            store.sendAutomatedNotification(channel, recipient, message);
+          onSend={(channel, recipient, message, meta) => {
+            store.sendAutomatedNotification(channel, recipient, message, meta);
           }}
         />
       )}
@@ -2311,6 +2438,13 @@ export default function App() {
           }}
         />
       )}
+      <LoginAnnouncementsSlideModal
+        isOpen={isSlidePresentationVisible}
+        announcements={presentationSlides}
+        userKey={presentationUserKey}
+        userName={store.currentUser.name}
+        onConfirmClose={() => setLoginAnnouncementsOpen(false)}
+      />
     </div>
   );
 }

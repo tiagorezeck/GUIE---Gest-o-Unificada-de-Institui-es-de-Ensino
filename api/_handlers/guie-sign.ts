@@ -11,6 +11,7 @@ import {
   verifyRequestSession,
   type VerifiedSessionClaims,
 } from '../_sessionUtils.js';
+import { isServerlessRuntime, type StorageMode } from '../_serverVault.js';
 
 export const MANDATORY_CONSENT_TEXT =
   'Declaro que tive acesso ao conteúdo integral deste contrato, realizei sua leitura, compreendi suas condições e concordo livremente com todas as cláusulas, obrigações e disposições nele estabelecidas.';
@@ -112,7 +113,10 @@ interface GuieSignDb {
   audits: any[];
 }
 
-function getStorageFilePath(): string {
+function getStorageFilePath(): string | null {
+  if (isServerlessRuntime()) {
+    return null;
+  }
   const cwdBase = path.resolve(process.cwd(), '.data');
   const fileName = 'guie_sign_store.json';
   const candidate = path.resolve(cwdBase, fileName);
@@ -125,15 +129,7 @@ function getStorageFilePath(): string {
     }
     return candidate;
   } catch {
-    const tmpBase = path.resolve('/tmp', '.guie_data');
-    if (!fs.existsSync(tmpBase)) {
-      fs.mkdirSync(tmpBase, { recursive: true });
-    }
-    const tmpCandidate = path.resolve(tmpBase, fileName);
-    if (!tmpCandidate.startsWith(tmpBase + path.sep)) {
-      throw new Error('Invalid fallback storage path.');
-    }
-    return tmpCandidate;
+    return null;
   }
 }
 
@@ -144,7 +140,7 @@ const MAX_EMAIL_ATTACHMENT_BASE64_LEN = 20 * 1024 * 1024; // ~15MB binary PDF
 function loadLocalDb(): GuieSignDb {
   try {
     const file = getStorageFilePath();
-    if (!fs.existsSync(file)) {
+    if (!file || !fs.existsSync(file)) {
       return memoryFallbackDb || { sessions: {}, verifications: {}, audits: [] };
     }
     const raw = fs.readFileSync(file, 'utf8');
@@ -159,13 +155,15 @@ function loadLocalDb(): GuieSignDb {
   }
 }
 
-function saveLocalDb(db: GuieSignDb): void {
+function saveLocalDb(db: GuieSignDb): boolean {
   memoryFallbackDb = db;
   try {
     const file = getStorageFilePath();
+    if (!file) return false;
     fs.writeFileSync(file, JSON.stringify(db, null, 2), 'utf8');
+    return true;
   } catch {
-    // fallback in memory only if fs unavailable
+    return false;
   }
 }
 
@@ -251,19 +249,34 @@ async function loadDbWithCloud(): Promise<{ db: GuieSignDb; cloudUrl: string }> 
   return { db: local, cloudUrl };
 }
 
-async function persistDbWithCloud(db: GuieSignDb, cloudUrl: string): Promise<boolean> {
+async function persistDbWithCloud(
+  db: GuieSignDb,
+  cloudUrl: string
+): Promise<{ cloudSynced: boolean; storageMode: StorageMode }> {
   const cleaned = pruneOldSessions(db);
-  saveLocalDb(cleaned);
-  if (!cloudUrl) return false;
+  const savedLocal = saveLocalDb(cleaned);
+  if (!cloudUrl) {
+    return {
+      cloudSynced: false,
+      storageMode: savedLocal ? 'local_disk' : 'memory_only',
+    };
+  }
   try {
     const res = await forwardToGoogleAppsScript({
       targetUrl: cloudUrl,
       action: 'save_guie_sign',
       data: cleaned,
     });
-    return res.status === 200 && res.body?.status === 'success';
+    const ok = res.status === 200 && res.body?.status === 'success';
+    return {
+      cloudSynced: ok,
+      storageMode: ok ? 'cloud' : savedLocal ? 'local_disk' : 'memory_only',
+    };
   } catch {
-    return false;
+    return {
+      cloudSynced: false,
+      storageMode: savedLocal ? 'local_disk' : 'memory_only',
+    };
   }
 }
 
@@ -448,7 +461,7 @@ export async function handleGuieSignRequest(
       createdAt: nowIso,
       updatedAt: nowIso,
     });
-    await saveDb(db);
+    const persistence = await saveDb(db);
 
     return {
       status: 201,
@@ -458,6 +471,7 @@ export async function handleGuieSignRequest(
         operationId,
         expiresAt,
         smtpConfigured: Boolean(getSmtpConfig()),
+        persistence,
       },
     };
   }
@@ -807,7 +821,7 @@ export async function handleGuieSignRequest(
       };
     }
 
-    await saveDb(db);
+    const persistence = await saveDb(db);
     return {
       status: 200,
       body: {
@@ -815,6 +829,7 @@ export async function handleGuieSignRequest(
         status: 'concluido',
         operationId: session.operationId,
         result: completedResult,
+        persistence,
       },
     };
   }
@@ -851,8 +866,8 @@ export async function handleGuieSignRequest(
       db.sessions[payload.token].result!.certificateNumber = record.certificateNumber;
     }
 
-    await saveDb(db);
-    return { status: 200, body: { ok: true, verification: record } };
+    const persistence = await saveDb(db);
+    return { status: 200, body: { ok: true, verification: record, persistence } };
   }
 
   if (action === 'verify_code') {

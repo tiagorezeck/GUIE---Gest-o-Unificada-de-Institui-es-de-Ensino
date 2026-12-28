@@ -28,6 +28,7 @@ import {
   UserProfile,
   SchoolInfo,
   Lead,
+  SchoolAnnouncement,
 } from '../../types';
 import { HorariosCalendarioView } from '../calendar/HorariosCalendarioView';
 import { AudienceDemographicsPanel } from '../shared/AudienceDemographicsPanel';
@@ -55,6 +56,7 @@ interface Props {
   agendaAtivaEnabled?: boolean;
   canAccessAgendaAtiva?: boolean;
   onOpenAgendaAtiva?: () => void;
+  announcements?: SchoolAnnouncement[];
 }
 
 type DomainFilter = 'all' | DiagnosticDomain;
@@ -76,6 +78,7 @@ export const Home: React.FC<Props> = ({
   agendaAtivaEnabled = true,
   canAccessAgendaAtiva = false,
   onOpenAgendaAtiva,
+  announcements = [],
 }) => {
   const [domainFilter, setDomainFilter] = useState<DomainFilter>('all');
   const [quickPrompt, setQuickPrompt] = useState('');

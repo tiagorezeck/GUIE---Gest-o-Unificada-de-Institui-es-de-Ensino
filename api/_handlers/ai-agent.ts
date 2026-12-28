@@ -225,6 +225,94 @@ export default async function aiAgentHandler(req: any, res: any) {
 
   try {
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
+
+    // OCR real de comprovantes financeiros no servidor (sem chave no navegador e sem fallback fake)
+    if (body.action === 'ocr_receipt') {
+      const imageBase64 = String(body.imageBase64 || '').trim();
+      const mimeType = String(body.mimeType || 'image/jpeg').trim().toLowerCase();
+      const allowedMimes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'application/pdf'];
+
+      if (!imageBase64) {
+        return res.status(400).json({ ok: false, error: 'Imagem do comprovante não enviada.' });
+      }
+      if (imageBase64.length > 8_000_000) {
+        return res.status(413).json({
+          ok: false,
+          error: 'Arquivo muito grande para leitura (máximo ~6 MB).',
+        });
+      }
+      if (!allowedMimes.includes(mimeType)) {
+        return res.status(400).json({
+          ok: false,
+          error: `Formato não suportado para OCR: ${mimeType}. Use JPG, PNG, WebP ou PDF.`,
+        });
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const ocrPrompt = [
+        'Analise este comprovante/recibo financeiro escolar e extraia APENAS dados reais visíveis na imagem.',
+        'Retorne estritamente um objeto JSON válido com as chaves:',
+        '- amount (number em reais, ex: 150.50; use 0 se não estiver legível)',
+        '- date (string YYYY-MM-DD; omita ou use "" se não estiver legível)',
+        '- description (string curta e objetiva descrevendo o pagamento/recebimento)',
+        '- contact (string com o nome do favorecido/fornecedor/pagador; use "" se ilegível)',
+        '- type ("saida" ou "entrada")',
+        '- paymentMethod ("Pix", "Boleto", "Cartão de Crédito", "Cartão de Débito" ou "Dinheiro")',
+        'Nunca invente valores ou nomes que não apareçam no documento.',
+      ].join('\n');
+
+      const { response: ocrRes } = await generateWithFallback(ai, {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: ocrPrompt },
+              {
+                inlineData: {
+                  mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+                  data: imageBase64,
+                },
+              },
+            ],
+          },
+        ],
+        systemInstruction:
+          'Você é um extrator OCR financeiro rigoroso. Responda SOMENTE JSON válido, sem markdown e sem texto adicional.',
+        withTools: false,
+      });
+
+      const rawText = String(ocrRes.text || '').replace(/```json|```/gi, '').trim();
+      const parsed = parseJsonSafe(rawText);
+      if (!parsed || typeof parsed !== 'object' || Object.keys(parsed).length === 0) {
+        return res.status(422).json({
+          ok: false,
+          error: 'Não foi possível ler dados legíveis neste comprovante. Tente uma foto mais nítida.',
+        });
+      }
+
+      const amountNum = Number(parsed.amount);
+      const validType =
+        parsed.type === 'entrada' || parsed.type === 'saida' ? parsed.type : 'saida';
+      return res.status(200).json({
+        ok: true,
+        draft: {
+          amount: Number.isFinite(amountNum) && amountNum > 0 ? amountNum : undefined,
+          date: /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.date || ''))
+            ? String(parsed.date)
+            : undefined,
+          description: String(parsed.description || '').trim() || undefined,
+          contact: String(parsed.contact || '').trim() || undefined,
+          type: validType,
+          paymentMethod: String(parsed.paymentMethod || '').trim() || undefined,
+          status: 'confirmado',
+        },
+      });
+    }
+
     const message = String(body.message || '').trim();
     if (!message) {
       return res.status(400).json({ ok: false, error: 'Mensagem vazia.' });

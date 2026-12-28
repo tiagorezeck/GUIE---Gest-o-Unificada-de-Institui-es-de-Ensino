@@ -15,7 +15,6 @@ import {
   PedagogicalOccurrence,
 } from '../../types';
 import { StudentPendingAlertsBanner } from './StudentPendingAlertsBanner';
-import { AnnouncementsSlider } from './AnnouncementsSlider';
 import { ImportantAnnouncementPopup } from './ImportantAnnouncementPopup';
 import {
   filterVisibleAnnouncements,
@@ -85,6 +84,7 @@ interface Props {
   onRequestDoc?: (studentId: string, studentName: string, docType: string, notes?: string) => void;
   onSubmitAssignment?: (sub: Omit<StudentSubmission, 'id' | 'submittedAt' | 'status'>) => void;
   onOpenContract?: (contract: Contract) => void;
+  suppressAutoPopup?: boolean;
 }
 
 export const PortalAluno: React.FC<Props> = ({
@@ -106,6 +106,7 @@ export const PortalAluno: React.FC<Props> = ({
   onRequestDoc,
   onSubmitAssignment,
   onOpenContract,
+  suppressAutoPopup = false,
 }) => {
   const [activeTab, setActiveTab] = useState<
     | 'boletim'
@@ -457,14 +458,6 @@ export const PortalAluno: React.FC<Props> = ({
             </p>
           </div>
         </div>
-      )}
-
-      {/* Slide / Carrossel de Avisos, Propagandas e Eventos */}
-      {visibleAnnouncements.length > 0 && (
-        <AnnouncementsSlider
-          announcements={visibleAnnouncements}
-          onViewAll={() => setActiveTab('avisos')}
-        />
       )}
 
       {/* Tabs Bar */}
@@ -1576,6 +1569,7 @@ export const PortalAluno: React.FC<Props> = ({
         userKey={popupUserKey}
         forceOpenAnnouncement={reopenPopupAnn}
         onCloseForceOpen={() => setReopenPopupAnn(null)}
+        suppressAutoPopup={suppressAutoPopup}
       />
 
       {/* Submit Assignment Modal */}

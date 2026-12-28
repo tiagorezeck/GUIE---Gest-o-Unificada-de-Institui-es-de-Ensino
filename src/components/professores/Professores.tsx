@@ -61,6 +61,7 @@ import {
   Colaborador,
   SchoolInfo,
   TeacherDiaryClosingDocument,
+  SchoolAnnouncement,
 } from '../../types';
 import { TeacherDiaryPeriodView } from './TeacherDiaryPeriodView';
 import { GradingConfigModal } from '../shared/GradingConfigModal';
@@ -129,6 +130,7 @@ interface Props {
   onFinalizarPontoTurma?: (pontoId: string, realEndTime: string) => void;
   initialTab?: number;
   tabSyncNonce?: number;
+  announcements?: SchoolAnnouncement[];
 }
 
 export const Professores: React.FC<Props> = ({
@@ -149,6 +151,7 @@ export const Professores: React.FC<Props> = ({
   pontos = [],
   schoolInfo = EMPTY_SCHOOL_INFO,
   teacherDiaryClosings = [],
+  announcements = [],
   onSaveAttendance,
   onSaveGrade,
   onDeleteGrade,

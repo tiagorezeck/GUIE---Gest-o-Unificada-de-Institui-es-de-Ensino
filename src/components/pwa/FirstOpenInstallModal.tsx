@@ -117,7 +117,7 @@ export const FirstOpenInstallModal: React.FC<FirstOpenInstallModalProps> = ({
           <div className="flex items-center gap-3.5 min-w-0">
             <div className="w-11 h-11 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0 overflow-hidden">
               <img
-                src="/icon.svg"
+                src="/pwa-192x192.png"
                 alt={schoolInfo.name || 'GUIE'}
                 referrerPolicy="no-referrer"
                 className="w-8 h-8 object-contain"

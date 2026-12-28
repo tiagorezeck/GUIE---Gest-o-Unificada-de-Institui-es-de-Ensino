@@ -133,6 +133,7 @@ export interface Student {
   materialFee?: number;
   workbooksCount?: number;
   materialPaymentMethod?: string;
+  fingerprintCard?: FingerprintBiometryCard;
   materialInstallments?: number;
   baseMonthlyFee?: number;
   discountPercent?: number;
@@ -517,6 +518,8 @@ export interface GuieSignContractRecord {
   photoCapturedAt?: string;
   photoAuthorizationText?: string;
   photoFailureReason?: string;
+  biometryMode?: ContractBiometryMode;
+  fingerprintCard?: FingerprintBiometryCard;
   signatureCapturedAt: string;
   signerName: string;
   signerCpf: string;
@@ -671,6 +674,7 @@ export interface Contract {
     signatureDataUrl?: string;
   }>;
   guieSign?: GuieSignContractRecord;
+  fingerprintCard?: FingerprintBiometryCard;
   hashValidation?: string;
   classScheduleOverride?: string;
   notes?: string;
@@ -807,18 +811,38 @@ export interface StudyMaterial {
   uploadedBy: string;
 }
 
+export type AnnouncementDisplayType = 'slide' | 'popup';
+
+export type AnnouncementTargetGroup =
+  | 'alunos'
+  | 'pais'
+  | 'professores'
+  | 'colaboradores';
+
+export type AnnouncementSlideTemplate =
+  | 'classico'
+  | 'destaques'
+  | 'alerta'
+  | 'informativo'
+  | 'cta';
+
 export interface SchoolAnnouncement {
   id: string;
   title: string;
   content: string;
   date: string;
   author: string;
-  target: 'todos' | 'alunos' | 'pais';
+  target: 'todos' | 'alunos' | 'pais' | 'professores' | 'colaboradores' | 'equipe' | string;
+  targets?: AnnouncementTargetGroup[];
   priority: 'normal' | 'importante';
   category?: 'aviso' | 'propaganda' | 'evento';
+  displayType?: AnnouncementDisplayType;
+  slideTemplate?: AnnouncementSlideTemplate;
   imageUrl?: string;
   showAsPopup?: boolean;
   popupMode?: 'auto' | 'arte' | 'mensagem';
+  reShowInSession?: boolean;
+  startsAt?: string;
   eventDate?: string;
   expiresAt?: string;
   ctaLabel?: string;
@@ -839,10 +863,13 @@ export interface DocumentRequest {
 export interface NotificationLog {
   id: string;
   recipientName: string;
+  recipientContact?: string;
   channel: 'WhatsApp' | 'Email';
   message: string;
   sentAt: string;
-  status: 'Enviado' | 'Entregue';
+  status: 'Enviado' | 'Entregue' | 'Na fila' | 'Falha' | 'Registrado (Manual)';
+  errorMessage?: string;
+  serverMessageId?: string;
 }
 
 export interface NotificationItem {
@@ -984,11 +1011,44 @@ export interface GeneralUnitQrConfig {
   updatedAt: string;
 }
 
+export type PontoVerificationMode = 'qr' | 'biometria' | 'hibrido';
+export type ContractBiometryMode = 'facial' | 'digital_aparelho' | 'ambos';
+
+export interface BiometryReaderConfig {
+  enabled?: boolean;
+  bridgeUrl?: string;
+  model?: string;
+  vendor?: string;
+}
+
+export interface FingerprintBiometryCard {
+  id: string;
+  fingerLabel:
+    | 'Polegar Direito'
+    | 'Indicador Direito'
+    | 'Polegar Esquerdo'
+    | 'Indicador Esquerdo'
+    | 'Outro';
+  imageDataUrl?: string;
+  imageDriveUrl?: string;
+  templateHashSha256: string;
+  captureSource: 'leitor_usb' | 'upload_manual' | 'passkey_dispositivo';
+  readerModel?: string;
+  capturedAt: string;
+  lgpdConsentAccepted: boolean;
+  lgpdConsentText: string;
+  lgpdConsentAt: string;
+  capturedBy?: string;
+}
+
 export interface PontoModuleSettings {
   requireAuthorizedDevice: boolean;
   requireGeoForGeneral: boolean;
   requireGeoForPedagogical: boolean;
   requireQrForGeneral?: boolean;
+  pontoVerificationMode?: PontoVerificationMode;
+  contractBiometryMode?: ContractBiometryMode;
+  biometryReader?: BiometryReaderConfig;
   generalQrToken?: string;
   generalQrVersion?: number;
   generalQrEnabled?: boolean;
@@ -1426,6 +1486,8 @@ export interface PontoRecord {
   previousRecordHash?: string;
   notes?: string;
   registrationOrigin?: 'qr_code' | 'contingencia_manual' | 'offline_qr' | 'offline_manual' | 'ajuste_gestor';
+  verificationMethod?: 'qr' | 'biometria_aparelho' | 'passkey' | 'contingencia_manual';
+  biometryHash?: string;
   contingencyReason?: string;
   pendingApproval?: boolean;
   syncStatus?: 'sincronizado' | 'pendente_sync' | 'erro_sync';

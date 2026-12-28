@@ -12,6 +12,9 @@ import authHandler from './api/_handlers/auth.ts';
 import manifestHandler from './api/_handlers/manifest.ts';
 import guieSignHandler from './api/_handlers/guie-sign.ts';
 import publicEnrollHandler from './api/_handlers/public-enroll.ts';
+import publicSurveyHandler from './api/_handlers/public-survey.ts';
+import pontoHandler from './api/_handlers/ponto.ts';
+import notificationsHandler from './api/_handlers/notifications.ts';
 import aiAgentHandler from './api/_handlers/ai-agent.ts';
 import { handleWhatsAppRequest } from './api/_handlers/agenda-ativa-whatsapp.ts';
 import agendaAtivaLocalBackupHandler from './api/_handlers/agenda-ativa-local-backup.ts';
@@ -35,6 +38,9 @@ app.all('/api/server-config', (req, res) => serverConfigHandler(req, res));
 app.all('/api/health', (req, res) => healthHandler(req, res));
 app.all('/api/guie-sign', (req, res) => guieSignHandler(req, res));
 app.all('/api/public-enroll', (req, res) => publicEnrollHandler(req, res));
+app.all('/api/public-survey', (req, res) => publicSurveyHandler(req, res));
+app.all('/api/ponto', (req, res) => pontoHandler(req, res));
+app.all('/api/notifications', (req, res) => notificationsHandler(req, res));
 app.all('/api/ai-agent', (req, res) => aiAgentHandler(req, res));
 app.use('/api/whatsapp', (req, res) => {
   handleWhatsAppRequest(req, res, req.path).catch((err: any) => {

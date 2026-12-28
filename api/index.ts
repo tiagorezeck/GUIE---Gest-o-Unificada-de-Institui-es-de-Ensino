@@ -9,6 +9,7 @@ import runtimeConfigHandler from './_handlers/runtime-config.js';
 import serverConfigHandler from './_handlers/server-config.js';
 import aiAgentHandler from './_handlers/ai-agent.js';
 import pontoHandler from './_handlers/ponto.js';
+import notificationsHandler from './_handlers/notifications.js';
 import { handleWhatsAppRequest } from './_handlers/agenda-ativa-whatsapp.js';
 import agendaAtivaLocalBackupHandler from './_handlers/agenda-ativa-local-backup.js';
 
@@ -26,6 +27,7 @@ const ROUTE_MAP: Record<string, RouteHandler> = {
   'server-config': serverConfigHandler,
   'ai-agent': aiAgentHandler,
   ponto: pontoHandler,
+  notifications: notificationsHandler,
   whatsapp: (req, res) => {
     const rawUrl = String(req?.url || '/');
     let subPath = '/';

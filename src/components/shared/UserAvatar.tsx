@@ -107,7 +107,7 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
         src={SYSTEM_LOGO_URL}
         alt="Logo do Sistema GUIE"
         title={title || `${name} • Admin do Sistema`}
-        className={`${className} object-cover bg-slate-900`}
+        className={`${className} object-contain p-0.5 bg-slate-900`}
       />
     );
   }

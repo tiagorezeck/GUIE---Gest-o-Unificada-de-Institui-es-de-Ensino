@@ -116,12 +116,6 @@ export default async function handler(req: any, res: any) {
         type: 'image/png',
         purpose: 'maskable',
       },
-      {
-        src: '/icon.svg',
-        sizes: 'any',
-        type: 'image/svg+xml',
-        purpose: 'any',
-      },
     ],
   };
 
