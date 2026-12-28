@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  School,
   Camera,
   User,
   Mail,
@@ -280,9 +279,11 @@ export const ColaboradorPublicOnboarding: React.FC<ColaboradorPublicOnboardingPr
                 className="w-12 h-12 rounded-xl object-cover border border-slate-700 bg-white shrink-0"
               />
             ) : (
-              <div className="w-12 h-12 rounded-xl bg-indigo-600 flex items-center justify-center shrink-0">
-                <School className="w-6 h-6 text-white" />
-              </div>
+              <img
+                src="/guie-g.png"
+                alt="GUIE"
+                className="w-12 h-12 object-contain shrink-0"
+              />
             )}
             <div className="min-w-0">
               <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">

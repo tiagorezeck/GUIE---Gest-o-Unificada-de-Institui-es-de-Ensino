@@ -331,9 +331,11 @@ export const PublicSurveyPage: React.FC<PublicSurveyPageProps> = ({
             className="w-9 h-9 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
           />
         ) : (
-          <div className="w-9 h-9 rounded-lg bg-slate-900 text-white text-xs font-bold flex items-center justify-center shrink-0">
-            {schoolInitials || 'ES'}
-          </div>
+          <img
+            src="/guie-g.png"
+            alt="GUIE"
+            className="w-9 h-9 object-contain shrink-0"
+          />
         )}
         <span className="text-sm font-bold text-slate-900 truncate whitespace-nowrap">
           {schoolName}

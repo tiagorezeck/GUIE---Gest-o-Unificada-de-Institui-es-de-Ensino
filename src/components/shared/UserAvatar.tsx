@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { UserProfile } from '../../types';
 
-export const SYSTEM_LOGO_URL = '/icon.svg';
+export const SYSTEM_LOGO_URL = '/guie-g.png';
 
 const LEGACY_PLACEHOLDER_AVATARS = new Set([
   'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=100&h=100&fit=crop&crop=faces',
@@ -49,7 +49,7 @@ export function isValidCustomAvatarUrl(url?: string | null): boolean {
   if (!url) return false;
   const trimmed = url.trim();
   if (!trimmed || LEGACY_PLACEHOLDER_AVATARS.has(trimmed)) return false;
-  if (trimmed === SYSTEM_LOGO_URL) return true;
+  if (trimmed === SYSTEM_LOGO_URL || trimmed === '/icon.svg') return true;
   if (/^https?:\/\//i.test(trimmed)) return true;
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return true;
   return false;
@@ -107,7 +107,7 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
         src={SYSTEM_LOGO_URL}
         alt="Logo do Sistema GUIE"
         title={title || `${name} • Admin do Sistema`}
-        className={`${className} object-contain p-0.5 bg-slate-900`}
+        className={`${className} object-contain p-0.5 bg-transparent`}
       />
     );
   }

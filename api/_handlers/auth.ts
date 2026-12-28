@@ -200,7 +200,7 @@ function sanitizeSecondaryRoles(
   return out.length > 0 ? out : undefined;
 }
 
-const SYSTEM_LOGO_AVATAR = '/icon.svg';
+const SYSTEM_LOGO_AVATAR = '/guie-g.png';
 const LEGACY_PLACEHOLDER_AVATARS = new Set([
   'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=100&h=100&fit=crop&crop=faces',
   'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=100&h=100&fit=crop&crop=faces',
@@ -215,7 +215,7 @@ function sanitizeAvatarInput(raw: unknown): { valid: boolean; value: string } {
   const str = String(raw ?? '').trim();
   if (!str) return { valid: true, value: '' };
   if (str.length > 600_000) return { valid: false, value: '' };
-  if (str === SYSTEM_LOGO_AVATAR) return { valid: true, value: str };
+  if (str === SYSTEM_LOGO_AVATAR || str === '/icon.svg') return { valid: true, value: SYSTEM_LOGO_AVATAR };
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(str)) {
     return { valid: true, value: str };
   }

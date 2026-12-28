@@ -11,7 +11,6 @@ import {
   ExternalLink,
   Check,
   Trash2,
-  School,
   Maximize,
   Minimize,
   LogOut,
@@ -229,9 +228,11 @@ export const Navbar: React.FC<Props> = ({
                   />
                 </div>
               ) : (
-                <div className="w-9 h-9 rounded-lg bg-gradient-to-tr from-indigo-600 to-indigo-500 flex items-center justify-center shadow-md group-hover:scale-105 transition-transform shrink-0">
-                  <School className="w-5 h-5 text-white" />
-                </div>
+                <img
+                  src="/guie-g.png"
+                  alt="GUIE"
+                  className="w-9 h-9 object-contain group-hover:scale-105 transition-transform shrink-0"
+                />
               )}
               <div className="min-w-0">
                 <span className="font-bold text-base sm:text-lg tracking-tight text-white block leading-tight truncate max-w-[160px] sm:max-w-[260px]">
@@ -412,8 +413,10 @@ export const Navbar: React.FC<Props> = ({
                   name={currentUser.name}
                   role={currentUser.role}
                   avatar={currentUser.avatar}
-                  className={`w-8 h-8 border border-indigo-400 ${
-                    currentUser.role === 'master' ? 'rounded-lg' : 'rounded-full'
+                  className={`w-8 h-8 ${
+                    currentUser.role === 'master'
+                      ? 'rounded-lg'
+                      : 'rounded-full border border-indigo-400'
                   }`}
                 />
                 <div className="hidden lg:block text-left">
@@ -438,8 +441,10 @@ export const Navbar: React.FC<Props> = ({
                       name={currentUser.name}
                       role={currentUser.role}
                       avatar={currentUser.avatar}
-                      className={`w-10 h-10 border border-slate-700 shrink-0 ${
-                        currentUser.role === 'master' ? 'rounded-xl' : 'rounded-full'
+                      className={`w-10 h-10 shrink-0 ${
+                        currentUser.role === 'master'
+                          ? 'rounded-xl'
+                          : 'rounded-full border border-slate-700'
                       }`}
                       textClassName="text-sm"
                     />

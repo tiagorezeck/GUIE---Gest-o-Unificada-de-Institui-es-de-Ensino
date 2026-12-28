@@ -872,7 +872,7 @@ const NEUTRAL_ADMIN_PROFILE: UserProfile = {
   name: 'Administrador',
   email: '',
   role: 'master',
-  avatar: '/icon.svg',
+  avatar: '/guie-g.png',
 };
 
 export const DEFAULT_BASIC_CARGOS_RH: CargoRH[] = [

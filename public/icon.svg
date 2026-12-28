@@ -1,7 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="86 84 340 340" fill="none">
-  <!-- Stylized Graduation Cap + Open Book Emblem (Transparent Background) -->
-  <path d="M256 122L108 190L256 258L404 190L256 122Z" fill="#6366F1" stroke="#E0E7FF" stroke-width="10" stroke-linejoin="round"/>
-  <path d="M156 226V318C156 348 200 374 256 374C312 374 356 348 356 318V226L256 272L156 226Z" fill="#312E81" stroke="#A5B4FC" stroke-width="10" stroke-linejoin="round"/>
-  <path d="M388 198V296" stroke="#FBBF24" stroke-width="12" stroke-linecap="round"/>
-  <circle cx="388" cy="306" r="14" fill="#FBBF24"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="guieGGrad" x1="72" y1="72" x2="430" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#0F428C"/>
+    </linearGradient>
+    <clipPath id="guieGOuter">
+      <circle cx="256" cy="256" r="210"/>
+    </clipPath>
+  </defs>
+  <g fill="url(#guieGGrad)" clip-path="url(#guieGOuter)">
+    <path d="M 375.4 140.7 A 166 166 0 1 0 422 256" fill="none" stroke="url(#guieGGrad)" stroke-width="88" stroke-linecap="round"/>
+    <rect x="262" y="218" width="206" height="76" rx="16"/>
+    <rect x="378" y="256" width="90" height="38"/>
+  </g>
 </svg>

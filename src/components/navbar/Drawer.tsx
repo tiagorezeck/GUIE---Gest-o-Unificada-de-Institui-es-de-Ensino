@@ -380,7 +380,11 @@ export const Drawer: React.FC<Props> = ({
               name={currentUser.name}
               role={currentUser.role}
               avatar={currentUser.avatar}
-              className="w-8 h-8 rounded-lg border border-slate-200"
+              className={`w-8 h-8 ${
+                currentUser.role === 'master'
+                  ? 'rounded-lg'
+                  : 'rounded-lg border border-slate-200'
+              }`}
             />
           </div>
           <div

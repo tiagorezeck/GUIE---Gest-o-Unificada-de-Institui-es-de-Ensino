@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import {
-  School,
   Lock,
   Mail,
   User,
@@ -492,9 +491,11 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   className="w-12 h-12 rounded-xl object-cover border border-slate-700 bg-white"
                 />
               ) : (
-                <div className="w-12 h-12 rounded-xl bg-indigo-600 flex items-center justify-center shrink-0">
-                  <School className="w-6 h-6 text-white" />
-                </div>
+                <img
+                  src="/guie-g.png"
+                  alt="GUIE"
+                  className="w-12 h-12 object-contain shrink-0"
+                />
               )}
               <div>
                 <h1 className="font-bold text-lg text-white leading-tight">
@@ -768,7 +769,11 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                             name={authStatus.quickLoginAccount.name}
                             role={authStatus.quickLoginAccount.role}
                             avatar={authStatus.quickLoginAccount.avatar}
-                            className="w-10 h-10 rounded-xl border border-slate-200 shrink-0"
+                            className={`w-10 h-10 rounded-xl shrink-0 ${
+                              authStatus.quickLoginAccount.role === 'master'
+                                ? ''
+                                : 'border border-slate-200'
+                            }`}
                             textClassName="text-sm"
                           />
                           <div className="min-w-0">

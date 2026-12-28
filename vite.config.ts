@@ -46,6 +46,7 @@ export default defineConfig(() => {
           type: 'module',
         },
         includeAssets: [
+          'guie-g.png',
           'favicon-32x32.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
